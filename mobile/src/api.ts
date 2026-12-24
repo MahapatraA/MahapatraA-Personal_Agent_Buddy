@@ -9,6 +9,11 @@ const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed
 const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), timezone: z.string(), push: z.boolean(), nextRunAt: z.string().nullable() });
+const briefingSchema = z.object({ localDate: z.string(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable']),
+  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean() });
+export type Briefing = z.infer<typeof briefingSchema>;
+export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push'>;
 const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
 const emailPreviewSchema = z.object({
@@ -172,6 +177,13 @@ export class BuddyApi {
   }
   listMessages(id: string, after = 0) {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
+  }
+  briefingSettings() { return this.get(briefingSettingsSchema.extend({ available: z.boolean() }), '/api/briefings/settings'); }
+  configureBriefing(settings: BriefingSettings, consent: boolean) { return this.get(briefingSettingsSchema, '/api/briefings/settings', 'PUT', { ...settings, consent }); }
+  listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(30) }), '/api/briefings'); }
+  async clearBriefings() {
+    const result = await this.authorized('/api/briefings', 'DELETE');
+    if (!result.ok) throw statusError(result.status);
   }
   googleStatus() { return this.get(googleStatusSchema, '/api/integrations/google/status'); }
   async googleStart() {

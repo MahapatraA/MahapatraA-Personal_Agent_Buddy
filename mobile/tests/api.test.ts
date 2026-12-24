@@ -139,3 +139,21 @@ describe('notification API', () => {
     expect(await f.api.registerNotification(requestId, 'mock-token', 'android')).toEqual({ registered: true });
   });
 });
+
+describe('daily briefings', () => {
+  it('sends explicit consent and validates authenticated history', async () => {
+    const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      if (path.endsWith('/settings')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ ...settings, consent: true });
+        return json({ ...settings, nextRunAt: '2031-01-01T02:30:00Z' });
+      }
+      return json({ items: [{ localDate: '2031-01-01', generatedAt: '2031-01-01T02:30:00Z', sourceStatus: 'available', emails: [], truncated: false }] });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect((await f.api.configureBriefing(settings, true)).enabled).toBe(true);
+    expect((await f.api.listBriefings()).items).toHaveLength(1);
+  });
+});

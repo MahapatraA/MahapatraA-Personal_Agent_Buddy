@@ -11,6 +11,7 @@ import { GoogleService } from './integrations/google/service';
 import { createNotificationRouter } from './routes/notification.routes';
 import { NotificationService } from './integrations/notifications/service';
 import { createJobsRouter } from './routes/jobs.routes';
+import { createBriefingsRouter } from './routes/briefings.routes';
 import { errorHandler } from './middleware/error.middleware';
 
 export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService()): Express => {
@@ -26,6 +27,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/integrations/google', createGoogleRouter(googleService, intelligence));
   app.use('/api/notifications', createNotificationRouter(notifications));
 
+  app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService));
   app.use('/api/jobs', createJobsRouter());
   app.use(notFoundHandler);
   app.use(errorHandler);

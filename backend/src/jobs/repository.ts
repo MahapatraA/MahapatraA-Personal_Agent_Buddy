@@ -1,6 +1,7 @@
 import { and, count, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { getDatabase, type Database } from '../db/client';
 import { backgroundJobs, users } from '../db/schema';
+import { BriefingRepository } from '../briefings/repository';
 import { HttpError } from '../errors/http-error';
 
 export type BackgroundJob = typeof backgroundJobs.$inferSelect;
@@ -23,7 +24,7 @@ export class JobRepository {
         return publicJob(old);
       }
       if (scheduledAt.getTime() < now.getTime() + 5000 || scheduledAt.getTime() > now.getTime() + 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
-      const [active] = await tx.select({ n: count() }).from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), inArray(backgroundJobs.status, ['queued', 'running'])));
+      const [active] = await tx.select({ n: count() }).from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'reminder'), inArray(backgroundJobs.status, ['queued', 'running'])));
       if (active.n >= 20) throw new HttpError(409, 'Too many pending reminders.');
       const [row] = await tx.insert(backgroundJobs).values({ userId, requestId, kind: 'reminder', scheduledAt, nextAttemptAt: scheduledAt, maxAttempts: 1 }).returning();
       return publicJob(row);
@@ -44,6 +45,7 @@ export class JobRepository {
     if (current.status === 'cancelled') return current;
     throw new HttpError(409, 'Only queued jobs can be cancelled.');
   }
+  async scheduleBriefings(now: Date) { await new BriefingRepository(this.database).schedule(now); }
   async scheduleMaintenance(now: Date) {
     const day = now.toISOString().slice(0, 10);
     await this.database().insert(backgroundJobs).values({ kind: 'maintenance', scheduleKey: 'maintenance-' + day, scheduledAt: now, nextAttemptAt: now, maxAttempts: 3 }).onConflictDoNothing();
@@ -68,7 +70,7 @@ export class JobRepository {
   }
   async recover(now: Date) {
     const rows = await this.database().select().from(backgroundJobs).where(and(eq(backgroundJobs.status, 'running'), lte(backgroundJobs.leaseExpiresAt, now))).limit(100);
-    for (const row of rows) await this.finish(row, row.kind === 'reminder' ? 'delivery_unconfirmed' : 'failed', now);
+    for (const row of rows) await this.finish(row, row.kind !== 'maintenance' ? 'delivery_unconfirmed' : 'failed', now);
   }
   async prune(now: Date) {
     await this.database().delete(backgroundJobs).where(and(inArray(backgroundJobs.status, [...terminal]), lte(backgroundJobs.finishedAt, new Date(now.getTime() - 30 * 86400000))));
