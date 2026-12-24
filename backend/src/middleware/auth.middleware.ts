@@ -17,6 +17,6 @@ export const authenticate = (req: Request, _res: Response, next: NextFunction): 
 
   const payload = verifyAccessToken(token);
 
-  req.user = { id: payload.sub };
+  req.user = { id: payload.sub, sessionId: payload.sid };
   next();
 };

@@ -1,0 +1,102 @@
+export type PlatformName = 'android' | 'ios';
+export interface PushApi {
+  notificationStatus(): Promise<{ enabled: boolean }>;
+  notificationRegistration(id: string): Promise<{ registered: boolean }>;
+  registerNotification(id: string, token: string, platform: PlatformName): Promise<{ registered: boolean }>;
+  removeNotification(id: string): Promise<{ registered: boolean }>;
+  testNotification(id: string): Promise<{ accepted: boolean }>;
+}
+export interface PushStorage {
+  installationId(): Promise<string>;
+  owner(): Promise<string | null>;
+  setOwner(owner: string | null): Promise<void>;
+}
+export interface PushNative {
+  available(): boolean;
+  platform: PlatformName;
+  permission(prompt: boolean): Promise<boolean>;
+  token(): Promise<string>;
+  stop(): Promise<void>;
+  subscribe(refresh: () => void, message: () => void): () => void;
+}
+
+export class PushManager {
+  private tail: Promise<unknown> = Promise.resolve();
+  private unsubscribe?: () => void;
+  private closed = false;
+  constructor(private readonly api: PushApi, private readonly storage: PushStorage, private readonly native: PushNative,
+    private readonly userId: string, private readonly message: () => void) {}
+
+  private queue<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(work, work);
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+  private watch() {
+    if (this.unsubscribe || this.closed) return;
+    this.unsubscribe = this.native.subscribe(() => { void this.sync().catch(() => undefined); }, () => {
+      if (!this.closed) this.message();
+    });
+  }
+  async status() {
+    const enabled = (await this.api.notificationStatus()).enabled;
+    const available = this.native.available();
+    const optedIn = await this.storage.owner() === this.userId;
+    const registered = enabled && optedIn && (await this.api.notificationRegistration(await this.storage.installationId())).registered;
+    return { enabled, available, optedIn, registered };
+  }
+  enable() { return this.queue(async () => {
+    if (this.closed || !(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('Notifications require a configured native Firebase build and backend.');
+    if (!await this.native.permission(true)) throw Error('Notification permission was not granted.');
+    const id = await this.storage.installationId();
+    try {
+      const token = await this.native.token();
+      if (this.closed) throw Error('Session closed.');
+      await this.api.registerNotification(id, token, this.native.platform);
+      await this.storage.setOwner(this.userId);
+      this.watch();
+    } catch (e) {
+      await this.disableWork().catch(() => undefined);
+      throw e;
+    }
+  }); }
+  sync() { return this.queue(async () => {
+    if (this.closed) return;
+    const owner = await this.storage.owner();
+    if (owner !== this.userId) {
+      if (owner !== null) { await this.storage.setOwner(null); if (this.native.available()) await this.native.stop(); }
+      return;
+    }
+    if (!this.native.available()) return;
+    if (!(await this.api.notificationStatus()).enabled || !await this.native.permission(false)) {
+      await this.disableWork(); return;
+    }
+    const token = await this.native.token();
+    if (this.closed) return;
+    await this.api.registerNotification(await this.storage.installationId(), token, this.native.platform);
+    this.watch();
+  }); }
+  private async disableWork() {
+    this.unsubscribe?.(); this.unsubscribe = undefined;
+    let ok = true;
+    try { await this.storage.setOwner(null); } catch { ok = false; }
+    // Stop local delivery even if the backend is offline.
+    try { if (this.native.available()) await this.native.stop(); } catch { ok = false; }
+    try { await this.api.removeNotification(await this.storage.installationId()); } catch { ok = false; }
+    if (!ok) throw Error('Notification disable could not be fully confirmed. Retry or disable notifications in device settings.');
+  }
+  disable() { return this.queue(() => this.disableWork()); }
+  test() { return this.queue(async () => {
+    if (this.closed || await this.storage.owner() !== this.userId) throw Error('Enable notifications first.');
+    return this.api.testNotification(await this.storage.installationId());
+  }); }
+  // Stop future operations immediately; authenticated logout revokes the server-side family.
+  async signOut() {
+    this.close();
+    await this.queue(async () => { if (await this.storage.owner() === this.userId) await this.disableWork(); }).catch(() => undefined);
+  }
+  close() {
+    this.closed = true;
+    this.unsubscribe?.(); this.unsubscribe = undefined;
+  }
+}

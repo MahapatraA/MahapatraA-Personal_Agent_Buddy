@@ -8,9 +8,11 @@ import { ChatService } from './services/chat.service';
 import { createGoogleRouter } from './routes/google.routes';
 import { EmailIntelligenceService } from './integrations/email-intelligence/service';
 import { GoogleService } from './integrations/google/service';
+import { createNotificationRouter } from './routes/notification.routes';
+import { NotificationService } from './integrations/notifications/service';
 import { errorHandler } from './middleware/error.middleware';
 
-export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService)): Express => {
+export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService()): Express => {
   const app = express();
 
   app.disable('x-powered-by');
@@ -21,6 +23,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/conversations', createConversationRouter());
   app.use('/api/chat', createChatRouter(chatService));
   app.use('/api/integrations/google', createGoogleRouter(googleService, intelligence));
+  app.use('/api/notifications', createNotificationRouter(notifications));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

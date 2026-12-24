@@ -191,6 +191,13 @@ export class BuddyApi {
   emailAnalyze(id: string, previewId: string, consent: true) {
     return this.get(emailIntelligenceSchema, '/api/integrations/google/messages/' + encodeURIComponent(id) + '/intelligence/analyze', 'POST', { previewId, consent }, 35000);
   }
+  notificationStatus() { return this.get(z.object({ enabled: z.boolean() }), '/api/notifications/status'); }
+  notificationRegistration(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id)); }
+  registerNotification(id: string, token: string, platform: 'android' | 'ios') {
+    return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'PUT', { token, platform, consent: true });
+  }
+  removeNotification(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'DELETE'); }
+  testNotification(id: string) { return this.get(z.object({ accepted: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id) + '/test', 'POST', {}, 20000); }
   async chat(input: ChatInput): Promise<ChatResult> {
     const res = await this.authorized('/api/chat', 'POST', input, 45000);
     if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);

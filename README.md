@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Email Intelligence (M8)
+**Stage:** Push Notifications (M9)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), and M8 (opt-in email intelligence) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), and M9 (push notification foundation) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail and opt-in email analysis.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration.
 
 ---
 
@@ -600,3 +600,27 @@ Authenticated API prefix `/api/integrations/google`:
 Each preview is owner-scoped and bound using a keyed fingerprint to the selected message, displayed input and destination/model. The server re-reads the email and rejects changed, expired or replayed previews. A database compare-and-set records approval before a single bounded model call; a failure requires a new preview and approval. The model receives only the previewed subject and excerpt (which may themselves contain personal data), not OAuth tokens, mailbox identifiers, sender headers, attachments or chat history. No tools are exposed to the model. Email text and results are neither stored in the database nor appended to chat; the mobile screen displays them transiently. Model responses are strict validated JSON, with no HTML or actions. Keep provider request logging, application logs and analytics free of email data, model output, credentials and preview fingerprints.
 
 Consent metadata (user, preview ID, keyed fingerprint, provider destination, model, timestamps) is deleted after 30 days by the daily `npm run auth:cleanup` job; expired unused previews are removed by the same job. Account deletion cascades consent records. Per-user in-process request limits apply; distributed quotas, durable automated analysis, background workflows, thread reply tracking and provider-specific live verification remain future work. No Gmail tools are granted to general chat and no automatic disclosure occurs.
+
+## M9 — Push notifications (FCM)
+
+Optional and disabled by default. Configure a Firebase project, enable the FCM HTTP v1 API and create a least-privilege server service account permitted to send messages. Set private backend environment variables `FCM_ENABLED=true`, `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY` (PEM, escaped newlines supported), and an independent random 64-hex-character `FCM_TOKEN_KEY`. Never commit credentials or send them to the app. Run `npm run db:migrate`.
+
+### Native setup
+
+- Register Android package and iOS bundle ID `com.mahapatraa.buddy` in Firebase. Download `google-services.json` / `GoogleService-Info.plist` to an ignored local location. Set paths in `mobile/.env` as `BUDDY_FCM_ANDROID_FILE` / `BUDDY_FCM_IOS_FILE`. Configure iOS APNs signing/key and push capability in Firebase/Apple Developer. Set `BUDDY_FCM_APNS_ENV=development` or `production` to match the provisioning profile and APNs environment.
+- From `mobile/`, run `npm ci`, then `npx expo prebuild --platform android` (or iOS with its configuration), followed by `npx expo run:android` / `npx expo run:ios`. Native toolchains and a physical device or compatible emulator are required. Do not commit generated native projects or real configuration files. Project files and service credentials must remain outside source control. Expo Go and JS export alone cannot exercise RN Firebase native messaging.
+- In Buddy, open **Notifications**, enable alerts, approve OS permission, then send a test. Token auto-init is disabled until opt-in. The app refreshes registration on foreground/token change only for the opted-in account and disables local registration on opt-out or sign-out. Check device settings if local shutdown or remote revocation cannot be confirmed. FCM acceptance is not delivery confirmation.
+
+Authenticated API prefix `/api/notifications`:
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/status` | FCM availability |
+| GET | `/devices/:id` | Current session installation status |
+| PUT | `/devices/:id` | Opt in/update (`token`, `platform`, `consent: true`) |
+| DELETE | `/devices/:id` | Remove current session installation |
+| POST | `/devices/:id/test` | Send a fixed, generic test alert to that installation |
+
+New access tokens include a refresh-family identifier; older access tokens remain compatible with other endpoints and must refresh before registering notifications. The app uses an account-specific installation ID. The backend binds device registrations to the user and active refresh family, encrypts tokens with AES-256-GCM and stores a unique token digest. Registration is serialized with logout/replay revocation; either removes the family’s devices. Delivery excludes inactive sessions and tokens older than 30 days. Daily `npm run auth:cleanup` prunes stale/inactive registrations; precise FCM UNREGISTERED responses prune the matching token without deleting a concurrently refreshed token. A previously accepted or in-flight FCM notification may arrive after disable/logout. Alerts are generic and contain no personal/email/chat content. No user endpoint can send arbitrary messages or target other users; `NotificationService.sendUpdate` is reserved for trusted backend callers. There is a ten-device cap per user and local rate limits; durable queues, automated event delivery, distributed throttling, retry policy and notification inbox are later milestones.
+
+This implementation uses the native FCM token API with installation-ID mode disabled. Track the Firebase SDK installation-ID migration before release (token APIs are deprecated upstream). See [FCM token management](https://firebase.google.com/docs/cloud-messaging/manage-tokens) and [React Native Firebase setup](https://rnfirebase.io/). Live FCM/APNs delivery, native signing and physical-device permission/rotation testing remain release gates.

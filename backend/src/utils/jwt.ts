@@ -17,10 +17,11 @@ export function getJwtSecret(): string {
 
 export interface AccessTokenPayload extends JwtPayload {
   sub: string;
+  sid?: string;
 }
 
-export function signAccessToken(userId: string): string {
-  return jwt.sign({ sub: userId }, getJwtSecret(), {
+export function signAccessToken(userId: string, familyId?: string): string {
+  return jwt.sign({ sub: userId, ...(familyId ? { sid: familyId } : {}) }, getJwtSecret(), {
     algorithm: JWT_ALGORITHM,
     expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     issuer: JWT_ISSUER,
@@ -39,7 +40,8 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
     throw unauthorized('Invalid or expired access token.');
   }
 
-  if (typeof payload === 'string' || typeof payload.sub !== 'string' || !UUID_PATTERN.test(payload.sub) || typeof payload.exp !== 'number') {
+  if (typeof payload === 'string' || typeof payload.sub !== 'string' || !UUID_PATTERN.test(payload.sub) || typeof payload.exp !== 'number' ||
+      (payload.sid !== undefined && (typeof payload.sid !== 'string' || !UUID_PATTERN.test(payload.sid)))) {
     throw unauthorized('Invalid or expired access token.');
   }
 

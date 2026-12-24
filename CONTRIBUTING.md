@@ -17,6 +17,10 @@ Start the backend, then run `cd mobile && npm ci`. Copy `.env.example` in that d
 
 Use a test Google Cloud project and test accounts for live verification; never commit OAuth credentials, encryption keys, tokens or real email content. Automated tests mock Google HTTP responses. See the [M7 setup](README.md#m7--google-oauth-and-read-only-gmail) and run the PostgreSQL integration suite before merging schema changes. Do not expand scopes or grant Gmail tools to the model without review of Google data policy and user consent. Email intelligence is disabled by default, uses a separate provider configuration, and tests must mock Gmail and the model. Never use real email data for test fixtures.
 
+## Notification development
+
+FCM is optional. For native tests follow the [M9 setup](README.md#m9--push-notifications-fcm). Never commit Firebase project files, service account keys, device tokens or APNs credentials. Mock FCM in automated tests; physical-device smoke tests use a dedicated development Firebase project. Bundle exports alone are not native notification tests.
+
 ## Changes and review
 
 1. Open or discuss an issue before substantial changes. Keep each PR focused on one milestone or bug.

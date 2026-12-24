@@ -1,0 +1,10 @@
+{
+  "react-native": {
+    "messaging_auto_init_enabled": false,
+    "messaging_ios_auto_register_for_remote_messages": false,
+    "messaging_installation_id_enabled": false,
+    "messaging_android_notification_delegation_enabled": false,
+    "messaging_ios_foreground_presentation_options": [],
+    "messaging_max_stored_notifications": 0
+  }
+}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ActivityIndicator, Alert, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -7,8 +7,11 @@ import * as Crypto from 'expo-crypto';
 import { ApiError, type Account, type BuddyApi, type ChatInput, type Conversation, type Message } from './api';
 import { createApi } from './session';
 import GmailScreen from './GmailScreen';
+import { PushManager } from './push-manager';
+import { pushNative, createPushStorage } from './native-push';
+import NotificationsScreen from './NotificationsScreen';
 
-type Routes = { Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
 function Notice({ text }: { text: string }) {
@@ -77,6 +80,7 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
   ]);
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
+    <Button title="Notifications" onPress={() => navigation.navigate('Notifications')} disabled={busy} />
     <Button title="Gmail" onPress={() => navigation.navigate('Gmail')} disabled={busy} />
     <Button title="New conversation" onPress={() => void create()} disabled={busy} />
     <Notice text={error} />
@@ -156,18 +160,35 @@ export default function App() {
   const [user, setUser] = useState<Account | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
+  const pushRef = useRef<PushManager | null>(null);
+  const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { void pushRef.current?.signOut(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
     if (!api) { setReady(true); return; }
     void api.restore().then(setUser).catch(e => setError(errorText(e))).finally(() => setReady(true));
   }, [api]);
+  useEffect(() => {
+    if (!api || !user) { setPush(null); return; }
+    const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, () => Alert.alert('Buddy', 'You have a Buddy notification.'));
+    pushRef.current = manager; setPush(manager);
+    void manager.sync().catch(() => undefined);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void manager.sync().catch(() => undefined);
+    });
+    return () => { subscription.remove(); manager.close(); if (pushRef.current === manager) pushRef.current = null; };
+  }, [api, user]);
   const logout = async () => {
     if (!api) return;
     setReady(false);
-    try { setError(await api.logout() ? '' : 'Signed out locally; server revocation could not be confirmed.'); }
+    try {
+      const stopping = pushRef.current?.signOut();
+      const revoked = await api.logout();
+      if (stopping) await Promise.race([stopping, new Promise<void>(resolve => setTimeout(resolve, 5000))]);
+      setError(revoked ? '' : 'Signed out locally; server revocation could not be confirmed. Disable alerts in device settings if needed.');
+    }
     catch { setError('Secure storage could not be cleared. Check device settings before signing in again.'); }
     finally { setUser(null); setReady(true); }
   };
@@ -178,6 +199,7 @@ export default function App() {
       <NavigationContainer>
         <Stack.Navigator>
           <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
+          <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Chat" options={({ route }) => ({ title: route.params.title })}>{props => <Chat {...props} api={api} />}</Stack.Screen>
         </Stack.Navigator>
