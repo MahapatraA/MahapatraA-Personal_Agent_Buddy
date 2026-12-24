@@ -1,0 +1,54 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { and, eq, inArray } from 'drizzle-orm';
+import { getDatabase, closeDatabase } from '../../src/db/client';
+import { backgroundJobs, googleConnections, users } from '../../src/db/schema';
+import { BriefingRepository } from '../../src/briefings/repository';
+import { JobRepository } from '../../src/jobs/repository';
+const repo = new BriefingRepository(), jobs = new JobRepository();
+const ids: string[] = [];
+const before = new Date('2031-01-02T07:59:00Z'), due = new Date('2031-01-02T08:00:00Z');
+const config = { enabled: true, time: '08:00', timezone: 'UTC', push: false };
+async function account() {
+  const id = randomUUID(); ids.push(id);
+  await getDatabase().insert(users).values({ id, email: id + '@example.org', passwordHash: 'test' });
+  await getDatabase().insert(googleConnections).values({ userId: id, email: id + '@example.org', refreshToken: 'test-only' });
+  return id;
+}
+async function scheduled(userId: string) {
+  return getDatabase().select().from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing')));
+}
+describe('briefing persistence', () => {
+  afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
+  afterAll(closeDatabase);
+  it('schedules once under concurrent dispatchers, saves once, and isolates and deletes history', async () => {
+    const user = await account(), other = await account();
+    expect((await repo.configure(user, config, before)).nextRunAt).toEqual(due);
+    await Promise.all([repo.schedule(due), repo.schedule(due)]);
+    const [row, duplicate] = await scheduled(user); expect(row).toBeTruthy(); expect(duplicate).toBeUndefined();
+    expect((await repo.settings(user)).nextRunAt?.toISOString()).toBe('2031-01-03T08:00:00.000Z');
+    const job = (await jobs.claim({ id: row.id, attempt: 1 }, due))!;
+    const setting = (await repo.active(job))!;
+    const data = { sourceStatus: 'available' as const, emails: [], truncated: false };
+    expect(await repo.store(job, setting, data, due)).toBe(true);
+    expect(await repo.store(job, setting, data, due)).toBe(false);
+    expect(await repo.list(user)).toHaveLength(1);
+    expect(await repo.list(other)).toEqual([]);
+    await repo.clear(user);
+    expect(await repo.active(job)).toBeNull();
+    expect(await repo.list(user)).toEqual([]);
+    expect((await repo.settings(user)).enabled).toBe(false);
+  });
+  it('invalidates running work when consent changes and skips stale schedules', async () => {
+    const user = await account(); await repo.configure(user, config, before);
+    await repo.schedule(due); const [row] = await scheduled(user);
+    const job = (await jobs.claim({ id: row.id, attempt: 1 }, due))!;
+    const setting = (await repo.active(job))!;
+    await repo.configure(user, { ...config, enabled: false }, due);
+    expect(await repo.store(job, setting, { sourceStatus: 'available', emails: [], truncated: false }, due)).toBe(false);
+    const other = await account(); await repo.configure(other, config, before);
+    await repo.schedule(new Date('2031-01-03T16:00:00Z'));
+    expect(await scheduled(other)).toEqual([]);
+    expect((await repo.settings(other)).nextRunAt?.toISOString()).toBe('2031-01-04T08:00:00.000Z');
+  });
+});

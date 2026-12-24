@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Background jobs and scheduling (M10)
+**Stage:** Automated daily briefing (M11)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), and M10 (background jobs and scheduling) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), and M11 (automated daily Gmail briefing) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -39,7 +39,7 @@ The backend currently provides a health endpoint, a PostgreSQL/Drizzle persisten
 - Later create/update events with approval
 
 ### Daily Briefing
-Buddy will eventually provide a scheduled briefing containing things such as:
+M11 provides opt-in daily Gmail headers. Future sources will extend briefings to include:
 
 ```text
 Important emails
@@ -650,4 +650,19 @@ Create body: `{"requestId":"<uuid>","scheduledAt":"<ISO-8601 timestamp with time
 
 PostgreSQL is authoritative for job status (`queued`, `running`, `completed`, `failed`, `cancelled`), attempt, due time and lease; Redis contains only job UUID and attempt. Dispatcher polls every five seconds using deterministic queue IDs and rediscovers due records after Redis outages; worker claim is atomic and duplicate/stale deliveries are ignored. A two-minute lease permits recovery after a crashed worker. UTC daily maintenance uses a unique date key; no missed-day catch-up is needed because cleanup uses current timestamps. Idempotent maintenance retries at most three total attempts with 30/60-second backoff. Generic FCM reminders are single-attempt: incomplete/ambiguous delivery (including a crashed worker) is marked failed, never blindly re-sent. BullMQ transport redelivery is fenced by the DB attempt; retry timing lives in PostgreSQL. FCM acceptance is not device delivery confirmation. Terminal job records are pruned after 30 days by scheduled maintenance or `npm run auth:cleanup`. Preserve the database and monitor worker backlog/recovery rather than treating Redis as the only record.
 
-Worker shutdown stops dispatch and drains active work; a forced stop relies on lease recovery. Local rate limits and process concurrency are bounded; distributed quotas, alerting, automatic Gmail intelligence/daily briefings and richer notification content are later work. Automated integration tests use PostgreSQL and an optional dedicated Redis (`TEST_REDIS_URL=redis://127.0.0.1:6379`); backend CI supplies both. No paid services or actual push credentials are required for tests.
+Worker shutdown stops dispatch and drains active work; a forced stop relies on lease recovery. Local rate limits and process concurrency are bounded; distributed quotas, alerting, AI-based automatic email intelligence and richer notification content are later work. Automated integration tests use PostgreSQL and an optional dedicated Redis (`TEST_REDIS_URL=redis://127.0.0.1:6379`); backend CI supplies both. No paid services or actual push credentials are required for tests.
+
+## M11 — Automated daily briefing
+
+Enable M7 Google OAuth (read-only Gmail), M10 jobs and the separate worker. FCM is optional. In the mobile app open **Daily briefing**, choose a local daily time and IANA zone, optionally enable generic push, and explicitly authorize recurring reads. The worker uses Gmail's unread/important inbox flags for the 24 hours before the scheduled occurrence, storing at most five message headers (sender, subject, date, ID). A truncated result is marked; unavailable Gmail is distinct from no matches. No body, snippet, model call, message write or calendar access is performed.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /api/briefings/settings | Current settings and scheduler availability |
+| PUT | /api/briefings/settings | Configure or disable; authenticated, explicit consent to enable |
+| GET | /api/briefings | Latest 30 daily snapshots, owner-only |
+| DELETE | /api/briefings | Delete history and disable future briefings |
+
+Example settings: `{"enabled":true,"time":"08:00","timezone":"Asia/Kolkata","push":false,"consent":true}`. Disabling retains existing history; deleting clears history and disables; Google disconnect disables future runs and requires new opt-in after reconnect. Snapshots are retained for 30 days and removed by maintenance; protect database storage/backups as sensitive. No email metadata enters Redis, push payloads, or logs.
+
+PostgreSQL advances due schedules atomically using row locks and unique day snapshots. DST overlaps use the first occurrence; gaps use the first valid local minute. Missed runs over six hours or from a prior local day are skipped; no bulk catch-up. Changing settings invalidates older queued/in-flight results; an already-started provider request or notification cannot be recalled. A briefing is a single-attempt job, so ambiguous push delivery is never blindly retried. A stored snapshot remains available even if push fails. Real Gmail/FCM credentials and native device testing are required before deployment. Calendar (M14), AI analysis (separate explicit consent), reminders and job-discovery briefing sources remain future work.

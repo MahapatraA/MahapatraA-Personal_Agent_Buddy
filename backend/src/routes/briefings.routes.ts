@@ -1,0 +1,30 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { authenticate } from '../middleware/auth.middleware';
+import { rateLimit } from '../middleware/rate-limit.middleware';
+import { parse, userId } from '../controllers/conversation.controller';
+import { jobsConfig } from '../jobs/config';
+import { HttpError } from '../errors/http-error';
+import { BriefingRepository } from '../briefings/repository';
+import { validTimezone } from '../briefings/schedule';
+import { GoogleService } from '../integrations/google/service';
+
+export function createBriefingsRouter(repository = new BriefingRepository(), enabled = () => !!jobsConfig(), google: Pick<GoogleService, 'status'> = new GoogleService()) {
+  const router = Router();
+  router.use(authenticate, (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); },
+    rateLimit({ max: 30, windowMs: 60000, key: req => req.user!.id }));
+  router.get('/settings', async (req, res) => res.json({ available: enabled(), ...await repository.settings(userId(req)) }));
+  router.put('/settings', async (req, res) => {
+    const { consent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), consent: z.boolean() }), req.body);
+    if (settings.enabled) {
+      if (!consent) throw new HttpError(400, 'Explicit briefing consent is required.');
+      if (!enabled()) throw new HttpError(503, 'Background jobs are disabled.');
+      if (!(await google.status(userId(req))).connected) throw new HttpError(409, 'Connect Google first.');
+    }
+    res.json(await repository.configure(userId(req), settings));
+  });
+  router.get('/', async (req, res) => res.json({ items: await repository.list(userId(req)) }));
+  router.delete('/', async (req, res) => { await repository.clear(userId(req)); res.status(204).end(); });
+  return router;
+}

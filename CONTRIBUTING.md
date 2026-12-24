@@ -23,7 +23,7 @@ FCM is optional. For native tests follow the [M9 setup](README.md#m9--push-notif
 
 ## Background job development
 
-Use the [M10 setup](README.md#m10--redis-bullmq-and-background-job-scheduling). Run the API and worker separately. Set `TEST_REDIS_URL` to a dedicated Redis test instance when running the integration suite; never run queue tests on production. Add regression tests for duplicate delivery, lease recovery, owner isolation and retry safety. Job payloads must not contain tokens or private content.
+Use the [M10 setup](README.md#m10--redis-bullmq-and-background-job-scheduling). Run the API and worker separately. Set `TEST_REDIS_URL` to a dedicated Redis test instance when running the integration suite; never run queue tests on production. Add regression tests for duplicate delivery, lease recovery, owner isolation and retry safety. Job payloads must not contain tokens or private content. For M11, test time zones/DST, duplicate schedules, revocation, owner isolation and retention. Mock Gmail and FCM; never use personal mail in fixtures.
 
 ## Changes and review
 

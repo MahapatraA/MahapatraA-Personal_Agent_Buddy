@@ -9,9 +9,10 @@ import { createApi } from './session';
 import GmailScreen from './GmailScreen';
 import { PushManager } from './push-manager';
 import { pushNative, createPushStorage } from './native-push';
+import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 
-type Routes = { Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
 function Notice({ text }: { text: string }) {
@@ -81,6 +82,7 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
     <Button title="Notifications" onPress={() => navigation.navigate('Notifications')} disabled={busy} />
+    <Button title="Daily briefing" onPress={() => navigation.navigate('Briefings')} disabled={busy} />
     <Button title="Gmail" onPress={() => navigation.navigate('Gmail')} disabled={busy} />
     <Button title="New conversation" onPress={() => void create()} disabled={busy} />
     <Notice text={error} />
@@ -200,6 +202,7 @@ export default function App() {
         <Stack.Navigator>
           <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
+          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{() => <BriefingsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Chat" options={({ route }) => ({ title: route.params.title })}>{props => <Chat {...props} api={api} />}</Stack.Screen>
         </Stack.Navigator>

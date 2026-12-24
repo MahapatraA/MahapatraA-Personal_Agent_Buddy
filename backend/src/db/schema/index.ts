@@ -10,3 +10,4 @@ export * from './email-intelligence';
 export * from './notification-devices';
 
 export * from './jobs';
+export * from './briefings';

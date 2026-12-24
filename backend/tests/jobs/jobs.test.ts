@@ -27,7 +27,7 @@ describe('background jobs', () => {
   });
   it('dispatches only identifiers and leaves database jobs eligible if Redis enqueue fails', async () => {
     const job = { id, attempt: 1 };
-    const repo = { scheduleMaintenance: vi.fn().mockResolvedValue(undefined), recover: vi.fn().mockResolvedValue(undefined), due: vi.fn().mockResolvedValue([job]) };
+    const repo = { scheduleMaintenance: vi.fn().mockResolvedValue(undefined), scheduleBriefings: vi.fn().mockResolvedValue(undefined), recover: vi.fn().mockResolvedValue(undefined), due: vi.fn().mockResolvedValue([job]) };
     const enqueue = vi.fn().mockRejectedValueOnce(Error('redis down')).mockResolvedValueOnce(undefined);
     const dispatcher = new JobDispatcher(repo, { enqueue }, () => now);
     await expect(dispatcher.tick()).rejects.toThrow();

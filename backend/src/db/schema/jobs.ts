@@ -1,7 +1,7 @@
 import { index, integer, pgEnum, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import { users } from './users';
 
-export const jobKind = pgEnum('background_job_kind', ['maintenance', 'reminder']);
+export const jobKind = pgEnum('background_job_kind', ['maintenance', 'reminder', 'briefing']);
 export const jobStatus = pgEnum('background_job_status', ['queued', 'running', 'completed', 'failed', 'cancelled']);
 export const backgroundJobs = pgTable('background_jobs', {
   id: uuid('id').primaryKey().defaultRandom(),
