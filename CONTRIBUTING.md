@@ -21,6 +21,10 @@ Use a test Google Cloud project and test accounts for live verification; never c
 
 FCM is optional. For native tests follow the [M9 setup](README.md#m9--push-notifications-fcm). Never commit Firebase project files, service account keys, device tokens or APNs credentials. Mock FCM in automated tests; physical-device smoke tests use a dedicated development Firebase project. Bundle exports alone are not native notification tests.
 
+## Background job development
+
+Use the [M10 setup](README.md#m10--redis-bullmq-and-background-job-scheduling). Run the API and worker separately. Set `TEST_REDIS_URL` to a dedicated Redis test instance when running the integration suite; never run queue tests on production. Add regression tests for duplicate delivery, lease recovery, owner isolation and retry safety. Job payloads must not contain tokens or private content.
+
 ## Changes and review
 
 1. Open or discuss an issue before substantial changes. Keep each PR focused on one milestone or bug.

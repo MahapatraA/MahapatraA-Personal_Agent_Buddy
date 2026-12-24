@@ -22,7 +22,15 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U buddy -d buddy_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
+      TEST_REDIS_URL: redis://localhost:6379
       NODE_ENV: test
       DATABASE_URL: postgresql://buddy:buddy_test@localhost:5432/buddy_test
       JWT_SECRET: ci-only-secret-012345678901234567890123456789

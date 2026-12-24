@@ -8,3 +8,5 @@ export * from './google';
 export * from './email-intelligence';
 
 export * from './notification-devices';
+
+export * from './jobs';

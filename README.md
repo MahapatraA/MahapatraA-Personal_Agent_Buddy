@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Push Notifications (M9)
+**Stage:** Background jobs and scheduling (M10)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), and M9 (push notification foundation) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), and M10 (background jobs and scheduling) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
 ---
 
@@ -624,3 +624,30 @@ Authenticated API prefix `/api/notifications`:
 New access tokens include a refresh-family identifier; older access tokens remain compatible with other endpoints and must refresh before registering notifications. The app uses an account-specific installation ID. The backend binds device registrations to the user and active refresh family, encrypts tokens with AES-256-GCM and stores a unique token digest. Registration is serialized with logout/replay revocation; either removes the family’s devices. Delivery excludes inactive sessions and tokens older than 30 days. Daily `npm run auth:cleanup` prunes stale/inactive registrations; precise FCM UNREGISTERED responses prune the matching token without deleting a concurrently refreshed token. A previously accepted or in-flight FCM notification may arrive after disable/logout. Alerts are generic and contain no personal/email/chat content. No user endpoint can send arbitrary messages or target other users; `NotificationService.sendUpdate` is reserved for trusted backend callers. There is a ten-device cap per user and local rate limits; durable queues, automated event delivery, distributed throttling, retry policy and notification inbox are later milestones.
 
 This implementation uses the native FCM token API with installation-ID mode disabled. Track the Firebase SDK installation-ID migration before release (token APIs are deprecated upstream). See [FCM token management](https://firebase.google.com/docs/cloud-messaging/manage-tokens) and [React Native Firebase setup](https://rnfirebase.io/). Live FCM/APNs delivery, native signing and physical-device permission/rotation testing remain release gates.
+
+## M10 — Redis, BullMQ and background job scheduling
+
+Optional and disabled by default. The API persists owner-scoped reminder schedules in PostgreSQL; a separate worker dispatches due jobs to BullMQ/Redis. No AI calls, Gmail processing, or arbitrary user-supplied job payloads are scheduled by M10.
+
+### Development
+
+1. Start PostgreSQL and Redis: `docker compose -f docker/docker-compose.yml up -d`.
+2. In the backend private environment set `JOBS_ENABLED=true`, `REDIS_URL=redis://127.0.0.1:6379` and `JOBS_PREFIX=buddy`. Keep the prefix distinct across deployments. Production requires authenticated `rediss://` with TLS verification; use a dedicated Redis instance with persistence, backups, memory monitoring and `maxmemory-policy noeviction`. Keep Redis inaccessible publicly.
+3. From `backend/`, run `npm ci`, `npm run db:migrate`, and `npm run dev` (API). In a second terminal run `npm run worker:dev`. For built deployment use `npm run build`, `npm start`, and `npm run worker` as separate processes.
+4. Enable M9 FCM and opt in on a device to receive reminders. Without active opted-in devices, a reminder cannot deliver. The mobile scheduling UI is deferred.
+
+Authenticated endpoints under `/api/jobs`:
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/status` | Configuration enabled (not a worker-health check) |
+| POST | `/` | Schedule one generic reminder with explicit consent |
+| GET | `/` | Latest 50 owned jobs |
+| GET | `/:id` | Inspect owned job state |
+| DELETE | `/:id` | Cancel a queued reminder |
+
+Create body: `{"requestId":"<uuid>","scheduledAt":"<ISO-8601 timestamp with timezone>","consent":true}`. Use a timestamp 5 seconds to 30 days ahead, a new UUID per intentional reminder, and reuse it with the same timestamp for a retry. Up to 20 queued/running reminders per account. Reminders survive sign-out and are only delivered to currently active opted-in devices for the owning user. Running jobs cannot be cancelled; previously accepted pushes cannot be recalled. Reminders more than 24 hours overdue fail instead of unexpectedly sending.
+
+PostgreSQL is authoritative for job status (`queued`, `running`, `completed`, `failed`, `cancelled`), attempt, due time and lease; Redis contains only job UUID and attempt. Dispatcher polls every five seconds using deterministic queue IDs and rediscovers due records after Redis outages; worker claim is atomic and duplicate/stale deliveries are ignored. A two-minute lease permits recovery after a crashed worker. UTC daily maintenance uses a unique date key; no missed-day catch-up is needed because cleanup uses current timestamps. Idempotent maintenance retries at most three total attempts with 30/60-second backoff. Generic FCM reminders are single-attempt: incomplete/ambiguous delivery (including a crashed worker) is marked failed, never blindly re-sent. BullMQ transport redelivery is fenced by the DB attempt; retry timing lives in PostgreSQL. FCM acceptance is not device delivery confirmation. Terminal job records are pruned after 30 days by scheduled maintenance or `npm run auth:cleanup`. Preserve the database and monitor worker backlog/recovery rather than treating Redis as the only record.
+
+Worker shutdown stops dispatch and drains active work; a forced stop relies on lease recovery. Local rate limits and process concurrency are bounded; distributed quotas, alerting, automatic Gmail intelligence/daily briefings and richer notification content are later work. Automated integration tests use PostgreSQL and an optional dedicated Redis (`TEST_REDIS_URL=redis://127.0.0.1:6379`); backend CI supplies both. No paid services or actual push credentials are required for tests.

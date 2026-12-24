@@ -1,0 +1,31 @@
+import { z } from 'zod';
+import { JobRepository } from './repository';
+import { runMaintenance } from './maintenance';
+import { NotificationService } from '../integrations/notifications/service';
+
+const notifications = new NotificationService();
+export const dispatchSchema = z.strictObject({ id: z.uuid(), attempt: z.number().int().min(1).max(3) });
+export class JobProcessor {
+  constructor(private readonly repository = new JobRepository(),
+    private readonly maintenance: () => Promise<unknown> = runMaintenance,
+    private readonly notify: (userId: string) => Promise<{ attempted: number; accepted: number }> = id => notifications.sendUpdate(id),
+    private readonly clock = () => new Date()) {}
+  async process(data: unknown) {
+    const parsed = dispatchSchema.safeParse(data);
+    if (!parsed.success) return;
+    const job = await this.repository.claim(parsed.data, this.clock());
+    if (!job) return; // stale or duplicate delivery
+    let result: 'completed' | 'failed' | 'delivery_unconfirmed' = 'completed';
+    try {
+      if (job.kind === 'maintenance') await this.maintenance();
+      else if (this.clock().getTime() - job.scheduledAt.getTime() > 24 * 60 * 60 * 1000) result = 'failed';
+      else if (job.userId) {
+        const delivery = await this.notify(job.userId);
+        // An accepted push is not proof of device delivery. Never retry ambiguous sends.
+        if (delivery.attempted === 0) result = 'failed';
+        else if (delivery.accepted !== delivery.attempted) result = 'delivery_unconfirmed';
+      } else result = 'failed';
+    } catch { result = job.kind === 'reminder' ? 'delivery_unconfirmed' : 'failed'; }
+    await this.repository.finish(job, result, this.clock());
+  }
+}

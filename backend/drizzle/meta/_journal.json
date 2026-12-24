@@ -43,6 +43,13 @@
       "when": 1798124566084,
       "tag": "0005_notification_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798125778967,
+      "tag": "0006_background_jobs",
+      "breakpoints": true
     }
   ]
 }
