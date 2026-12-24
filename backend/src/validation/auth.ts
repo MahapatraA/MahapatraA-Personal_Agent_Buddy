@@ -40,7 +40,7 @@ function readEmail(body: Record<string, unknown>): string {
 function readPassword(body: Record<string, unknown>, mode: 'register' | 'login'): string {
   const value = body.password;
 
-  if (typeof value !== 'string' || value.length === 0) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > PASSWORD_MAX_LENGTH) {
     throw badRequest('A password is required.');
   }
 

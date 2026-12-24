@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Authentication
+**Stage:** AI provider and agent core (M4)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), and M3 (authentication) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), and M4 (AI provider and agent core) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. Buddy is not yet a functional assistant; features from later milestones are still to be built.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Chat persistence, public chat endpoints, mobile app and connected services are still to be built.
 
 ---
 
@@ -230,6 +230,7 @@ Buddy will be developed one milestone at a time.
 | M1 | Node.js + TypeScript + Express backend |
 | M2 | PostgreSQL and persistence |
 | M3 | Authentication |
+| M3.1 | Production foundation hardening |
 | M4 | AI provider + agent core |
 | M5 | Conversation system |
 | M6 | React Native foundation |
@@ -399,7 +400,7 @@ npm run typecheck
 npm run build
 ```
 
-Unit tests run without PostgreSQL. Database integration tests run only when `DATABASE_URL` is set:
+Unit tests run without PostgreSQL. Database integration tests require `DATABASE_URL` pointing to a dedicated test database:
 
 ```bash
 cd backend
@@ -474,3 +475,26 @@ The first stable version of Buddy should be able to:
 
 License: **TBD**
 
+
+## M3.1 — Foundation hardening
+
+- `GET /api/health` is liveness; `GET /api/health/ready` checks PostgreSQL and returns 503 when unavailable.
+- Production startup requires database configuration and JWT secret. JWTs require issuer, audience and expiration; old access tokens must be refreshed.
+- Refresh tokens belong to session families. Rotation is serialized in PostgreSQL; replay revokes that family, not other sessions. A family expires after 30 days from login. Older migrated tokens each form a separate family; previously issued lineage cannot be recovered.
+- The mobile client must serialize refresh requests; concurrent reuse deliberately revokes the family. Logout revokes the family; existing access tokens expire naturally within 15 minutes.
+- In-process auth throttling limits requests by IP and normalized email. It is bounded, but not shared across replicas; configure trusted ingress and distributed rate limits before multi-instance deployment.
+- Schedule `npm run auth:cleanup` daily to remove expired tokens (or `node dist/scripts/cleanup-refresh-tokens.js` in a built deployment).
+- GitHub Actions checks type safety, builds, migrations, unit and PostgreSQL integration tests.
+- Public release still requires account recovery, email verification, distributed throttling, operational monitoring and backups.
+
+## M4 — AI provider and agent core
+
+- `src/ai/`: provider interface, factory, and configurable OpenAI-compatible HTTPS chat-completion adapter. No vendor or model is selected by default.
+- `src/agents/`: bounded execution, cancellation and metadata-only diagnostic events.
+- `src/tools/`: registered Zod input/output schemas, tool executor, and policy engine. Only explicitly granted read tools can run; all writes are denied until approval support is added.
+- Built-in `current_time` tool demonstrates a complete tool call without private data or credentials.
+- Per run: at most six model calls, eight tool calls, 30 seconds overall; five seconds per tool. Model result and tool argument/result sizes are bounded. Default generation cap is 1024 output tokens per call.
+- Set `AI_PROVIDER=openai-compatible`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` in a private environment when ready. Keys are never provided to tools or mobile clients.
+- Tests use fake providers and mocked HTTP; no live model calls or charges. Live provider compatibility must be checked with the chosen credentials.
+- Prompt injection mitigations include treating tool output as data and enforcing policy in code. Tool implementations must honor cancellation and enforce resource ownership; this foundation does not make arbitrary external tools safe.
+- M5 will expose the authenticated chat API, add conversation/run persistence, usage tracking, and streaming. MCP and external integrations follow their scoped milestones.

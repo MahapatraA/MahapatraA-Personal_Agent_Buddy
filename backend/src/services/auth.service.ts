@@ -3,10 +3,10 @@ import { getDatabase } from '../db/client';
 import { conflict, unauthorized } from '../errors/http-error';
 import { isUniqueViolation } from '../errors/pg-error';
 import { createUser, findUserByEmail, findUserById } from '../repositories/user.repository';
-import { createRefreshToken, findRefreshTokenByHash, revokeRefreshTokenIfActive } from '../repositories/refresh-token.repository';
+import { createRefreshToken, findRefreshTokenByHash, revokeRefreshTokenIfActive, lockRefreshFamily, revokeRefreshFamily } from '../repositories/refresh-token.repository';
 import { User } from '../db/schema';
 import { CredentialsInput, RefreshTokenInput } from '../validation/auth';
-import { hashPassword, verifyPassword } from '../utils/password';
+import { hashPassword, verifyPassword, verifyUnknownUser } from '../utils/password';
 import { signAccessToken } from '../utils/jwt';
 import { generateRefreshToken, hashRefreshToken } from '../utils/refresh-token';
 
@@ -87,6 +87,7 @@ export async function login(input: CredentialsInput): Promise<AuthSession> {
   const user = await findUserByEmail(getDatabase(), input.email);
 
   if (user === undefined) {
+    await verifyUnknownUser(input.password);
     throw unauthorized('Invalid email or password.');
   }
 
@@ -101,38 +102,30 @@ export async function login(input: CredentialsInput): Promise<AuthSession> {
 
 export async function refresh(input: RefreshTokenInput): Promise<TokenPair> {
   const presentedHash = hashRefreshToken(input.refreshToken);
-  const now = new Date();
   const newRefreshToken = generateRefreshToken();
   const newTokenHash = hashRefreshToken(newRefreshToken);
-  const expiresAt = refreshTokenExpiry(now);
 
   const userId = await getDatabase().transaction(async (tx) => {
+    const initial = await findRefreshTokenByHash(tx, presentedHash);
+    if (!initial) return undefined;
+    await lockRefreshFamily(tx, initial.familyId);
     const record = await findRefreshTokenByHash(tx, presentedHash);
-
-    if (
-      record === undefined ||
-      record.revokedAt !== null ||
-      record.expiresAt.getTime() <= now.getTime()
-    ) {
-      throw unauthorized('Invalid or expired refresh token.');
+    const now = new Date();
+    if (!record || record.expiresAt <= now) return undefined;
+    if (record.revokedAt !== null) {
+      await revokeRefreshFamily(tx, record.familyId, now);
+      return undefined; // commit revocation before returning an error
     }
-
     const revokedId = await revokeRefreshTokenIfActive(tx, presentedHash, now);
-
-    if (revokedId === undefined) {
-      throw unauthorized('Invalid or expired refresh token.');
-    }
-
-    const user = await findUserById(tx, record.userId);
-
-    if (user === undefined) {
-      throw unauthorized('Invalid or expired refresh token.');
-    }
-
-    await createRefreshToken(tx, { userId: user.id, tokenHash: newTokenHash, expiresAt });
-
-    return user.id;
+    if (!revokedId) return undefined;
+    await createRefreshToken(tx, {
+      userId: record.userId, familyId: record.familyId,
+      tokenHash: newTokenHash, expiresAt: record.expiresAt
+    });
+    return record.userId;
   });
+
+  if (!userId) throw unauthorized('Invalid or expired refresh token.');
 
   return {
     accessToken: signAccessToken(userId),
@@ -143,7 +136,12 @@ export async function refresh(input: RefreshTokenInput): Promise<TokenPair> {
 export async function logout(input: RefreshTokenInput): Promise<{ message: string }> {
   const tokenHash = hashRefreshToken(input.refreshToken);
 
-  await revokeRefreshTokenIfActive(getDatabase(), tokenHash, new Date());
+  await getDatabase().transaction(async (tx) => {
+    const record = await findRefreshTokenByHash(tx, tokenHash);
+    if (!record) return;
+    await lockRefreshFamily(tx, record.familyId);
+    await revokeRefreshFamily(tx, record.familyId, new Date());
+  });
 
   return { message: 'Logged out successfully' };
 }

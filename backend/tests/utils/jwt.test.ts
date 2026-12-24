@@ -15,7 +15,7 @@ describe('access tokens', () => {
   it('includes only the required identity claims', () => {
     const payload = verifyAccessToken(signAccessToken(USER_ID));
 
-    expect(Object.keys(payload).sort()).toEqual(['exp', 'iat', 'sub']);
+    expect(Object.keys(payload).sort()).toEqual(['aud', 'exp', 'iat', 'iss', 'sub']);
   });
 
   it('rejects a token signed with a different secret', () => {
@@ -43,6 +43,20 @@ describe('access tokens', () => {
     });
 
     expect(() => verifyAccessToken(invalid)).toThrow(/access token/i);
+  });
+
+  it('rejects a token without expiration', () => {
+    const token = jwt.sign({ sub: USER_ID }, getJwtSecret(), {
+      algorithm: 'HS256', issuer: 'buddy', audience: 'buddy-api'
+    });
+    expect(() => verifyAccessToken(token)).toThrow(/access token/i);
+  });
+
+  it('rejects a token with the wrong audience', () => {
+    const token = jwt.sign({ sub: USER_ID }, getJwtSecret(), {
+      algorithm: 'HS256', issuer: 'buddy', audience: 'other', expiresIn: 60
+    });
+    expect(() => verifyAccessToken(token)).toThrow(/access token/i);
   });
 
   it('rejects a malformed token', () => {

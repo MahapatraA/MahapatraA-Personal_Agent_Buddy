@@ -917,8 +917,11 @@ Add database connection, migrations, and initial persistence layer.
 ## M3 — Authentication
 Add user authentication, authorization, and secure identity handling.
 
+## M3.1 — Foundation hardening
+Harden auth, session replay protection, production configuration, readiness, shutdown, and CI before adding AI. Introduce permission checks and agent run diagnostics in M4; later milestones extend them.
+
 ## M4 — AI Provider + Agent Core
-Add AI provider abstraction, tool interface, tool registry, and basic agent loop.
+Add AI provider abstraction, tool interface, tool registry, and basic agent loop. M4 uses a configurable HTTPS chat-completions adapter, schema-validated tools, per-run read-only allowlists, bounded calls, cancellation and sanitized events. Streaming and conversation persistence are M5; consequential tools remain denied until approval support.
 
 ## M5 — Conversation System
 Persist conversations/messages and expose chat APIs.
