@@ -15,7 +15,7 @@ Start the backend, then run `cd mobile && npm ci`. Copy `.env.example` in that d
 
 ## Google integration development
 
-Use a test Google Cloud project and test accounts for live verification; never commit OAuth credentials, encryption keys, tokens or real email content. Automated tests mock Google HTTP responses. See the [M7 setup](README.md#m7--google-oauth-and-read-only-gmail) and run the PostgreSQL integration suite before merging schema changes. Do not expand scopes or grant Gmail tools to the model without review of Google data policy and user consent.
+Use a test Google Cloud project and test accounts for live verification; never commit OAuth credentials, encryption keys, tokens or real email content. Automated tests mock Google HTTP responses. See the [M7 setup](README.md#m7--google-oauth-and-read-only-gmail) and run the PostgreSQL integration suite before merging schema changes. Do not expand scopes or grant Gmail tools to the model without review of Google data policy and user consent. Email intelligence is disabled by default, uses a separate provider configuration, and tests must mock Gmail and the model. Never use real email data for test fixtures.
 
 ## Changes and review
 

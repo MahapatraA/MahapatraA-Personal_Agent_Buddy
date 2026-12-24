@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Google OAuth and read-only Gmail (M7)
+**Stage:** Email Intelligence (M8)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), and M7 (Google OAuth and read-only Gmail) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), and M8 (opt-in email intelligence) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat and read-only Gmail.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail and opt-in email analysis.
 
 ---
 
@@ -576,6 +576,27 @@ Authenticated API prefix: `/api/integrations/google`:
 
 Expired connection attempts are deleted by `npm run auth:cleanup` and on new attempts. If revocation cannot be confirmed, revoke Buddy's access in Google Account settings. Redact OAuth callback query strings, tokens, proofs and message data from proxy/application logs. Do not add Google secrets to mobile environment variables or issue reports.
 
-`gmail_search` and `gmail_read` tool definitions are available but are **not granted to AI chat in M7**. M8 must introduce explicit user opt-in and policy-compliant processing before email data reaches a model. Automated reply generation, Gmail drafting and sending are deferred to M13 or later: use separately consented least-privilege write scopes, explicit approval of recipients and exact content before a send, and auditable execution. No write scopes or endpoints are implemented now.
+`gmail_search` and `gmail_read` tool definitions are available but are **not granted to AI chat in M7**. M8 adds separate, explicitly approved single-email analysis; the general chat agent still has no Gmail tool permissions. Automated reply generation, Gmail drafting and sending are deferred to M13 or later: use separately consented least-privilege write scopes, explicit approval of recipients and exact content before a send, and auditable execution. No write scopes or endpoints are implemented now.
 
 Public deployment requires Google restricted-scope verification, applicable security assessment, privacy disclosures and compliance with [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) and [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). Open-source licensing alone is not Google verification. Live Google authorization and native-device testing remain release gates.
+
+## M8 — Email Intelligence
+
+Optional, disabled-by-default email analysis: classify by category, assess importance, summarize, and suggest whether a response may be needed (yes/no/uncertain, with a reason). Assessments are advisory and can be wrong; no thread-wide reply detection, draft creation, or sending.
+
+1. Complete M7 configuration and run `npm run db:migrate`.
+2. Before enabling external analysis, verify the chosen provider and its subprocessors comply with [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), including use only for the approved user-facing feature, explicit transfer consent, no generalized model training, appropriate retention/deletion terms, and applicable verification/security assessment. Do not enable if these requirements are not met. Operator acknowledgement does not itself establish compliance.
+3. Set `EMAIL_AI_ENABLED=true` and `EMAIL_AI_POLICY_ACKNOWLEDGED=true` only after review. Configure separate `EMAIL_AI_BASE_URL` (HTTPS OpenAI-compatible API base without credentials), `EMAIL_AI_API_KEY`, `EMAIL_AI_MODEL`, and a random independent `EMAIL_AI_CONSENT_KEY` (64 hex characters, generated as for the Google token key). Generic chat provider settings never enable or supply credentials for email analysis.
+4. In Buddy, open an email under Gmail, choose **Review analysis preview**, inspect the exact subject/excerpt and model destination, then explicitly approve. Cancel or decline without making a model call.
+
+Authenticated API prefix `/api/integrations/google`:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/intelligence/status` | Check whether email analysis is enabled |
+| POST | `/messages/:id/intelligence/preview` | Create a five-minute preview of the exact subject (200 chars) and excerpt (4,000 chars) |
+| POST | `/messages/:id/intelligence/analyze` | Analyze once with `{"previewId":"<uuid>","consent":true}` |
+
+Each preview is owner-scoped and bound using a keyed fingerprint to the selected message, displayed input and destination/model. The server re-reads the email and rejects changed, expired or replayed previews. A database compare-and-set records approval before a single bounded model call; a failure requires a new preview and approval. The model receives only the previewed subject and excerpt (which may themselves contain personal data), not OAuth tokens, mailbox identifiers, sender headers, attachments or chat history. No tools are exposed to the model. Email text and results are neither stored in the database nor appended to chat; the mobile screen displays them transiently. Model responses are strict validated JSON, with no HTML or actions. Keep provider request logging, application logs and analytics free of email data, model output, credentials and preview fingerprints.
+
+Consent metadata (user, preview ID, keyed fingerprint, provider destination, model, timestamps) is deleted after 30 days by the daily `npm run auth:cleanup` job; expired unused previews are removed by the same job. Account deletion cascades consent records. Per-user in-process request limits apply; distributed quotas, durable automated analysis, background workflows, thread reply tracking and provider-specific live verification remain future work. No Gmail tools are granted to general chat and no automatic disclosure occurs.

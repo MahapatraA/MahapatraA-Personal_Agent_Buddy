@@ -4,3 +4,5 @@ export * from './refresh-tokens';
 export * from './conversations';
 
 export * from './google';
+
+export * from './email-intelligence';
