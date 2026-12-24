@@ -18,6 +18,7 @@ export const agentRuns = pgTable('agent_runs', {
   requestId: uuid('request_id').notNull(),
   status: runStatus('status').notNull().default('running'),
   errorCode: varchar('error_code', { length: 64 }),
+  allowActions: boolean('allow_actions').notNull().default(false),
   useMemory: boolean('use_memory').notNull().default(false),
   providerCalls: integer('provider_calls').notNull().default(0),
   toolCalls: integer('tool_calls').notNull().default(0),

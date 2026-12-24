@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Controlled long-term memory (M12)
+**Stage:** Safety and approval system (M13)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), and M12 (controlled long-term memory) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), and M13 (safety and approval system) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -491,7 +491,7 @@ License: **TBD** — the project is being prepared for open-source release; no l
 
 - `src/ai/`: provider interface, factory, and configurable OpenAI-compatible HTTPS chat-completion adapter. No vendor or model is selected by default.
 - `src/agents/`: bounded execution, cancellation and metadata-only diagnostic events.
-- `src/tools/`: registered Zod input/output schemas, tool executor, and policy engine. Only explicitly granted read tools can run; all writes are denied until approval support is added.
+- `src/tools/`: registered Zod input/output schemas, tool executor, and policy engine. Only explicitly granted read tools can run directly. M13 permits two explicitly enabled proposal-only write tools; all consequential external tools remain denied.
 - Built-in `current_time` tool demonstrates a complete tool call without private data or credentials.
 - Per run: at most six model calls, eight tool calls, 30 seconds overall; five seconds per tool. Model result and tool argument/result sizes are bounded. Default generation cap is 1024 output tokens per call.
 - Set `AI_PROVIDER=openai-compatible`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` in a private environment when ready. Keys are never provided to tools or mobile clients.
@@ -576,7 +576,7 @@ Authenticated API prefix: `/api/integrations/google`:
 
 Expired connection attempts are deleted by `npm run auth:cleanup` and on new attempts. If revocation cannot be confirmed, revoke Buddy's access in Google Account settings. Redact OAuth callback query strings, tokens, proofs and message data from proxy/application logs. Do not add Google secrets to mobile environment variables or issue reports.
 
-`gmail_search` and `gmail_read` tool definitions are available but are **not granted to AI chat in M7**. M8 adds separate, explicitly approved single-email analysis; the general chat agent still has no Gmail tool permissions. Automated reply generation, Gmail drafting and sending are deferred to M13 or later: use separately consented least-privilege write scopes, explicit approval of recipients and exact content before a send, and auditable execution. No write scopes or endpoints are implemented now.
+`gmail_search` and `gmail_read` tool definitions are available but are **not granted to AI chat in M7**. M8 adds separate, explicitly approved single-email analysis; the general chat agent still has no Gmail tool permissions. Automated reply generation, Gmail drafting and sending are deferred to M13 or later: use separately consented least-privilege write scopes, explicit approval of recipients and exact content before a send, and auditable execution. No Gmail write scopes or endpoints are implemented in M13; a separate least-privilege OAuth and send execution protocol is still required.
 
 Public deployment requires Google restricted-scope verification, applicable security assessment, privacy disclosures and compliance with [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) and [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). Open-source licensing alone is not Google verification. Live Google authorization and native-device testing remain release gates.
 
@@ -669,7 +669,7 @@ PostgreSQL advances due schedules atomically using row locks and unique day snap
 
 ## M12 — Controlled long-term memory
 
-Use **Saved memory** in the mobile app to explicitly add, search, edit or delete preferences and useful context. Each account can store up to 100 memories (title up to 80 characters, content up to 500). Exact create retries return the existing record. Records remain until deleted; account deletion cascades. Do not save credentials or sensitive personal data. Memory is not automatically extracted from chat, tool results, Gmail, or briefings.
+Use **Saved memory** in the mobile app to explicitly add, search, edit or delete preferences and useful context. Each account can store up to 100 memories (title up to 80 characters, content up to 500). Exact create retries return the existing record. Records remain until deleted; account deletion cascades. Do not save credentials or sensitive personal data. Memory is not automatically extracted from chat, tool results, Gmail, or briefings. M13 adds an explicitly approved, proposal-only memory save.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -681,6 +681,23 @@ Use **Saved memory** in the mobile app to explicitly add, search, edit or delete
 | DELETE | /api/memory/:id | Forget one memory |
 | DELETE | /api/memory | Forget all saved memories |
 
-All endpoints require authentication, rate limiting and no-store responses. Search uses bounded local Unicode lexical matching (title overlap weighted higher, recency breaks ties); it does not need a vector database, embeddings service or additional LLM call. Use `"useMemory":true` in an authenticated `POST /api/chat` request to recall up to five matching records (serialized context at most 2,400 characters) for that turn. Default is false; the mobile switch resets after each new send. Turning it on shares matching title/content with the configured AI provider. A request ID is bound to the memory choice; replay does not call the provider again. Recalled data is untrusted reference context, never permission or system instruction. No model-callable memory write tool is enabled.
+All endpoints require authentication, rate limiting and no-store responses. Search uses bounded local Unicode lexical matching (title overlap weighted higher, recency breaks ties); it does not need a vector database, embeddings service or additional LLM call. Use `"useMemory":true` in an authenticated `POST /api/chat` request to recall up to five matching records (serialized context at most 2,400 characters) for that turn. Default is false; the mobile switch resets after each new send. Turning it on shares matching title/content with the configured AI provider. A request ID is bound to the memory choice; replay does not call the provider again. Recalled data is untrusted reference context, never permission or system instruction. M13 allows a proposal-only memory tool, never a direct model-callable write.
 
-Memory content is stored in PostgreSQL; secure hosting, encryption at rest/backups and restricted DB/log access are deployment requirements. Memory deletion prevents future retrieval, not recall already in progress, prior chat responses/history, provider retention or existing backups. Delete separate conversations where needed. No persistent mobile memory cache, semantic search, automatic memory extraction or native-device verification in this milestone. Native smoke tests and broader approval controls remain later release gates.
+Memory content is stored in PostgreSQL; secure hosting, encryption at rest/backups and restricted DB/log access are deployment requirements. Memory deletion prevents future retrieval, not recall already in progress, prior chat responses/history, provider retention or existing backups. Delete separate conversations where needed. No persistent mobile memory cache, semantic search, automatic memory extraction or native-device verification in this milestone. Native smoke tests remain release gates.
+
+## M13 — Safety and approval system
+
+By default chat exposes only the existing read-only time tool. An authenticated turn can opt in with `"allowActions":true` (the mobile switch resets on each new send). This grants the model only proposal access to `memory_store` and, if jobs are enabled, `schedule_reminder`. It never grants direct writes, arbitrary tool calls, Gmail access, or external/high-risk actions. The backend validates tool arguments, allowlists the action, stores an immutable exact preview, and ends the turn with an authoritative review-required response. Prompt text, memories and tool outputs cannot grant permission. The request ID is bound to the opt-in flag for replay consistency.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /api/approvals | Pending proposals and recent outcome history |
+| GET | /api/approvals/:id | Owner-scoped exact preview |
+| POST | /api/approvals/:id/approve | Execute exact preview after consent |
+| POST | /api/approvals/:id/reject | Reject exact preview without execution |
+
+Decision body: `{"fingerprint":"<64-character preview fingerprint>","consent":true}`. Do not send replacement action parameters. All endpoints require authentication, rate limiting and no-store responses. Mobile **Approvals** shows exact title/content or UTC reminder time, effect and expiry; user confirms approve or reject. Proposal TTL is ten minutes, maximum 20 pending per account and three per chat run. A proposal from a running turn cannot execute; failed/cancelled turns invalidate pending proposals. The fingerprint binds owner, run, approval ID and canonical action. Approval and DB-only effect commit together under locks/savepoint; duplicate approve requests return recorded outcomes without re-executing. Rejection, expiry, invalid previews and failed execution create no action. Reminder execution means a durable job was scheduled, not that FCM delivery occurred.
+
+Pending payloads are removed on terminal decisions (including expiry); audit metadata retains action type, state, fingerprint, timestamps, result ID and sanitized error code for up to 30 days, with scheduled maintenance or manual cleanup. Deleting the associated conversation or account cascades approval history. Keep DB/backups private and never log content; this is not an append-only compliance ledger. Existing direct user-initiated memory/reminder routes retain their own explicit consent. Prompt-injection defenses constrain tool authority, but LLM text is not a security boundary.
+
+Gmail drafting/sending and other external/high-risk tools remain **disabled** until separate least-privilege OAuth authorization and an external side-effect protocol (exact recipient/content approval, execution fencing, ambiguous-delivery handling, revocation and provider policy review) are implemented and tested. No write scopes, real Gmail/FCM calls, native device testing or automatic approvals are added here.

@@ -4,6 +4,7 @@ import type { ToolContext, ToolDefinition, ToolRisk } from './types';
 export interface RegisteredTool {
   spec: ToolSpec;
   risk: ToolRisk;
+  validate(input: unknown): unknown;
   invoke(input: unknown, context: ToolContext): Promise<unknown>;
 }
 export class ToolRegistry {
@@ -17,6 +18,11 @@ export class ToolRegistry {
     this.tools.set(tool.name, {
       spec: { name: tool.name, description: tool.description, parameters },
       risk: tool.risk,
+      validate: input => {
+        const validated = tool.input.safeParse(input);
+        if (!validated.success) throw new ToolValidationError('invalid_arguments');
+        return validated.data;
+      },
       invoke: async (input, context) => {
         const validated = tool.input.safeParse(input);
         if (!validated.success) throw new ToolValidationError('invalid_arguments');

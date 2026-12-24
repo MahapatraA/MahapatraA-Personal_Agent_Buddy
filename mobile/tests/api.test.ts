@@ -176,3 +176,23 @@ describe('long-term memory', () => {
     expect((await f.api.chat({ conversationId, requestId, message: 'Tea?', useMemory: true })).run.status).toBe('completed');
   });
 });
+
+describe('action approvals', () => {
+  it('uses the exact preview fingerprint and explicit consent; sends no replacement action', async () => {
+    const preview = { id: conversationId, runId: requestId, kind: 'memory_store', status: 'pending',
+      payload: { kind: 'memory_store', title: 'Tea', content: 'Assam' }, fingerprint: 'a'.repeat(64), resultId: null,
+      errorCode: null, createdAt: '2031-01-01T00:00:00Z', expiresAt: '2031-01-01T00:10:00Z', decidedAt: null };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      if (path.endsWith('/approvals')) return json({ items: [preview] });
+      expect(path).toBe('/api/approvals/' + conversationId + '/approve');
+      expect(JSON.parse(String(init?.body))).toEqual({ fingerprint: preview.fingerprint, consent: true });
+      return json({ ...preview, status: 'executed', payload: null, resultId: requestId, decidedAt: '2031-01-01T00:01:00Z' });
+    });
+    await f.api.signIn(user.email, 'password');
+    const [row] = (await f.api.listApprovals()).items;
+    expect(row.payload).toEqual(preview.payload);
+    expect((await f.api.decideApproval(row.id, row.fingerprint, 'approve')).status).toBe('executed');
+  });
+});

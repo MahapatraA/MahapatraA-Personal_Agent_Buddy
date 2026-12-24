@@ -1,3 +1,5 @@
+import { ApprovalRepository } from '../approvals/repository';
+import { jobsConfig } from '../jobs/config';
 import { MemoryRepository } from '../memory/repository';
 import { AgentError, AgentOrchestrator, type AgentEvent } from '../agents/orchestrator';
 import { createAIProvider } from '../ai/provider.factory';
@@ -24,10 +26,10 @@ export function boundedHistory(items: Message[]) {
 }
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false);
     if (started.replayed) return started;
     const runId = started.run.id;
     const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };
@@ -41,10 +43,15 @@ export class ChatService {
     };
     let finish: FinishRun;
     try {
-      const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit);
+      const approvals = new ApprovalRepository(() => db);
+      const proposalTools = input.allowActions ? ['memory_store', ...(jobsConfig() ? ['schedule_reminder'] : [])] : [];
+      const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit, (call, payload, ctx) => {
+        ctx.signal.throwIfAborted();
+        return approvals.propose(ctx.userId, ctx.runId, call.id, call.name, payload);
+      });
       const memory = input.useMemory ? await new MemoryRepository(() => db).recall(input.userId, input.message) : [];
       const result = await agent.run({ userId: input.userId, message: input.message, runId,
-        history: boundedHistory(started.history), memory, allowedTools: ['current_time'], signal: input.signal });
+        history: boundedHistory(started.history), memory, allowedTools: ['current_time', ...proposalTools], proposalTools, signal: input.signal });
       finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
     } catch (error) {
       const code = error instanceof AgentError ? error.code : error instanceof AIProviderError && error.code === 'configuration' ? 'provider_unconfigured' : 'provider_failed';

@@ -1,5 +1,5 @@
 import { and, count, desc, eq } from 'drizzle-orm';
-import { getDatabase, type Database } from '../db/client';
+import { getDatabase, type Database, type Transaction } from '../db/client';
 import { memories, users, type Memory } from '../db/schema';
 import { HttpError } from '../errors/http-error';
 import { memoryContext, rankMemory, type MemoryText } from './relevance';
@@ -16,17 +16,7 @@ export class MemoryRepository {
   }
   async recall(userId: string, query: string) { return memoryContext(await this.list(userId, query)); }
   async create(userId: string, input: MemoryText) {
-    return this.database().transaction(async tx => {
-      // Serialize creates per user, including concurrent retries; cap storage.
-      const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-      if (!user) throw new HttpError(401, 'Authentication required.');
-      const [existing] = await tx.select().from(memories).where(and(eq(memories.userId, userId), eq(memories.title, input.title), eq(memories.content, input.content))).limit(1);
-      if (existing) return publicMemory(existing);
-      const [total] = await tx.select({ n: count() }).from(memories).where(eq(memories.userId, userId));
-      if (total.n >= MAX_MEMORIES) throw new HttpError(409, 'Memory limit reached. Delete an existing memory first.');
-      const [row] = await tx.insert(memories).values({ userId, ...input }).returning();
-      return publicMemory(row);
-    });
+    return this.database().transaction(tx => createMemoryInTransaction(tx, userId, input));
   }
   async get(userId: string, id: string) {
     const [row] = await this.database().select(fields).from(memories).where(and(eq(memories.userId, userId), eq(memories.id, id)));
@@ -48,4 +38,16 @@ export class MemoryRepository {
       await tx.delete(memories).where(eq(memories.userId, userId));
     });
   }
+}
+
+export async function createMemoryInTransaction(tx: Transaction, userId: string, input: MemoryText) {
+  // Serialize creates per user, including concurrent retries; cap storage.
+  const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+  if (!user) throw new HttpError(401, 'Authentication required.');
+  const [existing] = await tx.select().from(memories).where(and(eq(memories.userId, userId), eq(memories.title, input.title), eq(memories.content, input.content))).limit(1);
+  if (existing) return publicMemory(existing);
+  const [total] = await tx.select({ n: count() }).from(memories).where(eq(memories.userId, userId));
+  if (total.n >= MAX_MEMORIES) throw new HttpError(409, 'Memory limit reached. Delete an existing memory first.');
+  const [row] = await tx.insert(memories).values({ userId, ...input }).returning();
+  return publicMemory(row);
 }

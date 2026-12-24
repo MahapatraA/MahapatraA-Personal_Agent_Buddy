@@ -1,0 +1,119 @@
+import { randomUUID } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../../src/app';
+import { ChatService } from '../../src/services/chat.service';
+import type { AIProvider } from '../../src/ai/types';
+import { closeDatabase, getDatabase } from '../../src/db/client';
+import { approvals, backgroundJobs, users } from '../../src/db/schema';
+import { signAccessToken } from '../../src/utils/jwt';
+import { MemoryRepository } from '../../src/memory/repository';
+import { ApprovalRepository } from '../../src/approvals/repository';
+import { beginRun, createConversation, finishRun } from '../../src/repositories/conversation.repository';
+
+const ids: string[] = [], memory = new MemoryRepository();
+const metrics = { providerCalls: 1, toolCalls: 1, inputTokens: null, outputTokens: null };
+async function account() {
+  const userId = randomUUID(); ids.push(userId);
+  await getDatabase().insert(users).values({ id: userId, email: userId + '@example.org', passwordHash: 'test' });
+  return { userId, auth: 'Bearer ' + signAccessToken(userId) };
+}
+async function run(userId: string, allowActions = true) {
+  const db = getDatabase(), conversation = await createConversation(db, userId);
+  const started = await beginRun(db, userId, conversation.id, randomUUID(), 'Propose an action', false, allowActions);
+  return { runId: started.run.id, conversationId: conversation.id, finish: (status: 'completed' | 'failed' = 'completed') =>
+    finishRun(db, userId, conversation.id, started.run.id, status === 'completed' ? { status, content: 'Review approval' } : { status, errorCode: 'provider_failed' }, metrics) };
+}
+const input = { title: 'Tea', content: 'Assam' };
+describe('M13 transactional approvals', () => {
+  afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
+  afterAll(closeDatabase);
+  it('requires chat opt-in, persists pending preview, binds request replay, denies cross-user and executes exact action once', async () => {
+    const a = await account(), b = await account();
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValueOnce({ content: '', toolCalls: [{ id: 'blocked', name: 'memory_store', arguments: JSON.stringify(input) }] })
+      .mockResolvedValueOnce({ content: 'No permission', toolCalls: [] })
+      .mockResolvedValueOnce({ content: 'Saved already', toolCalls: [{ id: 'proposal', name: 'memory_store', arguments: JSON.stringify(input) }] });
+    const app = createApp(new ChatService(() => ({ generate })));
+    const conversationId = (await createConversation(getDatabase(), a.userId)).id;
+    const chat = (allowActions: boolean, requestId = randomUUID()) => request(app).post('/api/chat').set('Authorization', a.auth).send({ conversationId, requestId, message: 'Save tea preference', allowActions });
+    expect((await chat(false)).status).toBe(200);
+    expect((await request(app).get('/api/approvals').set('Authorization', a.auth)).body.items).toEqual([]);
+    const requestId = randomUUID();
+    const response = await chat(true, requestId);
+    expect(response.status).toBe(200); expect(response.body.message.content).toContain('No proposed action has been executed');
+    expect((await chat(true, requestId)).body.replayed).toBe(true);
+    expect((await chat(false, requestId)).status).toBe(409);
+    expect(await memory.list(a.userId)).toEqual([]);
+    const listing = await request(app).get('/api/approvals').set('Authorization', a.auth);
+    expect(listing.headers['cache-control']).toBe('no-store');
+    const [row] = listing.body.items;
+    expect(row).toMatchObject({ status: 'pending', payload: { kind: 'memory_store', ...input } });
+    expect((await request(app).get('/api/approvals').set('Authorization', b.auth)).body.items).toEqual([]);
+    const url = '/api/approvals/' + row.id + '/approve';
+    const body = { fingerprint: row.fingerprint, consent: true };
+    expect((await request(app).post(url).send(body)).status).toBe(401);
+    expect((await request(app).post(url).set('Authorization', b.auth).send(body)).status).toBe(404);
+    expect((await request(app).post(url).set('Authorization', a.auth).send({ ...body, consent: false })).status).toBe(400);
+    expect((await request(app).post(url).set('Authorization', a.auth).send({ ...body, fingerprint: '0'.repeat(64) })).status).toBe(409);
+    expect((await request(app).post(url).set('Authorization', a.auth).send({ ...body, payload: { content: 'tamper' } })).status).toBe(400);
+    const result = await Promise.all([request(app).post(url).set('Authorization', a.auth).send(body), request(app).post(url).set('Authorization', a.auth).send(body)]);
+    expect(result.map(r => r.body.status)).toEqual(['executed', 'executed']); expect(result[0].body.resultId).toBe(result[1].body.resultId);
+    expect(result[0].body.payload).toBeNull();
+    expect(await memory.list(a.userId)).toMatchObject([input]);
+    expect(generate).toHaveBeenCalledTimes(3);
+  });
+  it('rejects before run completion, expires, rejects and cancels failed-run proposals without effects', async () => {
+    const a = await account(), repo = new ApprovalRepository();
+    const first = await run(a.userId);
+    const id = await repo.propose(a.userId, first.runId, 'one', 'memory_store', input);
+    const row = await repo.get(a.userId, id);
+    await expect(repo.decide(a.userId, id, row.fingerprint, 'approve')).rejects.toMatchObject({ status: 409 });
+    await first.finish();
+    expect((await repo.decide(a.userId, id, row.fingerprint, 'reject')).status).toBe('rejected');
+    await expect(repo.decide(a.userId, id, row.fingerprint, 'approve')).rejects.toMatchObject({ status: 409 });
+    const second = await run(a.userId);
+    const next = await repo.propose(a.userId, second.runId, 'one', 'memory_store', input);
+    const snapshot = await repo.get(a.userId, next); await second.finish();
+    expect((await repo.decide(a.userId, next, snapshot.fingerprint, 'approve', new Date(snapshot.expiresAt.getTime()+1))).status).toBe('expired');
+    const third = await run(a.userId);
+    const cancelled = await repo.propose(a.userId, third.runId, 'one', 'memory_store', input);
+    await third.finish('failed');
+    expect((await repo.get(a.userId, cancelled)).status).toBe('cancelled');
+    expect(await memory.list(a.userId)).toEqual([]);
+  });
+  it('schedules only after approval, rechecks job enablement and retains a metadata-only outcome', async () => {
+    const a = await account(); let enabled = true;
+    const repo = new ApprovalRepository(getDatabase, () => enabled);
+    const first = await run(a.userId);
+    const scheduledAt = new Date(Date.now() + 3600000).toISOString();
+    const id = await repo.propose(a.userId, first.runId, 'one', 'schedule_reminder', { scheduledAt });
+    await first.finish(); const row = await repo.get(a.userId, id);
+    expect(await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId, a.userId))).toEqual([]);
+    const result = await repo.decide(a.userId, id, row.fingerprint, 'approve');
+    expect(result).toMatchObject({ status: 'executed', payload: null });
+    const [job] = await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId, a.userId));
+    expect(job).toMatchObject({ id: result.resultId, requestId: id, scheduledAt: new Date(scheduledAt) });
+    const second = await run(a.userId);
+    const other = await repo.propose(a.userId, second.runId, 'one', 'schedule_reminder', { scheduledAt });
+    await second.finish(); const otherRow = await repo.get(a.userId, other); enabled = false;
+    expect(await repo.decide(a.userId, other, otherRow.fingerprint, 'approve')).toMatchObject({ status: 'failed', payload: null, errorCode: 'action_failed' });
+    expect(await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId, a.userId))).toHaveLength(1);
+  });
+  it('rejects tampered database preview and bounds per-run proposals and retention', async () => {
+    const a = await account(), repo = new ApprovalRepository();
+    const first = await run(a.userId);
+    const id = await repo.propose(a.userId, first.runId, 'one', 'memory_store', input);
+    expect(await repo.propose(a.userId, first.runId, 'one', 'memory_store', input)).toBe(id);
+    await repo.propose(a.userId, first.runId, 'two', 'memory_store', input);
+    await repo.propose(a.userId, first.runId, 'three', 'memory_store', input);
+    await expect(repo.propose(a.userId, first.runId, 'four', 'memory_store', input)).rejects.toMatchObject({ status: 409 });
+    await first.finish();
+    const row = await repo.get(a.userId, id);
+    await getDatabase().update(approvals).set({ payload: { kind: 'memory_store', title: 'other', content: 'tampered' } }).where(eq(approvals.id, id));
+    expect(await repo.decide(a.userId, id, row.fingerprint, 'approve')).toMatchObject({ status: 'failed', errorCode: 'invalid_preview' });
+    expect(await memory.list(a.userId)).toEqual([]);
+    await repo.prune(new Date(Date.now() + 31 * 86400000));
+    expect((await repo.list(a.userId)).find(r => r.id === id)).toBeUndefined();
+  });
+});

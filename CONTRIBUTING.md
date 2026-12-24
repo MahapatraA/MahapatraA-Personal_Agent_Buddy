@@ -39,3 +39,5 @@ Use respectful, constructive communication. Submit only code and assets you have
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do not open public vulnerability issues.
 
 For M12, use synthetic memory fixtures, assert owner isolation, explicit consent, replay behavior, bounded recall and deletion. Never put private memory or chat contents in logs or test fixtures.
+
+For M13, add regression tests for denied tool grants, immutable preview fingerprints, expiry, ownership, approval races, replay, action rollback and terminal payload redaction. Never add an external action to the internal transactional executor; design separate authorization and execution fencing first.

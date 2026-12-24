@@ -12,3 +12,4 @@ export * from './notification-devices';
 export * from './jobs';
 export * from './briefings';
 export * from './memory';
+export * from './approvals';
