@@ -273,7 +273,7 @@ Examples:
 - Summarize information
 
 ### Medium Risk
-May require configurable approval.
+M13 requires explicit approval for every model-proposed medium-risk write; future configuration must not bypass backend policy.
 
 Examples:
 - Create a reminder
@@ -948,7 +948,7 @@ Implemented opt-in recurring Gmail briefings (M11). User chooses IANA zone, loca
 Implemented user-owned PostgreSQL memories with cascade deletion, 100-record quota, bounded title/content, exact-create deduplication under per-user lock and local lexical search. CRUD/search and delete-all are authenticated, rate-limited and no-store; search terms use JSON, not URL parameters. Mobile user controls require affirmative save consent and optional per-turn recall (default off). Chat persists the recall flag for replay consistency and injects at most five lexically relevant owner records / 2,400 serialized characters as untrusted reference data, not system instructions. No automatic extraction, external embedding service, model memory-write tool, or new provider permission. Deletion prevents future retrieval but cannot retract previously disclosed content or separate chat history/backups. Secure deployment storage and native device testing are release gates.
 
 ## M13 — Safety / Approval System
-Add risk levels, approvals, permission enforcement, and prompt-injection defenses. Introduce Gmail drafting/sending only once users separately authorize minimum necessary write permissions and explicitly approve the exact outbound recipients/content; record approval and execution outcomes.
+Implemented M13: read tools remain allowlisted; per-turn affirmative action-proposal opt-in is persisted for idempotency, never a write grant. Only memory-store and generic reminder proposals (jobs enabled) are exposed; consequential/external actions remain denied. Strict action schemas, owner/run binding, canonical preview fingerprint, ten-minute TTL, per-user/run caps, confirmed approve/reject endpoints and mobile review. Backend stops after proposals with authoritative pending response. Pending actions cannot execute before chat completion; failed runs invalidate them. Postgres locks and savepoints atomically commit approved local action plus sanitized outcome, prevent duplicate execution and redact terminal payloads; 30-day metadata retention, account/conversation cascade and no-store endpoints. Prompt/reference text cannot grant tool privileges. Gmail drafting/sending is deferred until separately consented least-privilege write OAuth and an external execution protocol bind exact recipients/content and handle revocation, uncertain delivery, provider policy and audit. No Gmail scope changes or high-risk execution in M13.
 
 ## M14 — Calendar
 Add Google Calendar read functionality, then approved write functionality.

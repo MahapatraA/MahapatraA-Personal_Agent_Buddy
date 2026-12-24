@@ -1,5 +1,5 @@
 import { and, count, desc, eq, inArray, lte, sql } from 'drizzle-orm';
-import { getDatabase, type Database } from '../db/client';
+import { getDatabase, type Database, type Transaction } from '../db/client';
 import { backgroundJobs, users } from '../db/schema';
 import { BriefingRepository } from '../briefings/repository';
 import { HttpError } from '../errors/http-error';
@@ -15,20 +15,7 @@ export function publicJob(job: BackgroundJob) {
 export class JobRepository {
   constructor(private readonly database: () => Database = getDatabase) {}
   async createReminder(userId: string, requestId: string, scheduledAt: Date, now = new Date()) {
-    return this.database().transaction(async tx => {
-      const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-      if (!user) throw new HttpError(401, 'Authentication required.');
-      const [old] = await tx.select().from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.requestId, requestId)));
-      if (old) {
-        if (old.scheduledAt.getTime() !== scheduledAt.getTime()) throw new HttpError(409, 'Request ID was used for another schedule.');
-        return publicJob(old);
-      }
-      if (scheduledAt.getTime() < now.getTime() + 5000 || scheduledAt.getTime() > now.getTime() + 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
-      const [active] = await tx.select({ n: count() }).from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'reminder'), inArray(backgroundJobs.status, ['queued', 'running'])));
-      if (active.n >= 20) throw new HttpError(409, 'Too many pending reminders.');
-      const [row] = await tx.insert(backgroundJobs).values({ userId, requestId, kind: 'reminder', scheduledAt, nextAttemptAt: scheduledAt, maxAttempts: 1 }).returning();
-      return publicJob(row);
-    });
+    return this.database().transaction(tx => createReminderInTransaction(tx, userId, requestId, scheduledAt, now));
   }
   async list(userId: string) {
     return (await this.database().select().from(backgroundJobs).where(eq(backgroundJobs.userId, userId)).orderBy(desc(backgroundJobs.createdAt), desc(backgroundJobs.id)).limit(50)).map(publicJob);
@@ -75,4 +62,19 @@ export class JobRepository {
   async prune(now: Date) {
     await this.database().delete(backgroundJobs).where(and(inArray(backgroundJobs.status, [...terminal]), lte(backgroundJobs.finishedAt, new Date(now.getTime() - 30 * 86400000))));
   }
+}
+
+export async function createReminderInTransaction(tx: Transaction, userId: string, requestId: string, scheduledAt: Date, now: Date) {
+  const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+  if (!user) throw new HttpError(401, 'Authentication required.');
+  const [old] = await tx.select().from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.requestId, requestId)));
+  if (old) {
+    if (old.scheduledAt.getTime() !== scheduledAt.getTime()) throw new HttpError(409, 'Request ID was used for another schedule.');
+    return publicJob(old);
+  }
+  if (scheduledAt.getTime() < now.getTime() + 5000 || scheduledAt.getTime() > now.getTime() + 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
+  const [active] = await tx.select({ n: count() }).from(backgroundJobs).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'reminder'), inArray(backgroundJobs.status, ['queued', 'running'])));
+  if (active.n >= 20) throw new HttpError(409, 'Too many pending reminders.');
+  const [row] = await tx.insert(backgroundJobs).values({ userId, requestId, kind: 'reminder', scheduledAt, nextAttemptAt: scheduledAt, maxAttempts: 1 }).returning();
+  return publicJob(row);
 }

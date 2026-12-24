@@ -9,6 +9,15 @@ const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed
 const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+const approvalPayloadSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
+  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() })
+]);
+const approvalSchema = z.object({ id: z.uuid(), runId: z.uuid(), kind: z.enum(['memory_store', 'schedule_reminder']),
+  status: z.enum(['pending', 'executed', 'rejected', 'expired', 'failed', 'cancelled']), payload: approvalPayloadSchema.nullable(),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/), resultId: z.uuid().nullable(), errorCode: z.string().nullable(),
+  createdAt: z.string(), expiresAt: z.string(), decidedAt: z.string().nullable() });
+export type Approval = z.infer<typeof approvalSchema>;
 const memorySchema = z.object({ id: z.uuid(), title: z.string().min(1).max(80), content: z.string().min(1).max(500), createdAt: z.string(), updatedAt: z.string() });
 const memoryListSchema = z.object({ items: z.array(memorySchema).max(100) });
 export type Memory = z.infer<typeof memorySchema>;
@@ -43,7 +52,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -181,6 +190,10 @@ export class BuddyApi {
   }
   listMessages(id: string, after = 0) {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
+  }
+  listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
+  decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject') {
+    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true });
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
   searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }

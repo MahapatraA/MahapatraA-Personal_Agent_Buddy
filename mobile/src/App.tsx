@@ -9,11 +9,12 @@ import { createApi } from './session';
 import GmailScreen from './GmailScreen';
 import { PushManager } from './push-manager';
 import { pushNative, createPushStorage } from './native-push';
+import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 
-type Routes = { Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
 function Notice({ text }: { text: string }) {
@@ -83,6 +84,7 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
     <Button title="Notifications" onPress={() => navigation.navigate('Notifications')} disabled={busy} />
+    <Button title="Approvals" onPress={() => navigation.navigate('Approvals')} disabled={busy} />
     <Button title="Saved memory" onPress={() => navigation.navigate('Memory')} disabled={busy} />
     <Button title="Daily briefing" onPress={() => navigation.navigate('Briefings')} disabled={busy} />
     <Button title="Gmail" onPress={() => navigation.navigate('Gmail')} disabled={busy} />
@@ -99,11 +101,12 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
   </SafeAreaView>;
 }
 
-function Chat({ api, route }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Chat'>) {
+function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Chat'>) {
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
+  const [allowActions, setAllowActions] = useState(false);
   const [useMemory, setUseMemory] = useState(false);
   const [pending, setPending] = useState<ChatInput | null>(null);
   const [busy, setBusy] = useState(false);
@@ -125,8 +128,8 @@ function Chat({ api, route }: { api: BuddyApi } & NativeStackScreenProps<Routes,
   const send = async () => {
     if (lock.current || next !== null || (!pending && !draft.trim())) return;
     lock.current = true; setBusy(true); setError('');
-    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim(), useMemory };
-    setPending(input); setUseMemory(false);
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim(), useMemory, allowActions };
+    setPending(input); setUseMemory(false); setAllowActions(false);
     try {
       const result = await api.chat(input);
       if (result.run.status === 'running') { setError('Still processing. Retry to check the same request.'); }
@@ -158,6 +161,11 @@ function Chat({ api, route }: { api: BuddyApi } & NativeStackScreenProps<Routes,
         <Text style={{ flex: 1 }}>Use matching saved memories for this message (shared with the configured AI provider)</Text>
         <Switch accessibilityLabel="Use saved memories for this message" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} />
       </View>
+      <View style={styles.row}>
+        <Text style={{ flex: 1 }}>Allow action proposals for this message (review required)</Text>
+        <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} />
+      </View>
+      <Button title="Review approvals" disabled={busy} onPress={() => navigation.navigate('Approvals')} />
       <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={16000} value={draft} editable={!busy && !pending} onChangeText={setDraft} />
       <Button title={pending ? 'Retry same request' : 'Send'} disabled={busy || next !== null || (!pending && !draft.trim())} onPress={() => void send()} />
       <Button title="Refresh messages" disabled={busy} onPress={() => void load()} />
@@ -209,6 +217,7 @@ export default function App() {
         <Stack.Navigator>
           <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
+          <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{() => <BriefingsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>

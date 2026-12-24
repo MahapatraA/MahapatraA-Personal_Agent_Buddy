@@ -1,6 +1,6 @@
 import { and, desc, eq, lt, lte, asc, gt, sql } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
-import { agentRuns, conversations, messages, type AgentRun, type Message } from '../db/schema';
+import { agentRuns, approvals, conversations, messages, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
 const owner = (userId: string, id: string) => and(eq(conversations.id, id), eq(conversations.userId, userId));
@@ -57,7 +57,7 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[] };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false): Promise<BeginRun> {
   return db.transaction(async tx => {
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
@@ -66,7 +66,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
     if (existing) {
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
-      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory) throw conflict('Request ID already used with different input.');
+      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions) throw conflict('Request ID already used with different input.');
       if (existing.status === 'running') throw conflict('This request is already in progress.');
       return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
     }
@@ -74,7 +74,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
       .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
-    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
+    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
     await tx.update(conversations).set({ nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now }).where(owner(userId, id));
     return { replayed: false, run, history: history.map(r => r.message).reverse() };
@@ -99,6 +99,8 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     }
     const [updated] = await tx.update(agentRuns).set({ ...metrics, status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
+    if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })
+      .where(and(eq(approvals.runId, runId), eq(approvals.status, 'pending')));
     return { run: updated, message, replayed: false };
   });
 }
