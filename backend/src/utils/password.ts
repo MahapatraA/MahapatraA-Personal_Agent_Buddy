@@ -12,6 +12,12 @@ const ARGON2_OPTIONS: {
   parallelism: 1
 };
 
+const dummyHash = hash('dummy-login-verification-value', ARGON2_OPTIONS);
+
+export async function verifyUnknownUser(password: string): Promise<void> {
+  await verifyPassword(await dummyHash, password);
+}
+
 export function hashPassword(password: string): Promise<string> {
   return hash(password, ARGON2_OPTIONS);
 }

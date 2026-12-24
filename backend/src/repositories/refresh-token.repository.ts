@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../db/client';
 import { NewRefreshToken, RefreshToken, refreshTokens } from '../db/schema';
 
@@ -34,4 +34,13 @@ export async function revokeRefreshTokenIfActive(
     .returning({ id: refreshTokens.id });
 
   return record?.id;
+}
+
+export async function lockRefreshFamily(db: DatabaseExecutor, familyId: string): Promise<void> {
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${familyId}::text, 0))`);
+}
+
+export async function revokeRefreshFamily(db: DatabaseExecutor, familyId: string, now: Date): Promise<void> {
+  await db.update(refreshTokens).set({ revokedAt: now })
+    .where(and(eq(refreshTokens.familyId, familyId), isNull(refreshTokens.revokedAt)));
 }

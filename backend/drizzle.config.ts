@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { defineConfig } from 'drizzle-kit';
 
-dotenv.config({ quiet: true });
+dotenv.config({ path: ['.env', '../.env'], quiet: true });
 
 export default defineConfig({
   schema: './src/db/schema/index.ts',

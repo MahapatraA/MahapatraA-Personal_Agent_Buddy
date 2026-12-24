@@ -7,7 +7,8 @@ import { errorHandler } from './middleware/error.middleware';
 export const createApp = (): Express => {
   const app = express();
 
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '32kb' }));
 
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);

@@ -6,7 +6,7 @@ import { app } from '../../src/app';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { refreshTokens, users } from '../../src/db/schema';
 import { findRefreshTokenByHash } from '../../src/repositories/refresh-token.repository';
-import { getJwtSecret } from '../../src/utils/jwt';
+import { getJwtSecret, signAccessToken } from '../../src/utils/jwt';
 import { generateRefreshToken, hashRefreshToken } from '../../src/utils/refresh-token';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -195,11 +195,7 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
     });
 
     it('rejects a token for a user that no longer exists', async () => {
-      const orphan = jwt.sign(
-        { sub: '99999999-9999-4999-8999-999999999999' },
-        getJwtSecret(),
-        { algorithm: 'HS256', expiresIn: 60 }
-      );
+      const orphan = signAccessToken('99999999-9999-4999-8999-999999999999');
 
       const response = await request(app)
         .get('/api/auth/me')
@@ -266,6 +262,21 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
         .send({ refreshToken: account.refreshToken });
 
       expect(reuse.status).toBe(401);
+      const successor = await request(app).post('/api/auth/refresh')
+        .send({ refreshToken: rotated.body.refreshToken });
+      expect(successor.status).toBe(401);
+      expect(newRecord?.familyId).toBe(oldRecord?.familyId);
+      expect(newRecord?.expiresAt).toEqual(oldRecord?.expiresAt);
+    });
+
+    it('revokes only the affected session family on replay', async () => {
+      const account = await registerUser();
+      const login = await request(app).post('/api/auth/login').send({email: account.email, password: PASSWORD});
+      const rotated = await request(app).post('/api/auth/refresh').send({refreshToken: account.refreshToken});
+      expect(rotated.status).toBe(200);
+      expect((await request(app).post('/api/auth/refresh').send({refreshToken: account.refreshToken})).status).toBe(401);
+      expect((await request(app).post('/api/auth/refresh').send({refreshToken: rotated.body.refreshToken})).status).toBe(401);
+      expect((await request(app).post('/api/auth/refresh').send({refreshToken: login.body.refreshToken})).status).toBe(200);
     });
 
     it('rejects an expired refresh token using the database expiry', async () => {

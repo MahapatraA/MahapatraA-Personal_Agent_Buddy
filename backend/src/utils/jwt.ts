@@ -4,6 +4,8 @@ import { ACCESS_TOKEN_TTL_SECONDS } from '../config/auth';
 import { unauthorized } from '../errors/http-error';
 
 const JWT_ALGORITHM = 'HS256';
+const JWT_ISSUER = 'buddy';
+const JWT_AUDIENCE = 'buddy-api';
 
 export function getJwtSecret(): string {
   if (env.jwtSecret === undefined) {
@@ -20,7 +22,9 @@ export interface AccessTokenPayload extends JwtPayload {
 export function signAccessToken(userId: string): string {
   return jwt.sign({ sub: userId }, getJwtSecret(), {
     algorithm: JWT_ALGORITHM,
-    expiresIn: ACCESS_TOKEN_TTL_SECONDS
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+    issuer: JWT_ISSUER,
+    audience: JWT_AUDIENCE
   });
 }
 
@@ -30,12 +34,12 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
   let payload: string | JwtPayload;
 
   try {
-    payload = jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM] });
+    payload = jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM], issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
   } catch {
     throw unauthorized('Invalid or expired access token.');
   }
 
-  if (typeof payload === 'string' || typeof payload.sub !== 'string' || !UUID_PATTERN.test(payload.sub)) {
+  if (typeof payload === 'string' || typeof payload.sub !== 'string' || !UUID_PATTERN.test(payload.sub) || typeof payload.exp !== 'number') {
     throw unauthorized('Invalid or expired access token.');
   }
 

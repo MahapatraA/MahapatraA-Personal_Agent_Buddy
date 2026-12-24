@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 
-dotenv.config({ quiet: true });
+dotenv.config({ path: ['.env', '../.env'], quiet: true });
 
 export interface Env {
   nodeEnv: string;
@@ -70,11 +70,15 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     );
   }
 
+  const databaseUrl = parseDatabaseUrl(source.DATABASE_URL);
+  if (isProduction && !databaseUrl) {
+    throw new Error('DATABASE_URL must be configured in production.');
+  }
   return {
     nodeEnv,
     port: parsePort(source.PORT),
     isProduction,
-    databaseUrl: parseDatabaseUrl(source.DATABASE_URL),
+    databaseUrl,
     jwtSecret
   };
 }

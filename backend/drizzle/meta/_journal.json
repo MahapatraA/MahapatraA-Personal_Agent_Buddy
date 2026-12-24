@@ -8,6 +8,13 @@
       "when": 1789934077647,
       "tag": "0000_watery_carmella_unuscione",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798116515547,
+      "tag": "0001_session_hardening",
+      "breakpoints": true
     }
   ]
 }

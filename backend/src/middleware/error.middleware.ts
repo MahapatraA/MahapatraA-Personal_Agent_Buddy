@@ -11,7 +11,7 @@ export const errorHandler = (
   res: Response,
   _next: NextFunction
 ): void => {
-  const status = typeof error.status === 'number' ? error.status : 500;
+  const status = typeof error.status === 'number' && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
   const isServerError = status >= 500;
   const hideDetails = isServerError && env.isProduction;
 
@@ -19,7 +19,7 @@ export const errorHandler = (
     error: {
       status,
       message: hideDetails ? 'Internal server error' : error.message,
-      stack: hideDetails ? undefined : error.stack
+      stack: env.isProduction ? undefined : error.stack
     }
   };
 

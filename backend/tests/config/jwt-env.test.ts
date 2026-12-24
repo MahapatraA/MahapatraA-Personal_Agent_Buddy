@@ -27,9 +27,13 @@ describe('JWT_SECRET environment handling', () => {
     expect(() => loadEnv({ NODE_ENV: 'production', JWT_SECRET: 'too-short' })).toThrow(/JWT_SECRET/);
   });
 
+  it('requires a database URL in production', () => {
+    expect(() => loadEnv({ NODE_ENV: 'production', JWT_SECRET: 'a'.repeat(40) })).toThrow(/DATABASE_URL/);
+  });
+
   it('accepts a strong secret in production', () => {
     const secret = 'strong-production-secret-value-of-sufficient-length';
-    const loaded = loadEnv({ NODE_ENV: 'production', JWT_SECRET: secret });
+    const loaded = loadEnv({ NODE_ENV: 'production', JWT_SECRET: secret, DATABASE_URL: 'postgresql://localhost/buddy' });
 
     expect(loaded.isProduction).toBe(true);
     expect(loaded.jwtSecret).toBe(secret);
