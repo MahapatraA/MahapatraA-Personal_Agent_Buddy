@@ -1,0 +1,18 @@
+# Security policy
+
+Buddy is pre-release software. The latest development branch is the focus of security fixes; stable release support is not yet defined. Do not deploy it for sensitive production workloads without independently assessing its controls.
+
+## Reporting a vulnerability
+
+Use GitHub's private vulnerability reporting under the repository's **Security** tab if enabled. If unavailable, contact the maintainer privately through the repository owner's [GitHub profile](https://github.com/MahapatraA) before sharing technical details.
+
+Please include the affected version or commit, impact, reproducible steps using test accounts and a suggested mitigation if available. Do not include real credentials, personal messages, access tokens, or private account data. Do not test against other people's accounts or production systems.
+
+We aim to triage reports as promptly as feasible. No response-time SLA is currently established. Coordinate disclosure with the maintainer.
+
+## Design safeguards
+
+- Secrets belong in private environment configuration, not source control.
+- Access is scoped to authenticated user ownership; external tool actions are denied by default unless explicitly permitted.
+- Treat model output and external content as untrusted. Never rely only on instructions for authorization.
+- Deployment requires HTTPS, hardened credential handling, monitoring, operational backup and recovery, and distributed throttling before horizontal scaling.

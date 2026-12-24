@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** AI provider and agent core (M4)
+**Stage:** Conversation persistence and Chat API (M5)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), and M4 (AI provider and agent core) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), and M5 (conversation persistence and Chat API) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Chat persistence, public chat endpoints, mobile app and connected services are still to be built.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the mobile app and connected services are planned.
 
 ---
 
@@ -263,14 +263,14 @@ The backend lives in `backend/` and uses Node.js, TypeScript, Express, and Drizz
 
 ### Prerequisites
 
-- Node.js (LTS) and npm
+- Node.js 24 and npm
 - Docker with the Compose plugin (for local PostgreSQL)
 
 ### Install dependencies
 
 ```bash
 cd backend
-npm install
+npm ci
 ```
 
 ### Run the backend
@@ -425,7 +425,7 @@ For each milestone:
 8. Update documentation when necessary.
 9. Report what changed.
 
-AI coding agents such as MonkeyCode should treat `DESIGN.md` as the architectural source of truth.
+Treat `DESIGN.md` as the architectural source of truth. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ---
 
@@ -473,7 +473,7 @@ The first stable version of Buddy should be able to:
 
 ## License
 
-License: **TBD**
+License: **TBD** — the project is being prepared for open-source release; no license has been selected.
 
 
 ## M3.1 — Foundation hardening
@@ -497,4 +497,27 @@ License: **TBD**
 - Set `AI_PROVIDER=openai-compatible`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` in a private environment when ready. Keys are never provided to tools or mobile clients.
 - Tests use fake providers and mocked HTTP; no live model calls or charges. Live provider compatibility must be checked with the chosen credentials.
 - Prompt injection mitigations include treating tool output as data and enforcing policy in code. Tool implementations must honor cancellation and enforce resource ownership; this foundation does not make arbitrary external tools safe.
-- M5 will expose the authenticated chat API, add conversation/run persistence, usage tracking, and streaming. MCP and external integrations follow their scoped milestones.
+- M5 exposes the authenticated chat API, persistence, reported usage tracking and lifecycle streaming. MCP and external integrations follow their scoped milestones.
+
+## M5 — Conversation persistence and Chat API
+
+All endpoints require the user's access token. Configure an AI provider as described above for chat; other endpoints can run without model credentials.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/conversations` | Create a conversation (optional `title`) |
+| GET | `/api/conversations?limit=20&offset=0` | List owned conversations, newest creation first |
+| GET | `/api/conversations/:id` | Read a conversation |
+| DELETE | `/api/conversations/:id` | Delete conversation, messages and runs (when idle) |
+| GET | `/api/conversations/:id/messages?limit=20&after=0` | Read ordered messages using a sequence cursor |
+| GET | `/api/conversations/:id/runs/:runId` | Read persisted run status and usage |
+| POST | `/api/chat` | Send a message and receive the persisted result |
+
+Chat body: `{"conversationId":"<uuid>","requestId":"<uuid>","message":"Hello Buddy"}`. Generate a new request ID for each intentional turn and reuse it on transport retries. A terminal retry returns the stored result without another model call; concurrent runs in the same conversation or conflicting reuse return 409.
+
+Send `Accept: text/event-stream` for server-sent lifecycle events: `accepted`, `step`, `tool`, then `done` (persisted answer) or `error`. This streams progress, not individual model tokens. JSON is the default. On disconnect, execution is cancelled where possible; inspect the run endpoint or retry the same request ID for the final persisted outcome.
+
+- PostgreSQL stores owner-scoped conversations, ordered messages and runs. One active run per conversation is serialized using row locking; a stale two-minute lease becomes failed when the run status is read or a new turn/delete is requested.
+- User messages remain after a failure, but only completed user/assistant turns feed future model context (up to 12 messages and 24,000 characters). Raw tool output is not persisted. Provider/tool call counts are recorded; token totals are null unless all attempted model calls report usage.
+- Chat is rate-limited per user within one API process. Distributed throttling, daily cost quotas, raw token streaming, and full operational recovery are not yet implemented.
+- Configured model providers receive bounded chat context when users send messages; do not submit secrets or sensitive content to untrusted providers.

@@ -24,6 +24,15 @@ describe('AI provider', () => {
     expect(init.redirect).toBe('error');
     expect(JSON.parse(String(init.body)).max_tokens).toBe(1024);
   });
+  it('normalizes provider-reported token usage when available', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({
+      choices: [{ message: { content: 'done' } }],
+      usage: { prompt_tokens: 25, completion_tokens: 4 }
+    }));
+    expect((await new OpenAICompatibleProvider(config, fetcher).generate(request)).usage)
+      .toEqual({ inputTokens: 25, outputTokens: 4 });
+  });
+
   it('maps tool-result messages and tool specs to wire format', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ choices: [{ message: { content: 'done' } }] }));
     const tool = { name: 'read', description: 'read', parameters: { type: 'object' } };

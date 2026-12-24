@@ -1,0 +1,23 @@
+# Contributing to Buddy
+
+Buddy is being developed incrementally. Read [README](README.md) and [DESIGN](DESIGN.md) before proposing a change. The project is preparing for open-source release; its license has not yet been selected.
+
+## Development setup
+
+- Node.js 24, npm and Docker Compose.
+- Copy `.env.example` to `.env` and configure a local database and random JWT secret. Never commit `.env` or real credentials.
+- Start PostgreSQL: `docker compose -f docker/docker-compose.yml up -d`.
+- From `backend/`, run `npm ci`, `npm run db:migrate`, then `npm run dev`.
+
+## Changes and review
+
+1. Open or discuss an issue before substantial changes. Keep each PR focused on one milestone or bug.
+2. Branch from current `main`; follow the existing route/controller/service/repository boundaries.
+3. Validate inputs, scope data and tools to the authenticated user, and make consequential actions require explicit approval.
+4. Add regression tests; mock providers and external services. Never use real personal data, account tokens or paid services in tests.
+5. Run `npm test`, `npm run typecheck`, `npm run build` and `npm run db:check`. Run `npm run test:integration` with a dedicated, migrated test database (not a production database).
+6. Update documentation and migrations as needed. Describe the change, test results, security implications and tradeoffs in the PR.
+
+Use respectful, constructive communication. Submit only code and assets you have permission to contribute; do not assume redistribution rights while licensing remains undecided.
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do not open public vulnerability issues.

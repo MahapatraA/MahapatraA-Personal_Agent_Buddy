@@ -3,6 +3,7 @@ import { AIProviderError, type AIProvider, type AIRequest, type AIResponse, type
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const responseSchema = z.object({
+  usage: z.object({ prompt_tokens: z.number().int().min(0).max(10000000), completion_tokens: z.number().int().min(0).max(10000000) }).nullish(),
   choices: z.array(z.object({
     finish_reason: z.enum(['stop', 'tool_calls']).optional(),
     message: z.object({
@@ -91,6 +92,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     const message = parsed.data.choices[0].message;
     return {
       content: message.content ?? '',
+      ...(parsed.data.usage ? { usage: { inputTokens: parsed.data.usage.prompt_tokens, outputTokens: parsed.data.usage.completion_tokens } } : {}),
       toolCalls: (message.tool_calls ?? []).map(call => ({
         id: call.id, name: call.function.name, arguments: call.function.arguments
       }))
