@@ -1,0 +1,204 @@
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { ActivityIndicator, Alert, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
+import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import * as Crypto from 'expo-crypto';
+import { ApiError, type Account, type BuddyApi, type ChatInput, type Conversation, type Message } from './api';
+import { createApi } from './session';
+
+type Routes = { Conversations: undefined; Chat: { id: string; title: string } };
+const Stack = createNativeStackNavigator<Routes>();
+const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
+function Notice({ text }: { text: string }) {
+  return text ? <Text accessibilityRole="alert" style={styles.error}>{text}</Text> : null;
+}
+
+function Auth({ api, onLogin, initialError }: { api: BuddyApi; onLogin: (user: Account) => void; initialError: string }) {
+  const [register, setRegister] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(initialError);
+  const submit = async () => {
+    if (busy) return;
+    if (!email.trim() || !password) { setError('Enter your email and password.'); return; }
+    setBusy(true); setError('');
+    try { const user = await api.signIn(email.trim(), password, register); setPassword(''); onLogin(user); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <SafeAreaView style={styles.center}>
+    <Text style={styles.heading}>Buddy</Text>
+    <Text style={styles.subheading}>{register ? 'Create account' : 'Sign in'}</Text>
+    <TextInput style={styles.input} accessibilityLabel="Email" placeholder="Email" autoCapitalize="none" autoCorrect={false} keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} editable={!busy} />
+    <TextInput style={styles.input} accessibilityLabel="Password" placeholder="Password" secureTextEntry autoCapitalize="none" autoComplete={register ? 'new-password' : 'current-password'} value={password} onChangeText={setPassword} editable={!busy} />
+    <Notice text={error} />
+    <Button title={busy ? 'Please wait…' : register ? 'Register' : 'Sign in'} onPress={() => void submit()} disabled={busy} />
+    <Button title={register ? 'Already have an account? Sign in' : 'Create an account'} disabled={busy} onPress={() => { setRegister(!register); setPassword(''); setError(''); }} />
+  </SafeAreaView>;
+}
+
+function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user: Account; logout: () => Promise<void> } & NativeStackScreenProps<Routes, 'Conversations'>) {
+  const [items, setItems] = useState<Conversation[]>([]);
+  const [next, setNext] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  const load = useCallback(async (offset = 0) => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError('');
+    try {
+      const page = await api.listConversations(offset);
+      setItems(old => offset ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
+      setNext(page.nextOffset);
+    } catch (e) { setError(errorText(e)); }
+    finally { lock.current = false; setBusy(false); }
+  }, [api]);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  const create = async () => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError('');
+    try { const item = await api.createConversation(); navigation.navigate('Chat', { id: item.id, title: item.title }); }
+    catch (e) { setError(errorText(e)); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  const remove = (item: Conversation) => Alert.alert('Delete conversation?', 'This permanently removes its messages.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete', style: 'destructive', onPress: () => { void (async () => {
+      if (lock.current) return;
+      lock.current = true; setBusy(true); setError('');
+      try { await api.deleteConversation(item.id); }
+      catch (e) { setError(errorText(e)); return; }
+      finally { lock.current = false; setBusy(false); }
+      await load();
+    })(); } }
+  ]);
+  return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
+    <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
+    <Button title="New conversation" onPress={() => void create()} disabled={busy} />
+    <Notice text={error} />
+    <FlatList data={items} keyExtractor={i => i.id} refreshing={busy} onRefresh={() => void load()}
+      ListEmptyComponent={!busy ? <Text style={styles.muted}>No conversations yet.</Text> : undefined}
+      renderItem={({ item }) => <View style={styles.listItem}>
+        <Text accessibilityRole="button" onPress={() => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}</Text>
+        <Button title="Delete" accessibilityLabel={'Delete ' + item.title} onPress={() => remove(item)} disabled={busy} />
+      </View>}
+      ListFooterComponent={next !== null ? <Button title="Load more" disabled={busy} onPress={() => void load(next)} /> : undefined}
+    />
+  </SafeAreaView>;
+}
+
+function Chat({ api, route }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Chat'>) {
+  const id = route.params.id;
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [next, setNext] = useState<number | null>(null);
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState<ChatInput | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const list = useRef<FlatList<Message>>(null);
+  const lock = useRef(false);
+  const read = useCallback(async (after = 0) => {
+    const page = await api.listMessages(id, after);
+    setMessages(old => after ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
+    setNext(page.nextAfter);
+  }, [api, id]);
+  const load = useCallback(async (after = 0) => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError('');
+    try { await read(after); } catch (e) { setError(errorText(e)); }
+    finally { lock.current = false; setBusy(false); }
+  }, [read]);
+  useEffect(() => { void load(); }, [load]);
+  const send = async () => {
+    if (lock.current || next !== null || (!pending && !draft.trim())) return;
+    lock.current = true; setBusy(true); setError('');
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim() };
+    setPending(input);
+    try {
+      const result = await api.chat(input);
+      if (result.run.status === 'running') { setError('Still processing. Retry to check the same request.'); }
+      else {
+        setPending(null); setDraft('');
+        if (result.run.status !== 'completed') setError('The response failed. You can send a new message.');
+      }
+      // Fetch the persisted history, not an optimistic duplicate.
+      await read(messages.at(-1)?.sequence ?? 0);
+    } catch (e) { setError(errorText(e) + ' Retry checks the same request.'); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
+    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
+      <FlatList ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled"
+        onContentSizeChange={() => list.current?.scrollToEnd({ animated: false })}
+        renderItem={({ item }) => <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.assistant]}>
+          <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text><Text selectable style={styles.message}>{item.content}</Text>
+        </View>}
+        ListEmptyComponent={!busy ? <Text style={styles.muted}>Start a conversation.</Text> : undefined}
+        ListFooterComponent={next !== null ? <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} /> : undefined}
+      />
+      {busy && <ActivityIndicator accessibilityLabel="Loading" />}
+      <Notice text={error} />
+      {pending && <Button title="Discard retry" disabled={busy} onPress={() => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
+        { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { setPending(null); setDraft(''); void load(); } }
+      ])} />}
+      <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={16000} value={draft} editable={!busy && !pending} onChangeText={setDraft} />
+      <Button title={pending ? 'Retry same request' : 'Send'} disabled={busy || next !== null || (!pending && !draft.trim())} onPress={() => void send()} />
+      <Button title="Refresh messages" disabled={busy} onPress={() => void load()} />
+    </KeyboardAvoidingView>
+  </SafeAreaView>;
+}
+
+export default function App() {
+  const [user, setUser] = useState<Account | null>(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  const [api] = useState(() => {
+    try { return createApi(() => { setUser(null); setError('Session expired. Please sign in again.'); }); }
+    catch { return null; }
+  });
+  useEffect(() => {
+    if (!api) { setReady(true); return; }
+    void api.restore().then(setUser).catch(e => setError(errorText(e))).finally(() => setReady(true));
+  }, [api]);
+  const logout = async () => {
+    if (!api) return;
+    setReady(false);
+    try { setError(await api.logout() ? '' : 'Signed out locally; server revocation could not be confirmed.'); }
+    catch { setError('Secure storage could not be cleared. Check device settings before signing in again.'); }
+    finally { setUser(null); setReady(true); }
+  };
+  return <SafeAreaProvider>
+    {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
+     !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
+     !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
+      <NavigationContainer>
+        <Stack.Navigator>
+          <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
+          <Stack.Screen name="Chat" options={({ route }) => ({ title: route.params.title })}>{props => <Chat {...props} api={api} />}</Stack.Screen>
+        </Stack.Navigator>
+      </NavigationContainer>}
+  </SafeAreaProvider>;
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, padding: 16, backgroundColor: '#fff', gap: 12 },
+  center: { flex: 1, backgroundColor: '#fff', justifyContent: 'center', padding: 24, gap: 12 },
+  fill: { flex: 1, gap: 8 },
+  heading: { fontSize: 36, fontWeight: '700', color: '#172554' },
+  subheading: { fontSize: 20, fontWeight: '600', color: '#172554' },
+  input: { borderWidth: 1, borderColor: '#94a3b8', borderRadius: 8, padding: 12, color: '#0f172a', fontSize: 16 },
+  error: { color: '#991b1b', fontSize: 14 },
+  muted: { color: '#475569', paddingVertical: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  account: { flex: 1, color: '#475569' },
+  listItem: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#cbd5e1', flexDirection: 'row', alignItems: 'center', minHeight: 56 },
+  listTitle: { flex: 1, paddingVertical: 16, color: '#172554', fontSize: 16, fontWeight: '600' },
+  bubble: { marginVertical: 4, padding: 12, borderRadius: 12, maxWidth: '90%' },
+  user: { backgroundColor: '#dbeafe', alignSelf: 'flex-end' },
+  assistant: { backgroundColor: '#f1f5f9', alignSelf: 'flex-start' },
+  role: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4 },
+  message: { color: '#0f172a', fontSize: 16 },
+  composer: { minHeight: 52, maxHeight: 144, textAlignVertical: 'top' }
+});

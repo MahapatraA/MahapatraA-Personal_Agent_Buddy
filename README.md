@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Conversation persistence and Chat API (M5)
+**Stage:** Mobile application foundation (M6)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), and M5 (conversation persistence and Chat API) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), and M6 (mobile application foundation) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the mobile app and connected services are planned.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication and basic persisted chat; connected services are planned.
 
 ---
 
@@ -521,3 +521,32 @@ Send `Accept: text/event-stream` for server-sent lifecycle events: `accepted`, `
 - User messages remain after a failure, but only completed user/assistant turns feed future model context (up to 12 messages and 24,000 characters). Raw tool output is not persisted. Provider/tool call counts are recorded; token totals are null unless all attempted model calls report usage.
 - Chat is rate-limited per user within one API process. Distributed throttling, daily cost quotas, raw token streaming, and full operational recovery are not yet implemented.
 - Configured model providers receive bounded chat context when users send messages; do not submit secrets or sensitive content to untrusted providers.
+
+## M6 — Mobile application foundation
+
+The `mobile/` app uses Expo, React Native, TypeScript and React Navigation. It supports registration, login, session restoration, sign-out, conversation creation/listing/deletion and persisted chat history with pagination.
+
+Start the backend and migrate the database using the development setup above. Then, with Node.js 24:
+
+```sh
+cd mobile
+npm ci
+cp .env.example .env
+npm start
+```
+
+Set `EXPO_PUBLIC_API_URL` to the backend origin (no path or credentials). For Android emulator use `http://10.0.2.2:3000`; for iOS simulator use `http://localhost:3000`; for a physical device use your development machine's reachable LAN address. Adjust the port to match the backend. Use an Expo-compatible runtime (Expo Go if the SDK is supported, otherwise a development build). Local HTTP is development-only and may be blocked by the native runtime; use HTTPS if required. Release bundles require HTTPS. Never place secrets or AI provider credentials in `EXPO_PUBLIC_*` variables.
+
+The app uses JSON chat responses; model credentials are configured only on the backend. Failed or uncertain requests can be retried using the same request ID while the chat screen remains open. Refresh tokens use platform secure storage; access tokens are kept in memory. Ambiguous token rotation requires signing in again; sign-out clears local state and attempts server revocation.
+
+Contributor checks (from `mobile/`):
+
+```sh
+npm run typecheck
+npm test
+npm run check:expo
+npm run export:android
+npm run export:ios
+```
+
+Mobile CI runs these checks without live provider credentials or signing keys. Bundle exports are not signed native builds. Physical-device authentication/chat, native secure-storage behavior, durable retry queues, streaming UX, and release distribution still require verification or later work.

@@ -1,0 +1,80 @@
+import { describe, it, expect, vi } from 'vitest';
+import { BuddyApi, validateBaseUrl, type TokenStore } from '../src/api';
+
+const user = { id: '00000000-0000-4000-8000-000000000001', email: 'test@example.org' };
+const conversationId = '00000000-0000-4000-8000-000000000002';
+const requestId = '00000000-0000-4000-8000-000000000003';
+const pair = (n: number) => ({ accessToken: 'access' + n, refreshToken: 'refresh' + n });
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+function fixture(handler: (path: string, init?: RequestInit) => Response | Promise<Response>, initial: string | null = null) {
+  let saved = initial;
+  const store: TokenStore = { read: async () => saved, write: async t => { saved = t; }, clear: async () => { saved = null; } };
+  const expired = vi.fn();
+  const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => handler(new URL(String(url)).pathname, init));
+  return { api: new BuddyApi('https://buddy.example', store, expired, fetcher as typeof fetch), saved: () => saved, expired, fetcher };
+}
+describe('mobile API', () => {
+  it('only permits HTTPS outside local development and rejects URL credentials', () => {
+    expect(validateBaseUrl('http://10.0.2.2:3000', true)).toBe('http://10.0.2.2:3000');
+    expect(() => validateBaseUrl('http://10.0.2.2:3000', false)).toThrow();
+    expect(() => validateBaseUrl('http://example.org', true)).toThrow();
+    expect(() => validateBaseUrl('https://user:pass@example.org', false)).toThrow();
+    expect(validateBaseUrl('https://example.org/', false)).toBe('https://example.org');
+  });
+  it('restores by rotating refresh and loading the account', async () => {
+    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : json({ user }), 'refresh1');
+    expect(await f.api.restore()).toEqual(user);
+    expect(f.saved()).toBe('refresh2');
+    expect(f.fetcher.mock.calls[1]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access2' });
+  });
+  it('single-flights concurrent refresh and retries protected API once', async () => {
+    let rotations = 0;
+    const f = fixture(async (path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/refresh')) { rotations++; await new Promise(r => setTimeout(r, 5)); return json(pair(2)); }
+      return (init?.headers as Record<string,string>).Authorization === 'Bearer access1' ? json({}, 401) : json({ user });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await Promise.all([f.api.me(), f.api.me()])).toEqual([user, user]);
+    expect(rotations).toBe(1);
+    expect(f.saved()).toBe('refresh2');
+  });
+  it('does not replay an ambiguous rotation and expires the session', async () => {
+    const f = fixture(path => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/refresh')) throw Error('connection lost');
+      return json({}, 401);
+    });
+    await f.api.signIn(user.email, 'password');
+    await expect(f.api.me()).rejects.toThrow('Sign in again');
+    expect(f.saved()).toBeNull();
+    expect(f.expired).toHaveBeenCalledOnce();
+    expect(f.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/refresh'))).toHaveLength(1);
+  });
+  it('reuses the same chat request on authentication retry and parses terminal failure', async () => {
+    const payloads: unknown[] = [];
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/refresh')) return json(pair(2));
+      payloads.push(JSON.parse(String(init?.body)));
+      if (payloads.length === 1) return json({}, 401);
+      return json({ run: { id: requestId, status: 'failed', errorCode: 'PROVIDER_ERROR' }, message: null, replayed: false }, 502);
+    });
+    await f.api.signIn(user.email, 'password');
+    const input = { conversationId, requestId, message: 'hello' };
+    expect((await f.api.chat(input)).run.status).toBe('failed');
+    expect(payloads).toEqual([input, input]);
+  });
+  it('clears local session even when remote logout fails', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({}, 503));
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.logout()).toBe(false);
+    expect(f.saved()).toBeNull();
+    await expect(f.api.me()).rejects.toThrow();
+  });
+  it('rejects malformed successful responses', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ items: ['invalid'], nextOffset: null }));
+    await f.api.signIn(user.email, 'password');
+    await expect(f.api.listConversations()).rejects.toThrow('Unexpected server response');
+  });
+});
