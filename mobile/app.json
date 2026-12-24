@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Buddy",
+    "slug": "buddy",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": { "bundleIdentifier": "com.mahapatraa.buddy", "supportsTablet": true },
+    "android": { "package": "com.mahapatraa.buddy" },
+    "plugins": ["expo-secure-store"]
+  }
+}

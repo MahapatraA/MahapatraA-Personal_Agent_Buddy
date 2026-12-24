@@ -1,0 +1,161 @@
+import { z } from 'zod';
+
+const accountSchema = z.object({ id: z.uuid(), email: z.string() });
+const tokensSchema = z.object({ accessToken: z.string().min(1), refreshToken: z.string().min(1) });
+const sessionSchema = tokensSchema.extend({ user: accountSchema });
+const conversationSchema = z.object({ id: z.uuid(), title: z.string(), updatedAt: z.string() });
+const messageSchema = z.object({ id: z.uuid(), sequence: z.number().int(), role: z.enum(['user', 'assistant']), content: z.string() });
+const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed', 'failed', 'cancelled']), errorCode: z.string().nullable() });
+const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
+const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
+const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+export type Account = z.infer<typeof accountSchema>;
+export type Conversation = z.infer<typeof conversationSchema>;
+export type Message = z.infer<typeof messageSchema>;
+export type ChatInput = { conversationId: string; requestId: string; message: string };
+export type ChatResult = z.infer<typeof resultSchema>;
+
+export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
+export class ApiError extends Error {
+  constructor(public readonly status: number, message = 'Request failed. Please try again.') { super(message); }
+}
+export function validateBaseUrl(raw: string, development: boolean): string {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new ApiError(0, 'Configure EXPO_PUBLIC_API_URL.'); }
+  const local = /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(url.hostname);
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
+      !(url.protocol === 'https:' || (development && local && url.protocol === 'http:'))) {
+    throw new ApiError(0, 'Use an HTTPS backend URL (local HTTP is development-only).');
+  }
+  return url.origin;
+}
+function validate<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new ApiError(0, 'Unexpected server response.');
+  return parsed.data;
+}
+function statusError(status: number): ApiError {
+  const messages: Record<number, string> = {
+    400: 'Check the information entered.', 401: 'Sign in again or check your credentials.',
+    404: 'This item is no longer available.', 409: 'A conflicting request exists. Refresh and try again.',
+    429: 'Too many requests. Please wait.', 503: 'Service unavailable. Please try later.'
+  };
+  return new ApiError(status, messages[status]);
+}
+export class BuddyApi {
+  private access: string | null = null;
+  private refresh: string | null = null;
+  private flight: Promise<void> | null = null;
+  private closing = false;
+  private epoch = 0;
+  constructor(private readonly base: string, private readonly store: TokenStore,
+    private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch) {}
+
+  private async raw(path: string, method = 'GET', body?: unknown, access?: string | null, timeout = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const res = await this.fetcher(this.base + path, { method, redirect: 'error', signal: controller.signal,
+        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(access ? { Authorization: 'Bearer ' + access } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      const value: unknown = res.status === 204 ? null : await res.json().catch(() => null);
+      return { status: res.status, ok: res.ok, value };
+    } catch { throw new ApiError(0, 'Unable to reach Buddy. Check your connection.'); }
+    finally { clearTimeout(timer); }
+  }
+
+  private async clear() {
+    this.access = null;
+    this.refresh = null;
+    this.epoch++;
+    await this.store.clear();
+  }
+  private async save(pair: z.infer<typeof tokensSchema>) {
+    try { await this.store.write(pair.refreshToken); }
+    catch {
+      this.access = null; this.refresh = null;
+      await this.raw('/api/auth/logout', 'POST', { refreshToken: pair.refreshToken }).catch(() => undefined);
+      await this.store.clear().catch(() => undefined);
+      throw new ApiError(0, 'Secure storage unavailable. Sign in again.');
+    }
+    this.access = pair.accessToken;
+    this.refresh = pair.refreshToken;
+  }
+  async signIn(email: string, password: string, register = false): Promise<Account> {
+    const result = await this.raw(register ? '/api/auth/register' : '/api/auth/login', 'POST', { email, password });
+    if (!result.ok) throw statusError(result.status);
+    const session = validate(sessionSchema, result.value);
+    await this.save(session);
+    return session.user;
+  }
+  private async rotate() {
+    if (this.flight) return this.flight;
+    if (!this.refresh || this.closing) throw new ApiError(401);
+    const token = this.refresh;
+    this.flight = (async () => {
+      try {
+        const result = await this.raw('/api/auth/refresh', 'POST', { refreshToken: token });
+        if (!result.ok) throw statusError(result.status);
+        await this.save(validate(tokensSchema, result.value));
+      } catch {
+        // Rotation may have reached the server even if the response was lost. Never replay it.
+        try { await this.clear(); } finally { this.onExpired(); }
+        throw new ApiError(401, 'Session could not be refreshed. Sign in again.');
+      }
+    })();
+    try { await this.flight; } finally { this.flight = null; }
+  }
+  async restore(): Promise<Account | null> {
+    this.refresh = await this.store.read();
+    if (!this.refresh) return null;
+    await this.rotate();
+    return this.me();
+  }
+  async logout(): Promise<boolean> {
+    this.closing = true;
+    try {
+      if (this.flight) await this.flight.catch(() => undefined);
+      const token = this.refresh;
+      await this.clear();
+      if (!token) return true;
+      return (await this.raw('/api/auth/logout', 'POST', { refreshToken: token }).catch(() => null))?.ok === true;
+    } finally { this.closing = false; }
+  }
+  private async authorized(path: string, method = 'GET', body?: unknown, timeout = 15000) {
+    if (!this.access || this.closing) throw new ApiError(401);
+    const generation = this.epoch;
+    const token = this.access;
+    let result = await this.raw(path, method, body, token, timeout);
+    if (generation !== this.epoch || this.closing) throw new ApiError(401);
+    if (result.status === 401) {
+      if (this.access === token) await this.rotate();
+      if (!this.access || generation !== this.epoch || this.closing) throw new ApiError(401);
+      result = await this.raw(path, method, body, this.access, timeout);
+      if (generation !== this.epoch || this.closing) throw new ApiError(401);
+    }
+    return result;
+  }
+  private async get<S extends z.ZodType>(schema: S, path: string, method = 'GET', body?: unknown) {
+    const res = await this.authorized(path, method, body);
+    if (!res.ok) throw statusError(res.status);
+    return validate(schema, res.value);
+  }
+  me() { return this.get(z.object({ user: accountSchema }), '/api/auth/me').then(r => r.user); }
+  listConversations(offset = 0) { return this.get(conversationPage, '/api/conversations?limit=20&offset=' + offset); }
+  createConversation(title?: string) { return this.get(conversationSchema, '/api/conversations', 'POST', title ? { title } : {}); }
+  async deleteConversation(id: string) {
+    const result = await this.authorized('/api/conversations/' + encodeURIComponent(id), 'DELETE');
+    if (!result.ok) throw statusError(result.status);
+  }
+  listMessages(id: string, after = 0) {
+    return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
+  }
+  async chat(input: ChatInput): Promise<ChatResult> {
+    const res = await this.authorized('/api/chat', 'POST', input, 45000);
+    if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);
+    const value = resultSchema.safeParse(res.value);
+    if (!value.success) throw statusError(res.status);
+    return value.data;
+  }
+}
