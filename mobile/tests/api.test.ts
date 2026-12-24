@@ -102,3 +102,25 @@ describe('Google mobile flow', () => {
     expect(await f.api.googleStatus()).toMatchObject({ connected: true });
   });
 });
+
+describe('email intelligence consent flow', () => {
+  const preview = { previewId: requestId, expiresAt: '2026-12-24T12:00:00Z', destination: 'https://model.example/v1', model: 'test', input: { subject: 'Question', excerpt: 'Can you attend?' } };
+  const analysis = { category: 'work', importance: 'normal', responseNeeded: 'yes', summary: 'A meeting invitation.', reason: 'A question was asked.' };
+  it('requests a preview without email content and sends only affirmative consent for that preview', async () => {
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/preview')) { expect(JSON.parse(String(init?.body))).toEqual({}); return json(preview); }
+      expect(path).toBe('/api/integrations/google/messages/m1/intelligence/analyze');
+      expect(JSON.parse(String(init?.body))).toEqual({ previewId: requestId, consent: true });
+      return json(analysis);
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.emailPreview('m1')).toEqual(preview);
+    expect(await f.api.emailAnalyze('m1', requestId, true)).toEqual(analysis);
+  });
+  it('rejects invalid structured analysis responses', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ ...analysis, responseNeeded: 'unknown' }));
+    await f.api.signIn(user.email, 'password');
+    await expect(f.api.emailAnalyze('m1', requestId, true)).rejects.toThrow('Unexpected server response');
+  });
+});

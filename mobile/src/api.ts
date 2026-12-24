@@ -11,6 +11,17 @@ const conversationPage = z.object({ items: z.array(conversationSchema), nextOffs
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
 const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
+const emailPreviewSchema = z.object({
+  previewId: z.uuid(), expiresAt: z.iso.datetime(), destination: z.string().max(500), model: z.string().max(200),
+  input: z.object({ subject: z.string().max(200), excerpt: z.string().max(4000) })
+});
+const emailIntelligenceSchema = z.strictObject({
+  category: z.enum(['work', 'personal', 'finance', 'travel', 'promotions', 'updates', 'security', 'other']),
+  importance: z.enum(['high', 'normal', 'low', 'uncertain']), responseNeeded: z.enum(['yes', 'no', 'uncertain']),
+  summary: z.string().min(1).max(600), reason: z.string().min(1).max(300)
+});
+export type EmailPreview = z.infer<typeof emailPreviewSchema>;
+export type EmailIntelligence = z.infer<typeof emailIntelligenceSchema>;
 export type GmailStatus = z.infer<typeof googleStatusSchema>;
 export type Mail = z.infer<typeof mailSchema>;
 export function googleAuthorizationUrl(value: string): string {
@@ -147,8 +158,8 @@ export class BuddyApi {
     }
     return result;
   }
-  private async get<S extends z.ZodType>(schema: S, path: string, method = 'GET', body?: unknown) {
-    const res = await this.authorized(path, method, body);
+  private async get<S extends z.ZodType>(schema: S, path: string, method = 'GET', body?: unknown, timeout = 15000) {
+    const res = await this.authorized(path, method, body, timeout);
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
@@ -175,6 +186,11 @@ export class BuddyApi {
     return this.get(z.object({ items: z.array(mailSchema), nextPageToken: z.string().nullable() }), '/api/integrations/google/messages?' + params);
   }
   gmailRead(id: string) { return this.get(mailSchema, '/api/integrations/google/messages/' + encodeURIComponent(id)); }
+  emailIntelligenceStatus() { return this.get(z.object({ enabled: z.boolean() }), '/api/integrations/google/intelligence/status'); }
+  emailPreview(id: string) { return this.get(emailPreviewSchema, '/api/integrations/google/messages/' + encodeURIComponent(id) + '/intelligence/preview', 'POST', {}, 20000); }
+  emailAnalyze(id: string, previewId: string, consent: true) {
+    return this.get(emailIntelligenceSchema, '/api/integrations/google/messages/' + encodeURIComponent(id) + '/intelligence/analyze', 'POST', { previewId, consent }, 35000);
+  }
   async chat(input: ChatInput): Promise<ChatResult> {
     const res = await this.authorized('/api/chat', 'POST', input, 45000);
     if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);

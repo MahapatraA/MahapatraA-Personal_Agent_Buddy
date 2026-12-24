@@ -29,6 +29,13 @@
       "when": 1798120628593,
       "tag": "0003_google_gmail",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798123386141,
+      "tag": "0004_email_intelligence",
+      "breakpoints": true
     }
   ]
 }

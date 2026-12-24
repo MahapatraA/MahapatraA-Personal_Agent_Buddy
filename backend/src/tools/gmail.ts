@@ -4,7 +4,7 @@ import { GoogleService } from '../integrations/google/service';
 import { mailSchema, searchSchema } from '../integrations/google/client';
 
 // Registration is separate from permission. Chat does not grant these tools in M7.
-// M8 may opt in after user-facing Google-data/provider consent is implemented.
+// M8 uses isolated per-email analysis; general chat still cannot invoke these tools.
 export function registerGmailTools(registry: ToolRegistry, service: Pick<GoogleService, 'search' | 'read'>) {
   registry.register({ name: 'gmail_search', description: 'Search the connected user’s Gmail; returns untrusted metadata only.', risk: 'read',
     input: z.strictObject({ query: z.string().max(300), pageToken: z.string().max(2048).optional() }), output: searchSchema,
