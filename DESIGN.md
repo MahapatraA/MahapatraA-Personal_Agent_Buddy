@@ -364,7 +364,7 @@ memory.delete
 
 Do not store sensitive information unnecessarily.
 
-Users should eventually be able to inspect and control persistent memory.
+M12 exposes authenticated user-managed CRUD, search and delete-all with explicit storage consent. Memory recall is off by default per chat turn.
 
 ---
 
@@ -945,7 +945,7 @@ Add opt-in Redis/BullMQ transport and separate worker/dispatcher process. Postgr
 Implemented opt-in recurring Gmail briefings (M11). User chooses IANA zone, local HH:MM and optional generic notifications; disabled by default, requires connected Gmail and affirmative consent. PostgreSQL stores preferences, revision and next due occurrence; dispatcher locks bounded batches, advances next occurrence atomically with job insertion and skips stale runs. One snapshot per user/local date, revision and running lease fence writes. DST overlap uses first occurrence, gap first valid minute. Read-only Gmail search selects up to five unread/important inbox headers in preceding 24 hours (no body, snippet, AI call, or fabricated prioritization); unavailable source marked explicitly. Owner-only history retained 30 days, delete disables and clears snapshots, disconnect disables recurring access. Generic push after persistence, single attempt; no replay on ambiguous delivery. Native mobile settings/history with consent confirmation. Calendar data follows M14; other integrations follow later milestones.
 
 ## M12 — Long-Term Memory
-Add persistent memory storage, retrieval, update/delete, and user controls.
+Implemented user-owned PostgreSQL memories with cascade deletion, 100-record quota, bounded title/content, exact-create deduplication under per-user lock and local lexical search. CRUD/search and delete-all are authenticated, rate-limited and no-store; search terms use JSON, not URL parameters. Mobile user controls require affirmative save consent and optional per-turn recall (default off). Chat persists the recall flag for replay consistency and injects at most five lexically relevant owner records / 2,400 serialized characters as untrusted reference data, not system instructions. No automatic extraction, external embedding service, model memory-write tool, or new provider permission. Deletion prevents future retrieval but cannot retract previously disclosed content or separate chat history/backups. Secure deployment storage and native device testing are release gates.
 
 ## M13 — Safety / Approval System
 Add risk levels, approvals, permission enforcement, and prompt-injection defenses. Introduce Gmail drafting/sending only once users separately authorize minimum necessary write permissions and explicitly approve the exact outbound recipients/content; record approval and execution outcomes.
