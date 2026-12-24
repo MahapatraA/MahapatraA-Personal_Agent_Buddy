@@ -1,4 +1,4 @@
-import { pgTable, pgEnum, uuid, varchar, text, timestamp, integer, index, unique, foreignKey } from 'drizzle-orm/pg-core';
+import { pgTable, pgEnum, uuid, varchar, text, timestamp, integer, boolean, index, unique, foreignKey } from 'drizzle-orm/pg-core';
 import { users } from './users';
 
 export const runStatus = pgEnum('agent_run_status', ['running', 'completed', 'failed', 'cancelled']);
@@ -18,6 +18,7 @@ export const agentRuns = pgTable('agent_runs', {
   requestId: uuid('request_id').notNull(),
   status: runStatus('status').notNull().default('running'),
   errorCode: varchar('error_code', { length: 64 }),
+  useMemory: boolean('use_memory').notNull().default(false),
   providerCalls: integer('provider_calls').notNull().default(0),
   toolCalls: integer('tool_calls').notNull().default(0),
   inputTokens: integer('input_tokens'),

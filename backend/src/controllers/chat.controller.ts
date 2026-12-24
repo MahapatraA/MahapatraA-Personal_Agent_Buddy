@@ -4,7 +4,7 @@ import { ChatService } from '../services/chat.service';
 import { parse, userId } from './conversation.controller';
 
 const body = z.strictObject({
-  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000)
+  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false)
 });
 export function chatController(service: ChatService) {
   return async (req: Request, res: Response): Promise<void> => {

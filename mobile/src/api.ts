@@ -9,6 +9,10 @@ const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed
 const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+const memorySchema = z.object({ id: z.uuid(), title: z.string().min(1).max(80), content: z.string().min(1).max(500), createdAt: z.string(), updatedAt: z.string() });
+const memoryListSchema = z.object({ items: z.array(memorySchema).max(100) });
+export type Memory = z.infer<typeof memorySchema>;
+export type MemoryInput = { title: string; content: string };
 const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), timezone: z.string(), push: z.boolean(), nextRunAt: z.string().nullable() });
 const briefingSchema = z.object({ localDate: z.string(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable']),
   emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean() });
@@ -39,7 +43,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -177,6 +181,15 @@ export class BuddyApi {
   }
   listMessages(id: string, after = 0) {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
+  }
+  listMemory() { return this.get(memoryListSchema, '/api/memory'); }
+  searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }
+  saveMemory(input: MemoryInput, id?: string) {
+    return this.get(memorySchema, id ? '/api/memory/' + encodeURIComponent(id) : '/api/memory', id ? 'PUT' : 'POST', { ...input, consent: true });
+  }
+  async deleteMemory(id?: string) {
+    const result = await this.authorized(id ? '/api/memory/' + encodeURIComponent(id) : '/api/memory', 'DELETE');
+    if (!result.ok) throw statusError(result.status);
   }
   briefingSettings() { return this.get(briefingSettingsSchema.extend({ available: z.boolean() }), '/api/briefings/settings'); }
   configureBriefing(settings: BriefingSettings, consent: boolean) { return this.get(briefingSettingsSchema, '/api/briefings/settings', 'PUT', { ...settings, consent }); }

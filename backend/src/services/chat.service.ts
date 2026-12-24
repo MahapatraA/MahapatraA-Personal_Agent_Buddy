@@ -1,3 +1,4 @@
+import { MemoryRepository } from '../memory/repository';
 import { AgentError, AgentOrchestrator, type AgentEvent } from '../agents/orchestrator';
 import { createAIProvider } from '../ai/provider.factory';
 import { AIProviderError, type AIProvider } from '../ai/types';
@@ -23,10 +24,10 @@ export function boundedHistory(items: Message[]) {
 }
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false);
     if (started.replayed) return started;
     const runId = started.run.id;
     const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };
@@ -41,8 +42,9 @@ export class ChatService {
     let finish: FinishRun;
     try {
       const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit);
+      const memory = input.useMemory ? await new MemoryRepository(() => db).recall(input.userId, input.message) : [];
       const result = await agent.run({ userId: input.userId, message: input.message, runId,
-        history: boundedHistory(started.history), allowedTools: ['current_time'], signal: input.signal });
+        history: boundedHistory(started.history), memory, allowedTools: ['current_time'], signal: input.signal });
       finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
     } catch (error) {
       const code = error instanceof AgentError ? error.code : error instanceof AIProviderError && error.code === 'configuration' ? 'provider_unconfigured' : 'provider_failed';

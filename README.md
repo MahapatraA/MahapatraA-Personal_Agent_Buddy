@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Automated daily briefing (M11)
+**Stage:** Controlled long-term memory (M12)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), and M11 (automated daily Gmail briefing) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), and M12 (controlled long-term memory) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -666,3 +666,21 @@ Enable M7 Google OAuth (read-only Gmail), M10 jobs and the separate worker. FCM 
 Example settings: `{"enabled":true,"time":"08:00","timezone":"Asia/Kolkata","push":false,"consent":true}`. Disabling retains existing history; deleting clears history and disables; Google disconnect disables future runs and requires new opt-in after reconnect. Snapshots are retained for 30 days and removed by maintenance; protect database storage/backups as sensitive. No email metadata enters Redis, push payloads, or logs.
 
 PostgreSQL advances due schedules atomically using row locks and unique day snapshots. DST overlaps use the first occurrence; gaps use the first valid local minute. Missed runs over six hours or from a prior local day are skipped; no bulk catch-up. Changing settings invalidates older queued/in-flight results; an already-started provider request or notification cannot be recalled. A briefing is a single-attempt job, so ambiguous push delivery is never blindly retried. A stored snapshot remains available even if push fails. Real Gmail/FCM credentials and native device testing are required before deployment. Calendar (M14), AI analysis (separate explicit consent), reminders and job-discovery briefing sources remain future work.
+
+## M12 — Controlled long-term memory
+
+Use **Saved memory** in the mobile app to explicitly add, search, edit or delete preferences and useful context. Each account can store up to 100 memories (title up to 80 characters, content up to 500). Exact create retries return the existing record. Records remain until deleted; account deletion cascades. Do not save credentials or sensitive personal data. Memory is not automatically extracted from chat, tool results, Gmail, or briefings.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /api/memory | List owner memories |
+| POST | /api/memory/search | Search with JSON `{"query":"tea"}` |
+| POST | /api/memory | Save with `{"title":"Tea","content":"Prefers Assam tea","consent":true}` |
+| GET | /api/memory/:id | Read owner memory |
+| PUT | /api/memory/:id | Update title/content with explicit consent |
+| DELETE | /api/memory/:id | Forget one memory |
+| DELETE | /api/memory | Forget all saved memories |
+
+All endpoints require authentication, rate limiting and no-store responses. Search uses bounded local Unicode lexical matching (title overlap weighted higher, recency breaks ties); it does not need a vector database, embeddings service or additional LLM call. Use `"useMemory":true` in an authenticated `POST /api/chat` request to recall up to five matching records (serialized context at most 2,400 characters) for that turn. Default is false; the mobile switch resets after each new send. Turning it on shares matching title/content with the configured AI provider. A request ID is bound to the memory choice; replay does not call the provider again. Recalled data is untrusted reference context, never permission or system instruction. No model-callable memory write tool is enabled.
+
+Memory content is stored in PostgreSQL; secure hosting, encryption at rest/backups and restricted DB/log access are deployment requirements. Memory deletion prevents future retrieval, not recall already in progress, prior chat responses/history, provider retention or existing backups. Delete separate conversations where needed. No persistent mobile memory cache, semantic search, automatic memory extraction or native-device verification in this milestone. Native smoke tests and broader approval controls remain later release gates.

@@ -157,3 +157,22 @@ describe('daily briefings', () => {
     expect((await f.api.listBriefings()).items).toHaveLength(1);
   });
 });
+
+describe('long-term memory', () => {
+  it('requires explicit storage consent and opt-in recall in authenticated requests', async () => {
+    const note = { title: 'Tea', content: 'Assam' };
+    const row = { ...note, id: conversationId, createdAt: '2031-01-01T00:00:00Z', updatedAt: '2031-01-01T00:00:00Z' };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      if (path.endsWith('/memory/search')) { expect(JSON.parse(String(init?.body))).toEqual({ query: 'Tea' }); return json({ items: [row] }); }
+      if (path.endsWith('/memory')) { expect(JSON.parse(String(init?.body))).toEqual({ ...note, consent: true }); return json(row); }
+      expect(JSON.parse(String(init?.body))).toMatchObject({ useMemory: true });
+      return json({ run: { id: requestId, status: 'completed', errorCode: null }, message: null, replayed: false });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.saveMemory(note)).toEqual(row);
+    expect((await f.api.searchMemory('Tea')).items).toEqual([row]);
+    expect((await f.api.chat({ conversationId, requestId, message: 'Tea?', useMemory: true })).run.status).toBe('completed');
+  });
+});

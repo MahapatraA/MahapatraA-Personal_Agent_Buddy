@@ -37,3 +37,5 @@ Use the [M10 setup](README.md#m10--redis-bullmq-and-background-job-scheduling). 
 Use respectful, constructive communication. Submit only code and assets you have permission to contribute; do not assume redistribution rights while licensing remains undecided.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do not open public vulnerability issues.
+
+For M12, use synthetic memory fixtures, assert owner isolation, explicit consent, replay behavior, bounded recall and deletion. Never put private memory or chat contents in logs or test fixtures.
