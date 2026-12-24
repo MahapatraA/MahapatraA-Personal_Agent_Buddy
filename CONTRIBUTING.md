@@ -13,6 +13,10 @@ Buddy is being developed incrementally. Read [README](README.md) and [DESIGN](DE
 
 Start the backend, then run `cd mobile && npm ci`. Copy `.env.example` in that directory to `.env` and set the reachable backend origin (see [README](README.md#m6--mobile-application-foundation)). Run `npm start` with a compatible Expo runtime. For mobile PRs, run `npm run typecheck`, `npm test`, `npm run check:expo`, `npm run export:android` and `npm run export:ios` from `mobile/`. Do not commit signing keys, generated native build outputs or real credentials.
 
+## Google integration development
+
+Use a test Google Cloud project and test accounts for live verification; never commit OAuth credentials, encryption keys, tokens or real email content. Automated tests mock Google HTTP responses. See the [M7 setup](README.md#m7--google-oauth-and-read-only-gmail) and run the PostgreSQL integration suite before merging schema changes. Do not expand scopes or grant Gmail tools to the model without review of Google data policy and user consent.
+
 ## Changes and review
 
 1. Open or discuss an issue before substantial changes. Keep each PR focused on one milestone or bug.

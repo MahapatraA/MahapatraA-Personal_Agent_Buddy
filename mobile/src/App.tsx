@@ -6,8 +6,9 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
 import { ApiError, type Account, type BuddyApi, type ChatInput, type Conversation, type Message } from './api';
 import { createApi } from './session';
+import GmailScreen from './GmailScreen';
 
-type Routes = { Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
 function Notice({ text }: { text: string }) {
@@ -76,6 +77,7 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
   ]);
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
+    <Button title="Gmail" onPress={() => navigation.navigate('Gmail')} disabled={busy} />
     <Button title="New conversation" onPress={() => void create()} disabled={busy} />
     <Notice text={error} />
     <FlatList data={items} keyExtractor={i => i.id} refreshing={busy} onRefresh={() => void load()}
@@ -176,6 +178,7 @@ export default function App() {
       <NavigationContainer>
         <Stack.Navigator>
           <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
+          <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Chat" options={({ route }) => ({ title: route.params.title })}>{props => <Chat {...props} api={api} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}

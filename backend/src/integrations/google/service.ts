@@ -1,0 +1,109 @@
+import { and, eq, gt, isNull, lte } from 'drizzle-orm';
+import { getDatabase, type Database, type Transaction } from '../../db/client';
+import { googleConnections, googleOAuthAttempts, users } from '../../db/schema';
+import { HttpError } from '../../errors/http-error';
+import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
+import { GoogleClient } from './client';
+
+const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
+const invalid = () => new HttpError(400, 'Invalid or expired Google connection attempt. Start again.');
+const notConnected = () => new HttpError(409, 'Connect Google first.');
+const context = (userId: string, field: string) => 'buddy:google:v1:' + userId + ':' + field;
+async function lockUser(tx: Transaction, userId: string) {
+  const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+  if (!user) throw new HttpError(401, 'Authentication required.');
+}
+
+export class GoogleService {
+  constructor(private readonly database: () => Database = getDatabase,
+    private readonly configuration: () => GoogleConfig = requireGoogleConfig,
+    private readonly clientFactory: (cfg: GoogleConfig) => GoogleClient = cfg => new GoogleClient(cfg),
+    private readonly enabled: () => boolean = () => googleConfig() !== null) {}
+  async status(userId: string) {
+    if (!this.enabled()) return { configured: false, connected: false, email: null };
+    const [connection] = await this.database().select({ email: googleConnections.email }).from(googleConnections).where(eq(googleConnections.userId, userId));
+    return { configured: true, connected: !!connection, email: connection?.email ?? null };
+  }
+  async start(userId: string) {
+    const cfg = this.configuration();
+    const state = secret(), verifier = secret();
+    await this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      const [connected] = await tx.select({ id: googleConnections.userId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+      if (connected) throw new HttpError(409, 'Disconnect the existing Google account first.');
+      await tx.delete(googleOAuthAttempts).where(lte(googleOAuthAttempts.expiresAt, new Date()));
+      const values = { userId, stateHash: hash(state), verifier: encrypt(cfg.key, verifier, context(userId, 'verifier')), expiresAt: expiry(), code: null, proofHash: null };
+      await tx.insert(googleOAuthAttempts).values(values).onConflictDoUpdate({ target: googleOAuthAttempts.userId, set: values });
+    });
+    return { authorizationUrl: this.clientFactory(cfg).authorizationUrl(state, verifier) };
+  }
+  async callback(state: string, code: string) {
+    const cfg = this.configuration(), db = this.database();
+    const proof = secret();
+    const [attempt] = await db.select({ userId: googleOAuthAttempts.userId }).from(googleOAuthAttempts)
+      .where(and(eq(googleOAuthAttempts.stateHash, hash(state)), gt(googleOAuthAttempts.expiresAt, new Date()), isNull(googleOAuthAttempts.proofHash)));
+    if (!attempt) throw invalid();
+    // Store the short-lived authorization code, not Google tokens. Exchange only after browser proof.
+    const [updated] = await db.update(googleOAuthAttempts).set({
+      code: encrypt(cfg.key, code, context(attempt.userId, 'code')), proofHash: hash(proof)
+    }).where(and(eq(googleOAuthAttempts.stateHash, hash(state)), gt(googleOAuthAttempts.expiresAt, new Date()), isNull(googleOAuthAttempts.proofHash))).returning({ userId: googleOAuthAttempts.userId });
+    if (!updated) throw invalid();
+    return proof;
+  }
+  async complete(userId: string, proof: string) {
+    const cfg = this.configuration(), client = this.clientFactory(cfg);
+    const result = await this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      const [attempt] = await tx.delete(googleOAuthAttempts).where(and(eq(googleOAuthAttempts.userId, userId),
+        eq(googleOAuthAttempts.proofHash, hash(proof)), gt(googleOAuthAttempts.expiresAt, new Date()))).returning();
+      if (!attempt?.code) return invalid();
+      let refresh: string | undefined;
+      try {
+        const pair = await client.exchange(decrypt(cfg.key, attempt.code, context(userId, 'code')), decrypt(cfg.key, attempt.verifier, context(userId, 'verifier')));
+        refresh = pair.refresh;
+        const { emailAddress: email } = await client.profile(pair.access);
+        await tx.insert(googleConnections).values({ userId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh')), email });
+        return { connected: true, email };
+      } catch (e) {
+        if (refresh) await client.revoke(refresh);
+        // Commit consumption even on network failure; never replay an authorization code.
+        if (e instanceof HttpError) return e;
+        return new HttpError(502, 'Google connection failed. Start again.');
+      }
+    });
+    if (result instanceof Error) throw result;
+    return result;
+  }
+  async disconnect(userId: string) {
+    const cfg = this.configuration(), client = this.clientFactory(cfg);
+    return this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      await tx.delete(googleOAuthAttempts).where(eq(googleOAuthAttempts.userId, userId));
+      const [connection] = await tx.delete(googleConnections).where(eq(googleConnections.userId, userId)).returning();
+      if (!connection) return { disconnected: true, revoked: true };
+      let revoked = false;
+      try { revoked = await client.revoke(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh'))); } catch { /* local disconnect still succeeds */ }
+      return { disconnected: true, revoked };
+    });
+  }
+  private async access(userId: string, signal?: AbortSignal) {
+    const cfg = this.configuration(), client = this.clientFactory(cfg);
+    const token = await this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      const [connection] = await tx.select().from(googleConnections).where(eq(googleConnections.userId, userId));
+      if (!connection) throw notConnected();
+      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
+      if (pair.refresh) await tx.update(googleConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(googleConnections.userId, userId));
+      return pair.access;
+    });
+    return { client, token };
+  }
+  async search(userId: string, query: string, pageToken?: string, signal?: AbortSignal) {
+    const { client, token } = await this.access(userId, signal);
+    return client.search(token, query, pageToken, signal);
+  }
+  async read(userId: string, id: string, signal?: AbortSignal) {
+    const { client, token } = await this.access(userId, signal);
+    return client.read(token, id, signal);
+  }
+}

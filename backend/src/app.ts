@@ -5,9 +5,11 @@ import { notFoundHandler } from './middleware/notFound.middleware';
 import { createConversationRouter } from './routes/conversation.routes';
 import { createChatRouter } from './routes/chat.routes';
 import { ChatService } from './services/chat.service';
+import { createGoogleRouter } from './routes/google.routes';
+import { GoogleService } from './integrations/google/service';
 import { errorHandler } from './middleware/error.middleware';
 
-export const createApp = (chatService = new ChatService()): Express => {
+export const createApp = (chatService = new ChatService(), googleService = new GoogleService()): Express => {
   const app = express();
 
   app.disable('x-powered-by');
@@ -17,6 +19,7 @@ export const createApp = (chatService = new ChatService()): Express => {
   app.use('/api/auth', authRouter);
   app.use('/api/conversations', createConversationRouter());
   app.use('/api/chat', createChatRouter(chatService));
+  app.use('/api/integrations/google', createGoogleRouter(googleService));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
