@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { BuddyApi, validateBaseUrl, type TokenStore } from '../src/api';
+import { BuddyApi, googleAuthorizationUrl, validateBaseUrl, type TokenStore } from '../src/api';
 
 const user = { id: '00000000-0000-4000-8000-000000000001', email: 'test@example.org' };
 const conversationId = '00000000-0000-4000-8000-000000000002';
@@ -76,5 +76,29 @@ describe('mobile API', () => {
     const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ items: ['invalid'], nextOffset: null }));
     await f.api.signIn(user.email, 'password');
     await expect(f.api.listConversations()).rejects.toThrow('Unexpected server response');
+  });
+});
+
+describe('Google mobile flow', () => {
+  it('only opens the expected Google authorization endpoint', () => {
+    expect(googleAuthorizationUrl('https://accounts.google.com/o/oauth2/v2/auth?state=x')).toContain('accounts.google.com');
+    for (const url of ['https://accounts.google.com.evil.test/o/oauth2/v2/auth', 'http://accounts.google.com/o/oauth2/v2/auth', 'https://accounts.google.com/other']) {
+      expect(() => googleAuthorizationUrl(url)).toThrow();
+    }
+  });
+  it('authenticates Gmail requests without placing the proof in the URL', async () => {
+    const proof = 'a'.repeat(43);
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/complete')) {
+        expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+        expect(JSON.parse(String(init?.body))).toEqual({ proof });
+        return json({ connected: true, email: 'gmail@example.org' });
+      }
+      return json({ configured: true, connected: true, email: 'gmail@example.org' });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.googleComplete(proof)).toEqual({ connected: true, email: 'gmail@example.org' });
+    expect(await f.api.googleStatus()).toMatchObject({ connected: true });
   });
 });

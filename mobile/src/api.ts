@@ -9,6 +9,17 @@ const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed
 const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
+const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
+export type GmailStatus = z.infer<typeof googleStatusSchema>;
+export type Mail = z.infer<typeof mailSchema>;
+export function googleAuthorizationUrl(value: string): string {
+  const url = new URL(value);
+  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' || url.username || url.password || url.hash) {
+    throw new ApiError(0, 'Unexpected Google authorization URL.');
+  }
+  return url.toString();
+}
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
@@ -151,6 +162,19 @@ export class BuddyApi {
   listMessages(id: string, after = 0) {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
   }
+  googleStatus() { return this.get(googleStatusSchema, '/api/integrations/google/status'); }
+  async googleStart() {
+    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/google/start', 'POST', {});
+    return googleAuthorizationUrl(result.authorizationUrl);
+  }
+  googleComplete(proof: string) { return this.get(z.object({ connected: z.boolean(), email: z.string() }), '/api/integrations/google/complete', 'POST', { proof }); }
+  googleDisconnect() { return this.get(z.object({ disconnected: z.boolean(), revoked: z.boolean() }), '/api/integrations/google/connection', 'DELETE'); }
+  gmailSearch(query: string, pageToken?: string) {
+    const params = new URLSearchParams({ q: query });
+    if (pageToken) params.set('pageToken', pageToken);
+    return this.get(z.object({ items: z.array(mailSchema), nextPageToken: z.string().nullable() }), '/api/integrations/google/messages?' + params);
+  }
+  gmailRead(id: string) { return this.get(mailSchema, '/api/integrations/google/messages/' + encodeURIComponent(id)); }
   async chat(input: ChatInput): Promise<ChatResult> {
     const res = await this.authorized('/api/chat', 'POST', input, 45000);
     if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);

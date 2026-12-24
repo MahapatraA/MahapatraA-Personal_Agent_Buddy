@@ -10,11 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Mobile application foundation (M6)
+**Stage:** Google OAuth and read-only Gmail (M7)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), and M6 (mobile application foundation) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), and M7 (Google OAuth and read-only Gmail) are implemented.
 
-The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication and basic persisted chat; connected services are planned.
+The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat and read-only Gmail.
 
 ---
 
@@ -550,3 +550,32 @@ npm run export:ios
 ```
 
 Mobile CI runs these checks without live provider credentials or signing keys. Bundle exports are not signed native builds. Physical-device authentication/chat, native secure-storage behavior, durable retry queues, streaming UX, and release distribution still require verification or later work.
+
+## M7 — Google OAuth and read-only Gmail
+
+Optional integration: Buddy works without Google configuration. To enable it for development:
+
+1. Create a Google Cloud project, enable the Gmail API, configure the OAuth consent screen, and create a **Web application** OAuth client. Add your test account as a test user where required.
+2. Register the exact callback URI, such as `http://localhost:3000/api/integrations/google/callback` for a local desktop browser, or a reachable HTTPS backend for a physical mobile device. HTTPS is mandatory in production.
+3. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` and `GOOGLE_TOKEN_KEY` in the backend's private environment. Generate the independent encryption key with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Protect and back up the key; replacing it without migration makes existing connections unreadable.
+4. Run `npm run db:migrate` from `backend/`. Open Gmail in the mobile app, connect using the system browser, then paste the one-time callback proof into Buddy. Search and read emails or disconnect anytime.
+
+Only `https://www.googleapis.com/auth/gmail.readonly` is requested. PKCE S256, hashed expiring state, one-time browser proof, owner-bound AES-256-GCM ciphertext and per-user serialization protect linking. Google refresh tokens remain server-side; access tokens are transient. Search returns up to five metadata results per page; reads return bounded plain text/snippets without rendering HTML, retrieving attachments, or changing mailbox state. No email content is persisted or sent to the model by this integration.
+
+Authenticated API prefix: `/api/integrations/google`:
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/status` | Check configuration and connection |
+| POST | `/start` | Create connection attempt and authorization URL |
+| GET | `/callback` | Public Google callback; displays one-time proof |
+| POST | `/complete` | Exchange proof (`{"proof":"..."}`) for account link |
+| DELETE | `/connection` | Disconnect locally and attempt Google revocation |
+| GET | `/messages?q=in:inbox&pageToken=...` | Search Gmail (page token optional) |
+| GET | `/messages/:id` | Read message metadata and bounded text |
+
+Expired connection attempts are deleted by `npm run auth:cleanup` and on new attempts. If revocation cannot be confirmed, revoke Buddy's access in Google Account settings. Redact OAuth callback query strings, tokens, proofs and message data from proxy/application logs. Do not add Google secrets to mobile environment variables or issue reports.
+
+`gmail_search` and `gmail_read` tool definitions are available but are **not granted to AI chat in M7**. M8 must introduce explicit user opt-in and policy-compliant processing before email data reaches a model. Automated reply generation, Gmail drafting and sending are deferred to M13 or later: use separately consented least-privilege write scopes, explicit approval of recipients and exact content before a send, and auditable execution. No write scopes or endpoints are implemented now.
+
+Public deployment requires Google restricted-scope verification, applicable security assessment, privacy disclosures and compliance with [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) and [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). Open-source licensing alone is not Google verification. Live Google authorization and native-device testing remain release gates.

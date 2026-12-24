@@ -431,7 +431,7 @@ Gmail Tool
 Agent
 ```
 
-Do not implement automatic email sending in the first Gmail milestone.
+Do not implement automatic email sending in the first Gmail milestone. Defer automated writing, Gmail draft creation and sending until M13 or later, with separate least-privilege OAuth consent, an explicit user approval binding recipients and exact content before sending, and audit records. Never infer write authorization from read consent.
 
 ---
 
@@ -930,10 +930,10 @@ Persist conversations, ordered user/assistant messages, and agent run metadata i
 Create an Expo React Native/TypeScript app in `mobile/` with a lockfile, native-stack navigation, account registration/login, session restoration, logout, conversation list/create/delete and paginated message history. The API client validates response schemas, bounds network requests, and requires HTTPS outside local development. Keep the access token in memory and refresh token in platform secure storage; serialize refresh, retry a protected request at most once, and discard an ambiguous rotation instead of replaying it. Do not store passwords, provider keys, or message content locally. Chat uses the existing JSON endpoint and a UUID per intentional turn; ambiguous retries reuse that UUID while the screen is active. Persistent retry recovery and SSE presentation are deferred. CI checks TypeScript, mocked API/session tests, Expo dependency compatibility and Android/iOS JS bundle exports. Signed native builds and real-device smoke tests remain release gates; no Google OAuth, notification, or external tools in M6.
 
 ## M7 — Google OAuth + Gmail Read
-Add Google OAuth and read-only Gmail tools.
+Add optional Google Web OAuth authorization-code flow with PKCE S256, single-use hashed state, a short-lived encrypted authorization code, browser proof and authenticated completion. Store only connection metadata and owner-bound AES-256-GCM encrypted refresh credentials in PostgreSQL. Serialize connection/refresh/disconnect per user, use fixed Google endpoints, bounded I/O and read-only scope. Provide authenticated connection status, connect/disconnect and paginated Gmail search/read APIs, plus mobile inbox search and plain-text reading. No attachment retrieval, HTML rendering, persisted email content, or mailbox mutation. Define two read tools but do not grant them to chat until M8 has user-facing opt-in and Google-data processing controls. Public deployment requires restricted-scope verification, applicable security assessment and privacy/policy compliance. No write scope or Gmail draft/send functionality in M7.
 
 ## M8 — Email Intelligence
-Add email classification, summarization, and response-needed detection.
+Add email classification, summarization, and response-needed detection only after explicit user consent for model processing, bounded disclosure and Google policy-compliant provider handling. No draft/send operations.
 
 ## M9 — Notifications
 Add FCM, device token management, and notification service.
@@ -948,7 +948,7 @@ Create scheduled proactive daily briefing using email/calendar data.
 Add persistent memory storage, retrieval, update/delete, and user controls.
 
 ## M13 — Safety / Approval System
-Add risk levels, approvals, permission enforcement, and prompt-injection defenses.
+Add risk levels, approvals, permission enforcement, and prompt-injection defenses. Introduce Gmail drafting/sending only once users separately authorize minimum necessary write permissions and explicitly approve the exact outbound recipients/content; record approval and execution outcomes.
 
 ## M14 — Calendar
 Add Google Calendar read functionality, then approved write functionality.
