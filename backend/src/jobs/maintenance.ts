@@ -1,0 +1,15 @@
+import { lte } from 'drizzle-orm';
+import { getDatabase, type Database } from '../db/client';
+import { refreshTokens, googleOAuthAttempts } from '../db/schema';
+import { cleanupEmailAnalysisRequests } from '../integrations/email-intelligence/repository';
+import { cleanupNotificationDevices } from '../integrations/notifications/repository';
+import { JobRepository } from './repository';
+
+export async function runMaintenance(db: Database = getDatabase(), now = new Date()) {
+  const removed = await db.delete(refreshTokens).where(lte(refreshTokens.expiresAt, now));
+  const attempts = await db.delete(googleOAuthAttempts).where(lte(googleOAuthAttempts.expiresAt, now));
+  const analysis = await cleanupEmailAnalysisRequests(db, now);
+  const devices = await cleanupNotificationDevices(db, now);
+  await new JobRepository(() => db).prune(now);
+  return { expiredRefreshTokens: removed.rowCount ?? 0, expiredGoogleAttempts: attempts.rowCount ?? 0, expiredAnalysisRecords: analysis.rowCount ?? 0, staleDevices: devices.rowCount ?? 0 };
+}

@@ -15,14 +15,18 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:check": "drizzle-kit check",
-    "auth:cleanup": "node --import tsx src/scripts/cleanup-refresh-tokens.ts"
+    "auth:cleanup": "node --import tsx src/scripts/cleanup-refresh-tokens.ts",
+    "worker:dev": "tsx src/worker.ts",
+    "worker": "node dist/worker.js"
   },
   "dependencies": {
     "argon2": "^0.45.1",
+    "bullmq": "^6.9.1",
     "dotenv": "^18.0.1",
     "drizzle-orm": "^0.45.2",
     "express": "^5.2.1",
     "google-auth-library": "^11.4.1",
+    "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.0",
     "zod": "^4.6.7"

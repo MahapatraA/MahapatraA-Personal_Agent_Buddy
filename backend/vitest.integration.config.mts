@@ -7,6 +7,7 @@ if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL to a dedicated 
 export default defineConfig({
   test: {
     environment: 'node',
+    fileParallelism: false, // Shared database and dispatcher; isolate cross-file state.
     include: ['tests/**/*.integration.test.ts'],
     setupFiles: ['tests/setup.ts']
   }
