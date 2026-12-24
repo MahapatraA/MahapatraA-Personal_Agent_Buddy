@@ -2,9 +2,12 @@ import express, { Express } from 'express';
 import { healthRouter } from './routes/health.routes';
 import { authRouter } from './routes/auth.routes';
 import { notFoundHandler } from './middleware/notFound.middleware';
+import { createConversationRouter } from './routes/conversation.routes';
+import { createChatRouter } from './routes/chat.routes';
+import { ChatService } from './services/chat.service';
 import { errorHandler } from './middleware/error.middleware';
 
-export const createApp = (): Express => {
+export const createApp = (chatService = new ChatService()): Express => {
   const app = express();
 
   app.disable('x-powered-by');
@@ -12,6 +15,8 @@ export const createApp = (): Express => {
 
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
+  app.use('/api/conversations', createConversationRouter());
+  app.use('/api/chat', createChatRouter(chatService));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto';
+import { inArray, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../../src/app';
+import { ChatService } from '../../src/services/chat.service';
+import { AIProviderError, type AIProvider } from '../../src/ai/types';
+import { closeDatabase, getDatabase } from '../../src/db/client';
+import { agentRuns, users } from '../../src/db/schema';
+
+const ids: string[] = [];
+const final = { content: 'reply', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } };
+const mockApp = (generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final)) => {
+  const app = createApp(new ChatService(() => ({ generate })));
+  return { app, generate };
+};
+async function account(app: ReturnType<typeof createApp>) {
+  const r = await request(app).post('/api/auth/register').send({ email: `m5-${randomUUID()}@example.com`, password: 'StrongPassword123!' });
+  expect(r.status).toBe(201);
+  ids.push(r.body.user.id);
+  return { auth: 'Bearer ' + r.body.accessToken, userId: r.body.user.id };
+}
+async function conversation(app: ReturnType<typeof createApp>, auth: string) {
+  const r = await request(app).post('/api/conversations').set('Authorization', auth).send({ title: 'Test conversation' });
+  expect(r.status).toBe(201);
+  return r.body.id as string;
+}
+const payload = (conversationId: string, message = 'Hello') => ({ conversationId, requestId: randomUUID(), message });
+describe('M5 chat and conversations', () => {
+  afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
+  afterAll(closeDatabase);
+
+  it('requires authentication and validates request bodies', async () => {
+    const { app, generate } = mockApp();
+    expect((await request(app).get('/api/conversations')).status).toBe(401);
+    expect((await request(app).post('/api/chat').send({})).status).toBe(401);
+    const { auth } = await account(app);
+    expect((await request(app).post('/api/chat').set('Authorization', auth).send({ conversationId: randomUUID(), requestId: randomUUID(), message: 'x', userId: randomUUID() })).status).toBe(400);
+    expect((await request(app).get('/api/conversations?limit=51').set('Authorization', auth)).status).toBe(400);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('isolates conversations, messages, runs and deletion by owner', async () => {
+    const { app, generate } = mockApp();
+    const a = await account(app), b = await account(app);
+    const id = await conversation(app, a.auth);
+    const data = payload(id);
+    const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(data);
+    expect(result.status).toBe(200);
+    const runId = result.body.run.id;
+    expect((await request(app).get('/api/conversations').set('Authorization', b.auth)).body.items).toEqual([]);
+    for (const url of [`/api/conversations/${id}`, `/api/conversations/${id}/messages`, `/api/conversations/${id}/runs/${runId}`]) expect((await request(app).get(url).set('Authorization', b.auth)).status).toBe(404);
+    expect((await request(app).post('/api/chat').set('Authorization', b.auth).send(payload(id))).status).toBe(404);
+    expect((await request(app).delete('/api/conversations/' + id).set('Authorization', b.auth)).status).toBe(404);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {
+    const { app, generate } = mockApp();
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    const data = payload(id, 'Remember this');
+    const first = await request(app).post('/api/chat').set('Authorization', auth).send(data);
+    expect(first.status).toBe(200);
+    expect(first.body.run).toMatchObject({ status: 'completed', providerCalls: 1, toolCalls: 0, inputTokens: 12, outputTokens: 3 });
+    expect(first.body.message).toMatchObject({ role: 'assistant', sequence: 2, content: 'reply' });
+    const retry = await request(app).post('/api/chat').set('Authorization', auth).send(data);
+    expect(retry.body.replayed).toBe(true);
+    expect(retry.body.message.id).toBe(first.body.message.id);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect((await request(app).post('/api/chat').set('Authorization', auth).send({ ...data, message: 'different' })).status).toBe(409);
+    const second = await request(app).post('/api/chat').set('Authorization', auth).send(payload(id, 'What did I say?'));
+    expect(second.status).toBe(200);
+    expect(generate.mock.calls[1][0].messages.map(m => [m.role, m.content]).slice(1)).toEqual([['user','Remember this'],['assistant','reply'],['user','What did I say?']]);
+    const page = await request(app).get(`/api/conversations/${id}/messages?limit=2`).set('Authorization', auth);
+    expect(page.body.items.map((m: { sequence: number }) => m.sequence)).toEqual([1,2]);
+    expect(page.body.nextAfter).toBe(2);
+    const next = await request(app).get(`/api/conversations/${id}/messages?after=2`).set('Authorization', auth);
+    expect(next.body.items.map((m: { sequence: number }) => m.sequence)).toEqual([3,4]);
+    expect((await request(app).delete('/api/conversations/' + id).set('Authorization', auth)).status).toBe(204);
+    expect(await getDatabase().select().from(agentRuns).where(eq(agentRuns.conversationId,id))).toEqual([]);
+  });
+
+  it('serializes concurrent turns and retries an expired run safely', async () => {
+    let release!: (v: typeof final) => void;
+    let entered!: () => void;
+    const signal = new Promise<void>(resolve => { entered = resolve; });
+    const generate = vi.fn<AIProvider['generate']>().mockImplementationOnce(async () => {
+      entered(); return new Promise<typeof final>(resolve => { release = resolve; });
+    }).mockResolvedValue(final);
+    const { app } = mockApp(generate);
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    const data = payload(id);
+    const pending = request(app).post('/api/chat').set('Authorization', auth).send(data).then(r => r);
+    await signal;
+    try {
+      expect((await request(app).post('/api/chat').set('Authorization', auth).send(data)).status).toBe(409);
+      expect((await request(app).post('/api/chat').set('Authorization', auth).send(payload(id))).status).toBe(409);
+      expect((await request(app).delete('/api/conversations/' + id).set('Authorization', auth)).status).toBe(409);
+    } finally { release(final); }
+    expect((await pending).status).toBe(200);
+    const [expired] = await getDatabase().insert(agentRuns).values({ conversationId: id, requestId: randomUUID(), leaseExpiresAt: new Date(0) }).returning();
+    const status = await request(app).get(`/api/conversations/${id}/runs/${expired.id}`).set('Authorization', auth);
+    expect(status.body).toMatchObject({ status: 'failed', errorCode: 'run_expired' });
+    const recovered = await request(app).post('/api/chat').set('Authorization', auth).send(payload(id));
+    expect(recovered.status).toBe(200);
+    const runs = await getDatabase().select().from(agentRuns).where(eq(agentRuns.conversationId,id));
+    expect(runs.some(r => r.errorCode === 'run_expired')).toBe(true);
+  });
+
+  it('persists failure without leaking secrets or feeding failed turns back into the model', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockRejectedValueOnce(new Error('private-provider-detail')).mockResolvedValue({content:'ok', toolCalls:[]});
+    const { app } = mockApp(generate);
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    const data = payload(id,'failed prompt');
+    const failed = await request(app).post('/api/chat').set('Authorization', auth).send(data);
+    expect(failed.status).toBe(502);
+    expect(failed.body.run).toMatchObject({status:'failed',errorCode:'provider_failed',inputTokens:null});
+    expect(failed.text).not.toContain('private-provider-detail');
+    expect((await request(app).post('/api/chat').set('Authorization', auth).send(data)).status).toBe(502);
+    const next = await request(app).post('/api/chat').set('Authorization',auth).send(payload(id,'new prompt'));
+    expect(next.status).toBe(200);
+    expect(generate.mock.calls[1][0].messages).toHaveLength(2);
+    expect(next.body.run.inputTokens).toBeNull();
+  });
+
+  it('streams sanitized lifecycle events and a persisted final result', async () => {
+    const { app } = mockApp();
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    const result = await request(app).post('/api/chat').set('Authorization', auth).set('Accept','text/event-stream').send(payload(id));
+    expect(result.status).toBe(200);
+    expect(result.headers['content-type']).toContain('text/event-stream');
+    expect(result.text).toContain('event: accepted');
+    expect(result.text).toContain('event: step');
+    expect(result.text).toContain('event: done');
+    expect((await request(app).get(`/api/conversations/${id}/messages`).set('Authorization',auth)).body.items).toHaveLength(2);
+  });
+
+  it('handles missing provider configuration without crashing other endpoints', async () => {
+    const app = createApp(new ChatService(() => { throw new AIProviderError('configuration'); }));
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    const result = await request(app).post('/api/chat').set('Authorization', auth).send(payload(id));
+    expect(result.status).toBe(503);
+    expect(result.body.run.errorCode).toBe('provider_unconfigured');
+  });
+});

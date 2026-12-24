@@ -15,6 +15,13 @@
       "when": 1798116515547,
       "tag": "0001_session_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798119150337,
+      "tag": "0002_conversation_system",
+      "breakpoints": true
     }
   ]
 }

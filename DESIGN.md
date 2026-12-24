@@ -924,7 +924,7 @@ Harden auth, session replay protection, production configuration, readiness, shu
 Add AI provider abstraction, tool interface, tool registry, and basic agent loop. M4 uses a configurable HTTPS chat-completions adapter, schema-validated tools, per-run read-only allowlists, bounded calls, cancellation and sanitized events. Streaming and conversation persistence are M5; consequential tools remain denied until approval support.
 
 ## M5 — Conversation System
-Persist conversations/messages and expose chat APIs.
+Persist conversations, ordered user/assistant messages, and agent run metadata in PostgreSQL. Expose authenticated owner-scoped conversation CRUD (create/read/list/delete) and chat API. Client request UUIDs prevent repeated model execution on transport retry; reuse with a different prompt is rejected. Serialize turns with a conversation row lock; commit the user message before invoking the model outside the transaction, then atomically persist assistant output and final run state. Recover stale running leases on status read or the next turn/delete. Include only bounded completed turns as context; raw tool outputs are transient. Record provider and tool counts and provider-reported token totals when complete. SSE streams sanitized lifecycle events and persisted completion, not individual tokens. Cancel on disconnect; no write tools, background workflows, or mobile changes in this milestone.
 
 ## M6 — React Native Foundation
 Create mobile app, navigation, API client, authentication, and basic chat UI.

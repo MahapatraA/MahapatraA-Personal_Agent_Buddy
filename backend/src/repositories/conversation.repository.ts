@@ -1,0 +1,104 @@
+import { and, desc, eq, lt, lte, asc, gt, sql } from 'drizzle-orm';
+import type { Database, DatabaseExecutor } from '../db/client';
+import { agentRuns, conversations, messages, type AgentRun, type Message } from '../db/schema';
+import { conflict, HttpError } from '../errors/http-error';
+
+const owner = (userId: string, id: string) => and(eq(conversations.id, id), eq(conversations.userId, userId));
+const missing = () => new HttpError(404, 'Conversation not found.');
+export async function createConversation(db: DatabaseExecutor, userId: string, title?: string) {
+  const [result] = await db.insert(conversations).values({ userId, title }).returning();
+  return result;
+}
+export function listConversations(db: DatabaseExecutor, userId: string, limit: number, offset: number) {
+  return db.select().from(conversations).where(eq(conversations.userId, userId))
+    .orderBy(desc(conversations.createdAt), desc(conversations.id)).limit(limit).offset(offset);
+}
+export async function getConversation(db: DatabaseExecutor, userId: string, id: string) {
+  const [row] = await db.select().from(conversations).where(owner(userId, id));
+  if (!row) throw missing();
+  return row;
+}
+export async function listMessages(db: DatabaseExecutor, userId: string, id: string, limit: number, after: number) {
+  await getConversation(db, userId, id);
+  return db.select({ message: messages }).from(messages)
+    .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .where(and(owner(userId, id), gt(messages.sequence, after)))
+    .orderBy(asc(messages.sequence)).limit(limit).then(rows => rows.map(r => r.message));
+}
+export async function getRun(db: Database, userId: string, id: string, runId: string) {
+  return db.transaction(async tx => {
+    const [conversation] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
+    if (!conversation) throw missing();
+    await expireRuns(tx, id, new Date());
+    const [run] = await tx.select().from(agentRuns)
+      .where(and(eq(agentRuns.conversationId, id), eq(agentRuns.id, runId)));
+    if (!run) throw new HttpError(404, 'Run not found.');
+    return run;
+  });
+}
+
+async function expireRuns(db: DatabaseExecutor, id: string, now: Date) {
+  await db.update(agentRuns).set({ status: 'failed', errorCode: 'run_expired', finishedAt: now })
+    .where(and(eq(agentRuns.conversationId, id), eq(agentRuns.status, 'running'), lte(agentRuns.leaseExpiresAt, now)));
+}
+async function assertIdle(db: DatabaseExecutor, id: string) {
+  const [active] = await db.select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.conversationId, id), eq(agentRuns.status, 'running'))).limit(1);
+  if (active) throw conflict('A chat run is already active in this conversation.');
+}
+export async function deleteConversation(db: Database, userId: string, id: string) {
+  await db.transaction(async tx => {
+    const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
+    if (!row) throw missing();
+    await expireRuns(tx, id, new Date());
+    await assertIdle(tx, id);
+    await tx.delete(conversations).where(owner(userId, id));
+  });
+}
+export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
+  { replayed: false; run: AgentRun; history: Message[] };
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string): Promise<BeginRun> {
+  return db.transaction(async tx => {
+    const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
+    if (!row) throw missing();
+    const now = new Date();
+    await expireRuns(tx, id, now);
+    const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
+    if (existing) {
+      const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
+      if (items.find(m => m.role === 'user')?.content !== content) throw conflict('Request ID already used with different content.');
+      if (existing.status === 'running') throw conflict('This request is already in progress.');
+      return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
+    }
+    await assertIdle(tx, id);
+    const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
+      .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), lt(messages.sequence, row.nextSequence)))
+      .orderBy(desc(messages.sequence)).limit(12);
+    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
+    await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
+    await tx.update(conversations).set({ nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now }).where(owner(userId, id));
+    return { replayed: false, run, history: history.map(r => r.message).reverse() };
+  });
+}
+export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }
+export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
+export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics) {
+  return db.transaction(async tx => {
+    const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
+    if (!row) throw missing();
+    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.id, runId)));
+    if (!run || run.status !== 'running') throw conflict('Run is no longer active.');
+    const now = new Date();
+    if (run.leaseExpiresAt <= now) {
+      finish = { status: 'failed', errorCode: 'run_expired' };
+    }
+    let message: Message | null = null;
+    if (finish.status === 'completed') {
+      [message] = await tx.insert(messages).values({ conversationId: id, runId, sequence: row.nextSequence, role: 'assistant', content: finish.content }).returning();
+      await tx.update(conversations).set({ nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now }).where(owner(userId, id));
+    }
+    const [updated] = await tx.update(agentRuns).set({ ...metrics, status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
+      .where(eq(agentRuns.id, runId)).returning();
+    return { run: updated, message, replayed: false };
+  });
+}

@@ -1,0 +1,55 @@
+import { AgentError, AgentOrchestrator, type AgentEvent } from '../agents/orchestrator';
+import { createAIProvider } from '../ai/provider.factory';
+import { AIProviderError, type AIProvider } from '../ai/types';
+import { createBuiltinRegistry } from '../tools/builtin';
+import { getDatabase } from '../db/client';
+import { beginRun, finishRun, type FinishRun, type RunMetrics } from '../repositories/conversation.repository';
+import type { Message } from '../db/schema';
+
+export function boundedHistory(items: Message[]) {
+  // Include complete user/assistant turns only, newest first within the budget.
+  const selected: Message[] = [];
+  let chars = 0;
+  for (let i = items.length - 1; i >= 1; i -= 2) {
+    const assistant = items[i];
+    const user = items[i - 1];
+    if (assistant.role !== 'assistant' || user.role !== 'user' || assistant.runId !== user.runId) break;
+    const size = assistant.content.length + user.content.length;
+    if (chars + size > 24000) break;
+    selected.unshift(user, assistant);
+    chars += size;
+  }
+  return selected.map(({ role, content }) => ({ role, content }));
+}
+export class ChatService {
+  constructor(private readonly providerFactory: () => AIProvider = createAIProvider) {}
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; signal?: AbortSignal },
+    event: (name: string, data: unknown) => void = () => undefined) {
+    const db = getDatabase();
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message);
+    if (started.replayed) return started;
+    const runId = started.run.id;
+    const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };
+    notify('accepted', { runId });
+    let providerCalls = 0, toolCalls = 0, usageReports = 0, inputTokens = 0, outputTokens = 0;
+    const emit = (e: AgentEvent) => {
+      if (e.kind === 'step') providerCalls++;
+      if (e.kind === 'tool') toolCalls++;
+      if (e.kind === 'usage') { usageReports++; inputTokens += e.inputTokens ?? 0; outputTokens += e.outputTokens ?? 0; }
+      if (e.kind === 'step' || e.kind === 'tool') notify(e.kind, e);
+    };
+    let finish: FinishRun;
+    try {
+      const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit);
+      const result = await agent.run({ userId: input.userId, message: input.message, runId,
+        history: boundedHistory(started.history), allowedTools: ['current_time'], signal: input.signal });
+      finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
+    } catch (error) {
+      const code = error instanceof AgentError ? error.code : error instanceof AIProviderError && error.code === 'configuration' ? 'provider_unconfigured' : 'provider_failed';
+      finish = { status: code === 'cancelled' ? 'cancelled' : 'failed', errorCode: code };
+    }
+    const usageKnown = providerCalls > 0 && usageReports === providerCalls;
+    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: usageKnown ? inputTokens : null, outputTokens: usageKnown ? outputTokens : null };
+    return finishRun(db, input.userId, input.conversationId, runId, finish, metrics);
+  }
+}

@@ -4,7 +4,8 @@ export type AIMessage =
   | { role: 'system' | 'user'; content: string }
   | { role: 'assistant'; content: string; toolCalls: ToolCall[] }
   | { role: 'tool'; callId: string; content: string };
-export interface AIResponse { content: string; toolCalls: ToolCall[] }
+export interface AIUsage { inputTokens: number; outputTokens: number }
+export interface AIResponse { content: string; toolCalls: ToolCall[]; usage?: AIUsage }
 export interface AIRequest {
   messages: readonly AIMessage[];
   tools: readonly ToolSpec[];
