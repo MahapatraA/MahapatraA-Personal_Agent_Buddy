@@ -1,0 +1,99 @@
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import { createApp } from '../../src/app';
+import { signAccessToken, verifyAccessToken } from '../../src/utils/jwt';
+import { fcmConfig, openToken, sealToken, tokenHash, type FcmConfig } from '../../src/integrations/notifications/config';
+import { FcmClient } from '../../src/integrations/notifications/fcm';
+import { NotificationService } from '../../src/integrations/notifications/service';
+import type { DeviceRecord, DeviceStore } from '../../src/integrations/notifications/repository';
+
+const cfg: FcmConfig = { projectId: 'buddy-test', clientEmail: 'test@example.org', privateKey: 'mock', tokenKey: Buffer.alloc(32, 9) };
+const session = { userId: randomUUID(), familyId: randomUUID() }, id = randomUUID(), token = 'mock-token:not-a-real-fcm-token';
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+function fixture() {
+  let device: DeviceRecord | null = null;
+  const store: DeviceStore = {
+    register: vi.fn(async (actor, input, now) => { device = { ...actor, ...input, updatedAt: now }; }),
+    owned: vi.fn(async (actor, install) => device && actor.userId === device.userId && actor.familyId === device.familyId && install === device.installationId ? device : null),
+    remove: vi.fn(async () => { device = null; }),
+    active: vi.fn(async userId => device && device.userId === userId ? [device] : []),
+    prune: vi.fn(async () => { device = null; })
+  };
+  const send = vi.fn< FcmClient['send']>().mockResolvedValue('accepted');
+  const service = new NotificationService(store, () => cfg, () => ({ send }));
+  return { service, store, send, record: () => device };
+}
+describe('FCM notifications', () => {
+  it('requires explicit enablement and valid service account key plus encryption key', () => {
+    expect(fcmConfig({ FCM_PROJECT_ID: 'buddy-test' })).toBeNull();
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const env = { FCM_ENABLED: 'true', FCM_PROJECT_ID: cfg.projectId, FCM_CLIENT_EMAIL: cfg.clientEmail, FCM_PRIVATE_KEY: privateKey.replace(/\n/g, '\\n'), FCM_TOKEN_KEY: 'a'.repeat(64) };
+    expect(fcmConfig(env)?.projectId).toBe(cfg.projectId);
+    expect(() => fcmConfig({ ...env, FCM_TOKEN_KEY: 'bad' })).toThrow();
+    expect(() => fcmConfig({ ...env, FCM_PRIVATE_KEY: 'bad' })).toThrow();
+    expect(() => fcmConfig({ ...env, FCM_PROJECT_ID: '../other' })).toThrow();
+  });
+  it('authenticates encrypted tokens to an installation/session and uses a unique nonce', () => {
+    const encrypted = sealToken(token, cfg.tokenKey, 'binding');
+    expect(encrypted).not.toContain(token);
+    expect(encrypted).not.toBe(sealToken(token, cfg.tokenKey, 'binding'));
+    expect(openToken(encrypted, cfg.tokenKey, 'binding')).toBe(token);
+    expect(() => openToken(encrypted, cfg.tokenKey, 'other')).toThrow();
+  });
+  it('uses fixed FCM http v1 endpoint, OAuth bearer, and generic notification payload', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ name: 'projects/buddy-test/messages/test' }));
+    const client = new FcmClient(cfg, async () => 'access', fetcher);
+    expect(await client.send(token, 'test')).toBe('accepted');
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe('https://fcm.googleapis.com/v1/projects/buddy-test/messages:send');
+    expect(init?.headers).toMatchObject({ Authorization: 'Bearer access' });
+    expect(JSON.parse(String(init?.body)).message).toMatchObject({ token, notification: { title: 'Buddy', body: 'Test notification. Your device is connected.' } });
+    expect(JSON.parse(String(init?.body)).message).not.toHaveProperty('data');
+  });
+  it('prunes only exact FCM UNREGISTERED errors, not unrelated bad requests or auth failures', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const client = new FcmClient(cfg, async () => 'access', fetcher);
+    fetcher.mockResolvedValueOnce(json({ error: { details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'UNREGISTERED' }] } }, 404));
+    expect(await client.send(token, 'update')).toBe('unregistered');
+    fetcher.mockResolvedValueOnce(json({ error: { details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'INVALID_ARGUMENT' }] } }, 400));
+    expect(await client.send(token, 'update')).toBe('failed');
+    fetcher.mockResolvedValueOnce(json({ error: { message: 'private details' } }, 401));
+    expect(await client.send(token, 'update')).toBe('failed');
+  });
+  it('encrypts registrations and restricts test/updates to authorized devices', async () => {
+    const f = fixture();
+    await f.service.register(session, id, { platform: 'android', token });
+    expect(f.record()?.tokenHash).toBe(tokenHash(token));
+    expect(f.record()?.tokenCiphertext).not.toContain(token);
+    await expect(f.service.test({ ...session, familyId: randomUUID() }, id)).rejects.toThrow('No active');
+    expect(await f.service.sendUpdate(randomUUID())).toEqual({ attempted: 0, accepted: 0 });
+    expect(await f.service.test(session, id)).toEqual({ accepted: true });
+    expect(f.send).toHaveBeenCalledWith(token, 'test');
+    expect(await f.service.sendUpdate(session.userId)).toEqual({ attempted: 1, accepted: 1 });
+    expect(f.send).toHaveBeenLastCalledWith(token, 'update');
+  });
+  it('removes confirmed invalid tokens only after provider response', async () => {
+    const f = fixture(); await f.service.register(session, id, { platform: 'ios', token });
+    f.send.mockResolvedValueOnce('failed');
+    await expect(f.service.test(session, id)).rejects.toThrow('could not be accepted');
+    expect(f.store.prune).not.toHaveBeenCalled();
+    f.send.mockResolvedValueOnce('unregistered');
+    await expect(f.service.test(session, id)).rejects.toThrow('expired');
+    expect(f.store.prune).toHaveBeenCalledOnce();
+  });
+  it('requires authentication, session claim and explicit opt-in, rejects arbitrary notification content', async () => {
+    const f = fixture(), app = createApp(undefined, undefined, undefined, f.service);
+    const path = '/api/notifications/devices/' + id;
+    const auth = 'Bearer ' + signAccessToken(session.userId, session.familyId);
+    expect(verifyAccessToken(auth.slice(7)).sid).toBe(session.familyId);
+    expect((await request(app).put(path).send({ token, platform: 'android', consent: true })).status).toBe(401);
+    expect((await request(app).put(path).set('Authorization', 'Bearer ' + signAccessToken(session.userId)).send({ token, platform: 'android', consent: true })).status).toBe(401);
+    expect((await request(app).put(path).set('Authorization', auth).send({ token, platform: 'android', consent: false })).status).toBe(400);
+    const res = await request(app).put(path).set('Authorization', auth).send({ token, platform: 'android', consent: true });
+    expect(res.status).toBe(200); expect(res.body).toEqual({ registered: true }); expect(res.headers['cache-control']).toBe('no-store');
+    expect((await request(app).post(path + '/test').set('Authorization', auth).send({ body: 'custom' })).status).toBe(400);
+    expect((await request(app).post(path + '/test').set('Authorization', auth).send({})).body).toEqual({ accepted: true });
+  });
+});

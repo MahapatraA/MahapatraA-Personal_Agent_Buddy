@@ -124,3 +124,18 @@ describe('email intelligence consent flow', () => {
     await expect(f.api.emailAnalyze('m1', requestId, true)).rejects.toThrow('Unexpected server response');
   });
 });
+
+describe('notification API', () => {
+  it('registers consent and token only in authenticated request body', async () => {
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/notifications/devices/' + requestId);
+      expect(init?.method).toBe('PUT');
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      expect(JSON.parse(String(init?.body))).toEqual({ token: 'mock-token', platform: 'android', consent: true });
+      return json({ registered: true });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.registerNotification(requestId, 'mock-token', 'android')).toEqual({ registered: true });
+  });
+});

@@ -1,0 +1,48 @@
+import { JWT } from 'google-auth-library';
+import { z } from 'zod';
+import { withAbort } from '../../agents/abort';
+import type { FcmConfig } from './config';
+
+export type DeliveryResult = 'accepted' | 'unregistered' | 'failed';
+export type NotificationKind = 'test' | 'update';
+const templates: Record<NotificationKind, { title: string; body: string }> = {
+  test: { title: 'Buddy', body: 'Test notification. Your device is connected.' },
+  update: { title: 'Buddy', body: 'You have a new update. Open Buddy to view it.' }
+};
+
+function accessProvider(cfg: FcmConfig) {
+  const auth = new JWT({ email: cfg.clientEmail, key: cfg.privateKey, scopes: ['https://www.googleapis.com/auth/firebase.messaging'] });
+  return async () => {
+    const token = await auth.getAccessToken();
+    if (!token.token) throw Error('FCM authorization unavailable');
+    return token.token;
+  };
+}
+export class FcmClient {
+  constructor(private readonly cfg: FcmConfig, private readonly tokenProvider = accessProvider(cfg), private readonly fetcher: typeof fetch = fetch) {}
+  async send(token: string, kind: NotificationKind): Promise<DeliveryResult> {
+    const signal = AbortSignal.timeout(10000);
+    try {
+      const access = await withAbort(signal, this.tokenProvider);
+      const response = await this.fetcher('https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(this.cfg.projectId) + '/messages:send', {
+        method: 'POST', redirect: 'error', signal,
+        headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: { token, notification: templates[kind], android: { ttl: '300s' },
+          apns: { headers: { 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300) }, payload: { aps: { sound: 'default' } } } } })
+      });
+      if (!response.body) return 'failed';
+      const reader = response.body.getReader(); let size = 0; const chunks: Uint8Array[] = [];
+      try {
+        for (;;) {
+          const { done, value } = await reader.read(); if (done) break;
+          size += value.byteLength; if (size > 32768) return 'failed'; chunks.push(value);
+        }
+      } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+      const payload: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (response.ok) return z.object({ name: z.string().min(1) }).safeParse(payload).success ? 'accepted' : 'failed';
+      const error = z.object({ error: z.object({ details: z.array(z.object({ '@type': z.string(), errorCode: z.string().optional() })).optional() }) }).safeParse(payload);
+      // Only the documented FCM-specific UNREGISTERED result is safe to prune.
+      return response.status === 404 && error.success && error.data.error.details?.some(d => d['@type'] === 'type.googleapis.com/google.firebase.fcm.v1.FcmError' && d.errorCode === 'UNREGISTERED') ? 'unregistered' : 'failed';
+    } catch { return 'failed'; } // No provider error text, token, or payload is logged.
+  }
+}

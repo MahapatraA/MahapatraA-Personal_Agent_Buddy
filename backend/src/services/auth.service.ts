@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { REFRESH_TOKEN_TTL_SECONDS } from '../config/auth';
 import { getDatabase } from '../db/client';
 import { conflict, unauthorized } from '../errors/http-error';
@@ -47,11 +48,12 @@ export async function register(input: CredentialsInput): Promise<AuthSession> {
   const expiresAt = refreshTokenExpiry(new Date());
 
   let user: User;
+  const familyId = randomUUID();
 
   try {
     user = await getDatabase().transaction(async (tx) => {
       const created = await createUser(tx, { email: input.email, passwordHash });
-      await createRefreshToken(tx, { userId: created.id, tokenHash, expiresAt });
+      await createRefreshToken(tx, { userId: created.id, familyId, tokenHash, expiresAt });
       return created;
     });
   } catch (error) {
@@ -64,7 +66,7 @@ export async function register(input: CredentialsInput): Promise<AuthSession> {
 
   return {
     user: toPublicUser(user),
-    accessToken: signAccessToken(user.id),
+    accessToken: signAccessToken(user.id, familyId),
     refreshToken
   };
 }
@@ -74,11 +76,11 @@ async function issueSession(user: User): Promise<AuthSession> {
   const tokenHash = hashRefreshToken(refreshToken);
   const expiresAt = refreshTokenExpiry(new Date());
 
-  await createRefreshToken(getDatabase(), { userId: user.id, tokenHash, expiresAt });
+  const { familyId } = await createRefreshToken(getDatabase(), { userId: user.id, tokenHash, expiresAt });
 
   return {
     user: toPublicUser(user),
-    accessToken: signAccessToken(user.id),
+    accessToken: signAccessToken(user.id, familyId),
     refreshToken
   };
 }
@@ -105,7 +107,7 @@ export async function refresh(input: RefreshTokenInput): Promise<TokenPair> {
   const newRefreshToken = generateRefreshToken();
   const newTokenHash = hashRefreshToken(newRefreshToken);
 
-  const userId = await getDatabase().transaction(async (tx) => {
+  const session = await getDatabase().transaction(async (tx) => {
     const initial = await findRefreshTokenByHash(tx, presentedHash);
     if (!initial) return undefined;
     await lockRefreshFamily(tx, initial.familyId);
@@ -122,13 +124,13 @@ export async function refresh(input: RefreshTokenInput): Promise<TokenPair> {
       userId: record.userId, familyId: record.familyId,
       tokenHash: newTokenHash, expiresAt: record.expiresAt
     });
-    return record.userId;
+    return { userId: record.userId, familyId: record.familyId };
   });
 
-  if (!userId) throw unauthorized('Invalid or expired refresh token.');
+  if (!session) throw unauthorized('Invalid or expired refresh token.');
 
   return {
-    accessToken: signAccessToken(userId),
+    accessToken: signAccessToken(session.userId, session.familyId),
     refreshToken: newRefreshToken
   };
 }

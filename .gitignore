@@ -63,3 +63,14 @@ Thumbs.db
 # Misc caches
 .cache/
 .tmp/
+
+# Firebase project-specific config and service account credentials
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+.firebase/
+
+# Expo Continuous Native Generation (recreate from app config)
+/mobile/android/
+/mobile/ios/
+*firebase-adminsdk*.json

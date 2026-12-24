@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../db/client';
-import { NewRefreshToken, RefreshToken, refreshTokens } from '../db/schema';
+import { NewRefreshToken, RefreshToken, refreshTokens, notificationDevices } from '../db/schema';
 
 export async function createRefreshToken(
   db: DatabaseExecutor,
@@ -43,4 +43,5 @@ export async function lockRefreshFamily(db: DatabaseExecutor, familyId: string):
 export async function revokeRefreshFamily(db: DatabaseExecutor, familyId: string, now: Date): Promise<void> {
   await db.update(refreshTokens).set({ revokedAt: now })
     .where(and(eq(refreshTokens.familyId, familyId), isNull(refreshTokens.revokedAt)));
+  await db.delete(notificationDevices).where(eq(notificationDevices.familyId, familyId));
 }

@@ -1,0 +1,55 @@
+import { HttpError } from '../../errors/http-error';
+import { fcmConfig, openToken, sealToken, tokenHash, type FcmConfig } from './config';
+import { FcmClient, type NotificationKind, type DeliveryResult } from './fcm';
+import { DatabaseDeviceStore, type DeviceSession, type DeviceStore, type DeviceRecord } from './repository';
+
+const binding = (device: DeviceSession & { installationId: string }) => 'buddy-fcm-v1:' + device.userId + ':' + device.familyId + ':' + device.installationId;
+export class NotificationService {
+  private cached?: { cfg: FcmConfig; client: Pick<FcmClient, 'send'> };
+  constructor(private readonly store: DeviceStore = new DatabaseDeviceStore(),
+    private readonly configuration: () => FcmConfig | null = fcmConfig,
+    private readonly factory: (cfg: FcmConfig) => Pick<FcmClient, 'send'> = cfg => new FcmClient(cfg),
+    private readonly now: () => Date = () => new Date()) {}
+  status() { return { enabled: !!this.configuration() }; }
+  private config() { const cfg = this.configuration(); if (!cfg) throw new HttpError(503, 'Push notifications are not configured.'); return cfg; }
+  private client(cfg: FcmConfig) {
+    if (!this.cached || this.cached.cfg.projectId !== cfg.projectId || this.cached.cfg.clientEmail !== cfg.clientEmail || this.cached.cfg.privateKey !== cfg.privateKey)
+      this.cached = { cfg, client: this.factory(cfg) };
+    return this.cached.client;
+  }
+  async register(session: DeviceSession, installationId: string, input: { token: string; platform: 'android' | 'ios' }) {
+    const cfg = this.config();
+    await this.store.register(session, { installationId, platform: input.platform, tokenHash: tokenHash(input.token),
+      tokenCiphertext: sealToken(input.token, cfg.tokenKey, binding({ ...session, installationId })) }, this.now());
+    return { registered: true };
+  }
+  async registration(session: DeviceSession, installationId: string) {
+    return { registered: !!await this.store.owned(session, installationId, this.now()) };
+  }
+  async remove(session: DeviceSession, installationId: string) {
+    await this.store.remove(session, installationId);
+    return { registered: false };
+  }
+  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig): Promise<DeliveryResult> {
+    let token: string;
+    try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); } catch { return 'failed'; }
+    const outcome = await this.client(cfg).send(token, kind);
+    if (outcome === 'unregistered') await this.store.prune(device);
+    return outcome;
+  }
+  async test(session: DeviceSession, installationId: string) {
+    const cfg = this.config(), device = await this.store.owned(session, installationId, this.now());
+    if (!device) throw new HttpError(404, 'No active notification registration.');
+    const result = await this.deliver(device, 'test', cfg);
+    if (result === 'unregistered') throw new HttpError(409, 'Device token expired. Enable notifications again.');
+    if (result !== 'accepted') throw new HttpError(502, 'Notification could not be accepted by FCM.');
+    return { accepted: true };
+  }
+  /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
+  async sendUpdate(userId: string) {
+    const cfg = this.config();
+    const devices = await this.store.active(userId, this.now());
+    const outcomes = await Promise.all(devices.map(d => this.deliver(d, 'update', cfg)));
+    return { attempted: outcomes.length, accepted: outcomes.filter(v => v === 'accepted').length };
+  }
+}

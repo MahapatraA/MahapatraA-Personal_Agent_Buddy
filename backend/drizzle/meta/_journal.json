@@ -36,6 +36,13 @@
       "when": 1798123386141,
       "tag": "0004_email_intelligence",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798124566084,
+      "tag": "0005_notification_devices",
+      "breakpoints": true
     }
   ]
 }

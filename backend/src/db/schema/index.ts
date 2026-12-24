@@ -6,3 +6,5 @@ export * from './conversations';
 export * from './google';
 
 export * from './email-intelligence';
+
+export * from './notification-devices';
