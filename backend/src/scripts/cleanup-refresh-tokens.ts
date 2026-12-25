@@ -1,7 +1,8 @@
+import { telemetry } from '../observability/telemetry';
 import { closeDatabase } from '../db/client';
 import { runMaintenance } from '../jobs/maintenance';
 async function main() {
-  try { console.log('Maintenance completed:', await runMaintenance()); }
+  try { await runMaintenance(); telemetry.record('service_event', 'maintenance', 'ok'); }
   finally { await closeDatabase(); }
 }
-main().catch(() => { console.error('Maintenance failed.'); process.exitCode = 1; });
+main().catch(() => { telemetry.record('service_event', 'maintenance', 'failed'); process.exitCode = 1; });

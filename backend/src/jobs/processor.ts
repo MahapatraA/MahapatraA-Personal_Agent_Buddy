@@ -1,3 +1,4 @@
+import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { MonitoringService } from '../monitoring/service';
 import { BriefingService } from '../briefings/service';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ export class JobProcessor {
     if (!parsed.success) return;
     const job = await this.repository.claim(parsed.data, this.clock());
     if (!job) return; // stale or duplicate delivery
+    const timer = startTimer();
     let result: 'completed' | 'failed' | 'delivery_unconfirmed' = 'completed';
     try {
       if (job.kind === 'maintenance') await this.maintenance();
@@ -31,6 +33,13 @@ export class JobProcessor {
         else if (delivery.accepted !== delivery.attempted) result = 'delivery_unconfirmed';
       } else result = 'failed';
     } catch { result = job.kind === 'maintenance' || job.kind === 'job_monitor' ? 'failed' : 'delivery_unconfirmed'; }
-    await this.repository.finish(job, result, this.clock());
+    try {
+      await this.repository.finish(job, result, this.clock());
+      telemetry.record('job_attempt', job.kind, result === 'completed' ? 'ok' : result === 'delivery_unconfirmed' ? 'unconfirmed' : 'failed',
+        { jobId: job.id, duration: elapsed(timer) });
+    } catch (error) {
+      telemetry.record('job_attempt', job.kind, 'persistence_failed', { jobId: job.id, duration: elapsed(timer) });
+      throw error;
+    }
   }
 }

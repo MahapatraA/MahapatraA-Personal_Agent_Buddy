@@ -51,3 +51,5 @@ For M16, use synthetic public board responses. Test source allowlisting, redirec
 For M17, use synthetic job snapshots and experience text. Test owner isolation, bounded facts, no invented claims, exact review binding, expiry, stale/replayed tokens, concurrent approval, manual-only submission status and deletion. Never test by submitting a real application or using a real résumé.
 
 For M18, mock permitted public job feeds and use a dedicated PostgreSQL/Redis test environment. Test consent and source-set changes, concurrent schedulers, missed occurrences, duplicate delivery, stale leases, clear/disable fencing, shared manual/scheduled deduplication and ambiguous notifications. Never poll real boards or send live notifications in automated tests.
+
+For M19, keep every telemetry category and metric label bounded and allowlisted. Never add raw exceptions, request URLs, user identifiers, prompts, provider payloads, tokens or personal content to telemetry. Use synthetic inputs and test unauthorized metrics access, correlation, error/abort accounting, replay suppression, and log sink failures. Keep the scrape secret separate from application credentials.

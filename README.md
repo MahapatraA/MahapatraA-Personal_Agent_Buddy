@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Automated job monitoring (M18)
+**Stage:** Observability (M19)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), and M18 (automated job monitoring) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), and M19 (observability) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -789,3 +789,46 @@ One daily schedule per user. PostgreSQL schedules a unique user/local-day/revisi
 The worker reuses M16's bounded, cached public feeds and local filters. Existing matches refresh their original observation timestamp; at most 50 new postings per run are admitted, prioritizing unseen keys rather than repeatedly taking the first page of previously saved jobs. Manual and recurring writes share a per-user database lock, 500-item cap, 30-day discovery retention and owner/provider/board/post ID deduplication. Thus manual discoveries do not generate duplicate monitoring notifications while retained; expired/cleared listings may be rediscovered. Source completeness, new count, storage/result limits and notification status are recorded as the last completed search summary. A failed feed is not an empty successful search. No cross-board similarity deduplication, application submission or employer interactions.
 
 A generic FCM push is attempted only when new matches are saved and the current consent/lease still allows it. The summary starts as unconfirmed before sending, records acceptance if confirmed, and never retries ambiguous delivery after a worker crash. An already-started provider request or push cannot be recalled. No application details, keywords or personal data in push or Redis payloads. Live permitted board/FCM and physical-device checks remain release gates; shared deployment rate limits should be evaluated before adding worker replicas.
+
+
+## M19 — Observability, logging and error monitoring
+
+No third-party telemetry SDK or external reporting service is required. The API and background worker emit single-line JSON to stdout; `LOG_LEVEL=info|warn|error|off` controls logs only (default `info`, tests `off`). Events use fixed categories, outcomes, timings, status/error codes and server-generated correlation IDs. Requests return `X-Request-ID`; JSON errors from the central handler include it when available. Agent run and tool events include the opaque run ID, known token counts and execution outcome; job attempt events include the opaque job ID and distinguish uncertain delivery from failures. PostgreSQL remains the authoritative persistent run/job history. Replays and stale deliveries do not count as new executions. Successful dispatch ticks update metrics without routine log noise. Stdout logs are best effort and may be dropped during collector backpressure; they are not an audit trail.
+
+Logs never serialize request bodies, query strings, arbitrary paths, headers, IPs, user IDs, credentials, prompts, tool arguments/results, provider responses, personal data or raw exceptions/stacks. The opaque request/run/job IDs are still operational metadata: restrict operator access, rotate logs and set a short retention policy (for example 14 days). Configure reverse proxies, database/Redis logging and hosting platforms separately so they do not capture sensitive content.
+
+### Metrics
+
+- API: `GET /internal/metrics` (same listener).
+- Worker: optionally set `WORKER_METRICS_PORT=9101` for a separate **127.0.0.1-only** listener on `/internal/metrics`. No worker endpoint otherwise.
+- Both require a dedicated `METRICS_TOKEN` (32–256 ASCII letters, digits, underscores or hyphens). Blank disables the API endpoint and unauthorized requests return 404. Use a strong random token, independent of the JWT secret. Send it only in the Authorization bearer header; never a URL. Keep the API endpoint behind private network access or an explicit proxy deny rule for public traffic; use TLS for non-loopback scrapes.
+
+Prometheus text exposition is per-process and resets on restart. It includes `buddy_events_total{event,group,outcome}`, `buddy_event_duration_seconds` histograms, process uptime/resident memory, and `buddy_last_dispatch_success_timestamp_seconds` (zero until a complete successful dispatch tick). Labels are finite allowlists; IDs and error strings never enter labels. Worker attempt outcomes describe processing, not guaranteed persisted terminal status or push delivery. The existing `/api/health` and `/api/health/ready` remain available for HTTP liveness and PostgreSQL readiness; a ready API does not guarantee Redis or an active worker.
+
+Example self-hosted Prometheus configuration (same-host or private TLS proxy; keep the token in a protected file outside the repository):
+
+```yaml
+scrape_configs:
+  - job_name: buddy-api
+    metrics_path: /internal/metrics
+    authorization:
+      credentials_file: /run/secrets/buddy_metrics_token
+    static_configs:
+      - targets: ['127.0.0.1:3000']
+  - job_name: buddy-worker
+    metrics_path: /internal/metrics
+    authorization:
+      credentials_file: /run/secrets/buddy_metrics_token
+    static_configs:
+      - targets: ['127.0.0.1:9101']
+```
+
+Suggested initial alerts (tune for traffic, use a sustained condition and page only monitored/enabled services):
+
+- Down target: `up{job=~"buddy-api|buddy-worker"} == 0` for 2 minutes.
+- API failures: `sum(rate(buddy_events_total{event="http_request",outcome="5xx"}[5m])) > 0.1` for 5 minutes.
+- Agent failures: `sum(rate(buddy_events_total{event="agent_run",outcome=~"failed|persistence_failed"}[5m])) > 0.1` for 5 minutes (also catches failed streamed runs with HTTP 200).
+- Worker dispatch stalled: `time() - buddy_last_dispatch_success_timestamp_seconds{job="buddy-worker"} > 120` for 2 minutes.
+- Failed or uncertain job processing: investigate increases in `buddy_events_total{event="job_attempt",outcome=~"failed|unconfirmed|persistence_failed"}`; do not blindly retry ambiguous delivery.
+
+Alert routing, retention, log collection and dashboard provisioning are deployment/operator responsibilities; no alert is sent automatically. Native mobile crash collection, distributed tracing and live production monitoring validation remain future work. No new database migration, external provider access or license decision.
