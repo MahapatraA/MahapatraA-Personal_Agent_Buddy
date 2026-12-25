@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyStaging } from './verify-staging.mjs';
 
 const origin = new URL(process.env.BUDDY_SMOKE_ORIGIN ?? 'http://127.0.0.1:3000');
 assert.equal(origin.protocol, 'http:');
@@ -18,7 +19,8 @@ async function call(path, status, method = 'GET', body) {
 }
 assert.equal((await call('/api/health', 200)).status, 'ok');
 assert.equal((await call('/api/health/ready', 200)).status, 'ready');
-const account = await call('/api/auth/register', 201, 'POST', { email: 'compose-' + randomUUID() + '@example.org', password: 'FixturePassword123!' });
+const fixture = { email: 'compose-' + randomUUID() + '@example.org', password: 'FixturePassword123!' };
+const account = await call('/api/auth/register', 201, 'POST', fixture);
 bearer = account.accessToken;
 assert.equal((await call('/api/auth/me', 200)).user.id, account.user.id);
 const job = await call('/api/jobs', 202, 'POST', { requestId: randomUUID(), consent: true, scheduledAt: new Date(Date.now() + 12000).toISOString() });
@@ -31,4 +33,7 @@ for (let i = 0; i < 40; i++) {
   await delay(1000);
 }
 assert.ok(finished, 'worker did not process the synthetic reminder');
-console.log('Compose API, database, authentication and Redis worker smoke passed.');
+await call('/api/auth/logout', 200, 'POST', { refreshToken: account.refreshToken });
+const staging = await verifyStaging({ origin: origin.origin, ...fixture, allowLoopback: true });
+assert.ok(staging.passed.includes('session logout and revocation'));
+console.log('Compose API, database, authentication, Redis worker and staging verifier smoke passed.');

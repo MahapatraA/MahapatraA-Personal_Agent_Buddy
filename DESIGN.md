@@ -936,6 +936,9 @@ Freeze M1–M23 feature scope at `1.0.0-rc.1`; the native app uses numeric versi
 ## M25 — Pre-release security and source-publication readiness
 Screen enumerated remote branch history and available repository content for high-confidence credential signatures; record coverage and limitations, add fail-closed tracked-file checks and a complete-local-history screening tool, report declared dependency licenses, pin CI actions, and require maintainer review of publication, license, identity metadata and repository protections. See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md). No license, visibility or history change is authorized by this milestone.
 
+## M26 — Live integration and mobile-device verification
+Add an opt-in staging verifier for the real API session lifecycle and synthetic provider fixtures, with bounded non-redirecting requests and cleanup, plus generated Expo metadata checks for voice permissions, strict iOS transport and disabled Android backup. Default Compose CI uses no live provider keys. [LIVE_TESTING.md](LIVE_TESTING.md) records dedicated staging setup and pending physical-device/provider acceptance gates; no native or provider result is inferred from JS tests.
+
 ---
 
 # 35. Milestone Rules

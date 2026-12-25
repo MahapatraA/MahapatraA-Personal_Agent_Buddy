@@ -19,6 +19,8 @@ Tests cover send gating, retry identity preservation in the API client, consent 
 
 ## Native release checklist
 
+Follow [the M26 live-testing guide](../LIVE_TESTING.md) for a dedicated staging target, USB/HTTPS connectivity and evidence matrix. App Transport Security is strict on iOS and Android application backup is disabled. The credential-free config check is not a native build.
+
 Test both Android and iOS in a configured development build; use a small phone and tablet, portrait orientation, enlarged system text, VoiceOver/TalkBack and native keyboards.
 
 - Sign in/register, rotate stored session, sign out and verify private screens are cleared. Airplane mode or unavailable backend must show a recoverable error, not an empty success state.

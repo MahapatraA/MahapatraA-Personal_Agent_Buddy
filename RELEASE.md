@@ -24,7 +24,7 @@ See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md) for M25 findings. Recon
 
 ## Before running a public service or distributing native builds
 
-These are additional gates, not a claim that publishing source requires running a service.
+These are additional gates, not a claim that publishing source requires running a service. Use [LIVE_TESTING.md](LIVE_TESTING.md) to execute and record external staging and native-device verification; prepared automation is not a pass.
 
 - [ ] Provision HTTPS, managed PostgreSQL/Redis, restricted credentials and backups, run migration/restore and rollback rehearsals, monitor worker health, scheduler and API error/latency signals. Follow [DEPLOYMENT.md](DEPLOYMENT.md).
 - [ ] Configure abuse protection, shared rate limits/quotas where necessary, capacity/load testing, operational incident handling and logging/retention. Review independent security testing before exposing real user data.

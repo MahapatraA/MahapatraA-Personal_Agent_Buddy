@@ -18,3 +18,9 @@ Gmail/calendar writes, auto-submission, autonomous browsing and automatic memory
 - Hardened tracked-file secret checks; added local history screening and dependency license inventory.
 - Pinned CI actions and disabled persisted checkout credentials.
 - Recorded publication and security review findings without changing license, visibility or release version.
+
+### M26 follow-up
+
+- Added staging session/capability verification and opt-in synthetic live provider checks with cleanup.
+- Hardened iOS transport metadata and disabled Android application backup; CI checks generated native metadata.
+- Added device acceptance guide; external provider and physical-device results remain pending.
