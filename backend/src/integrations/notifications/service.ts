@@ -47,7 +47,8 @@ export class NotificationService {
   }
   /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
   async sendUpdate(userId: string) {
-    const cfg = this.config();
+    const cfg = this.configuration();
+    if (!cfg) return { attempted: 0, accepted: 0 }; // Disabled: definitely no delivery attempt.
     const devices = await this.store.active(userId, this.now());
     const outcomes = await Promise.all(devices.map(d => this.deliver(d, 'update', cfg)));
     return { attempted: outcomes.length, accepted: outcomes.filter(v => v === 'accepted').length };

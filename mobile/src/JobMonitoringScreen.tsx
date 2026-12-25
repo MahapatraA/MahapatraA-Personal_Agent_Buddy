@@ -1,5 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Button, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
+import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type JobMonitoringStatus } from './api';
 
@@ -46,10 +48,10 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
     <Text>Time zone (IANA, e.g. Asia/Kolkata)</Text>
     <TextInput style={styles.input} accessibilityLabel="Monitoring timezone" value={timezone} maxLength={64} autoCapitalize="none" onChangeText={setTimezone} editable={!busy} />
     <View style={styles.row}><Text style={{ flex: 1 }}>Generic push for newly saved jobs</Text><Switch accessibilityLabel="Monitoring notifications" value={push} onValueChange={setPush} disabled={busy} /></View>
-    <Button title="Authorize and save schedule" disabled={busy || !status?.available || !query.trim() || !timezone.trim() || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)} onPress={save} />
-    <Button title="Disable and clear monitoring settings" disabled={busy} onPress={disable} />
+    <Button tone="primary" title="Authorize and save schedule" disabled={busy || !status?.available || !query.trim() || !timezone.trim() || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)} onPress={save} />
+    <Button tone="danger" title="Disable and clear monitoring settings" disabled={busy} onPress={disable} />
     {status?.nextRunAt && !status.needsConsent && status.available && <Text>Next scheduled run: {new Date(status.nextRunAt).toLocaleString()} (device time)</Text>}
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    <Busy visible={busy} /><Notice text={error} />
     <Button title="Refresh status" disabled={busy} onPress={() => void action(refresh)} />
     <Text style={styles.heading}>Last completed search</Text>
     {last ? <View style={styles.card}>
@@ -64,6 +66,6 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
     <Button title="Open discovery history" disabled={busy} onPress={openHistory} />
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 10 }, card: { borderWidth: 1, borderColor: '#aaa', borderRadius: 8, padding: 12, gap: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 10 }, card: { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 12, gap: 8 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' } });

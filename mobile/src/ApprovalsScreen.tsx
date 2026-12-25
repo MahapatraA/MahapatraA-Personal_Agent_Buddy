@@ -1,11 +1,14 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Button, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
+import { Button, Text, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type Approval, type BuddyApi } from './api';
 
 const name = (kind: Approval['kind']) => kind === 'memory_store' ? 'Save memory' : 'Schedule generic reminder';
 export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
   const [items, setItems] = useState<Approval[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
@@ -15,7 +18,7 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
     try { await work(); } catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to manage approvals.'); }
     finally { lock.current = false; setBusy(false); }
   };
-  const load = async () => setItems((await api.listApprovals()).items);
+  const load = async () => { setItems((await api.listApprovals()).items); setLoaded(true); };
   useFocusEffect(useCallback(() => { void action(load); }, [api]));
   const decide = (item: Approval, decision: 'approve' | 'reject') => {
     const payload = item.payload;
@@ -32,9 +35,9 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
   return <ScrollView contentContainerStyle={styles.content}>
     <Text>Review each proposal carefully. Nothing is executed until you approve the exact action. Proposals expire after 10 minutes.</Text>
     <Button title="Refresh" disabled={busy} onPress={() => void action(load)} />
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
-    {!items.length && <Text>No approvals yet.</Text>}
-    {items.map(item => <View key={item.id} style={styles.card}>
+    <Busy visible={busy} /><Notice text={error} />
+    {loaded && !busy && !error && !items.length && <Text>No approvals yet.</Text>}
+    {[...items.filter(item => item.status === 'pending'), ...items.filter(item => item.status !== 'pending')].map(item => <View key={item.id} style={styles.card}>
       <Text style={styles.heading}>{name(item.kind)}</Text>
       <Text>Status: {item.status}</Text>
       {item.payload?.kind === 'memory_store' && <>
@@ -50,8 +53,8 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
       {item.status === 'pending' && item.payload && <>
         <Text>Expires: {new Date(item.expiresAt).toLocaleString()}</Text>
         <View style={styles.row}>
-          <Button title="Reject" disabled={busy} onPress={() => decide(item, 'reject')} />
-          <Button title="Approve" disabled={busy} onPress={() => decide(item, 'approve')} />
+          <Button tone="danger" title="Reject" disabled={busy} onPress={() => decide(item, 'reject')} />
+          <Button tone="primary" title="Approve" disabled={busy} onPress={() => decide(item, 'approve')} />
         </View>
       </>}
       {item.status === 'executed' && <Text>{item.kind === 'memory_store' ? 'Memory saved.' : 'Reminder scheduled; not yet delivered.'}</Text>}
@@ -59,6 +62,6 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
     </View>)}
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  card: { borderWidth: 1, borderColor: '#aaa', borderRadius: 8, padding: 12, gap: 8 },
-  row: { flexDirection: 'row', justifyContent: 'space-around' } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  card: { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 12, gap: 8 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-around' } });

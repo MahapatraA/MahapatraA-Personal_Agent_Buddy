@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Docker and production deployment (M22)
+**Stage:** Mobile UX polish (M23)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), M21 (integration and end-to-end testing), and M22 (Docker and deployment) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), M21 (integration and end-to-end testing), M22 (Docker and deployment), and M23 (mobile UX polish) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -841,3 +841,7 @@ See [SECURITY_AUDIT.md](./SECURITY_AUDIT.md) for the threat model, findings, fix
 - Patched npm lockfiles and scoped dependency overrides; CI checks npm advisories and likely committed secrets. Review overrides when upstream dependencies are updated, and perform native device builds/tests before release.
 
 The audit is a repository-level engineering review, not an independent penetration test, provider compliance approval or guarantee of security. No license or visibility has been changed.
+
+## M23 — Mobile usability
+
+Buddy opens to recent conversations with separate Tools and Settings pages. Shared accessible controls, safe-area scrolling, clearer loading/error/empty states, and a keyboard-friendly message-options sheet keep consent visible without crowding chat. New messages require refreshed history; an uncertain request retries the same ID. See [mobile/UX_TESTING.md](mobile/UX_TESTING.md) for native-device release checks.

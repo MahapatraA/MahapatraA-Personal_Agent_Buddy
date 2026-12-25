@@ -43,6 +43,10 @@ The workflow harness uses the production mobile API client, Express routes, serv
 
 Deployment CI validates production Compose/Caddy configuration, builds the non-root image, starts the local PostgreSQL/Redis/API/worker stack, reruns migrations and schedules a synthetic reminder through HTTP. With no FCM credentials, the worker must finish the job as failed after exactly one attempt. See [DEPLOYMENT.md](DEPLOYMENT.md). No production services or live notifications are used.
 
+## Mobile UX checks
+
+Mobile unit tests cover chat send/retry gating, consent summaries and important palette contrast pairs. Typecheck, Expo dependency checks and Android/iOS bundle exports are automated; [mobile/UX_TESTING.md](mobile/UX_TESTING.md) lists manual native-device checks.
+
 ## Release gates not replaced by automation
 
 - Run Android and iOS device smoke tests, including voice permissions, OAuth browser handoff, push delivery, app lifecycle, accessibility and offline/error states.

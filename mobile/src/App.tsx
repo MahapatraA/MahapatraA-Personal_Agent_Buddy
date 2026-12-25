@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ActivityIndicator, Alert, AppState, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
+import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
+import { DefaultTheme, NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
@@ -19,13 +19,12 @@ import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 import { voice } from './native-voice';
 import { appendDictation, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
+import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
+import { canSendMessage, consentSummary, palette } from './ux';
 
-type Routes = { JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
-function Notice({ text }: { text: string }) {
-  return text ? <Text accessibilityRole="alert" style={styles.error}>{text}</Text> : null;
-}
 
 function Auth({ api, onLogin, initialError }: { api: BuddyApi; onLogin: (user: Account) => void; initialError: string }) {
   const [register, setRegister] = useState(false);
@@ -33,27 +32,29 @@ function Auth({ api, onLogin, initialError }: { api: BuddyApi; onLogin: (user: A
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
+  const lock = useRef(false);
   const submit = async () => {
-    if (busy) return;
+    if (lock.current) return;
     if (!email.trim() || !password) { setError('Enter your email and password.'); return; }
-    setBusy(true); setError('');
+    lock.current = true; setBusy(true); setError('');
     try { const user = await api.signIn(email.trim(), password, register); setPassword(''); onLogin(user); }
     catch (e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+    finally { lock.current = false; setBusy(false); }
   };
-  return <SafeAreaView style={styles.center}>
+  return <PageScroll allEdges contentContainerStyle={styles.auth}>
     <Text style={styles.heading}>Buddy</Text>
     <Text style={styles.subheading}>{register ? 'Create account' : 'Sign in'}</Text>
     <TextInput style={styles.input} accessibilityLabel="Email" placeholder="Email" autoCapitalize="none" autoCorrect={false} keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} editable={!busy} />
     <TextInput style={styles.input} accessibilityLabel="Password" placeholder="Password" secureTextEntry autoCapitalize="none" autoComplete={register ? 'new-password' : 'current-password'} value={password} onChangeText={setPassword} editable={!busy} />
     <Notice text={error} />
-    <Button title={busy ? 'Please wait…' : register ? 'Register' : 'Sign in'} onPress={() => void submit()} disabled={busy} />
+    <Button tone="primary" title={busy ? 'Please wait…' : register ? 'Register' : 'Sign in'} onPress={() => void submit()} disabled={busy} />
     <Button title={register ? 'Already have an account? Sign in' : 'Create an account'} disabled={busy} onPress={() => { setRegister(!register); setPassword(''); setError(''); }} />
-  </SafeAreaView>;
+  </PageScroll>;
 }
 
-function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user: Account; logout: () => Promise<void> } & NativeStackScreenProps<Routes, 'Conversations'>) {
+function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Conversations'>) {
   const [items, setItems] = useState<Conversation[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [next, setNext] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,7 +65,7 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
     try {
       const page = await api.listConversations(offset);
       setItems(old => offset ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
-      setNext(page.nextOffset);
+      setNext(page.nextOffset); setLoaded(true);
     } catch (e) { setError(errorText(e)); }
     finally { lock.current = false; setBusy(false); }
   }, [api]);
@@ -88,32 +89,67 @@ function Conversations({ api, user, logout, navigation }: { api: BuddyApi; user:
     })(); } }
   ]);
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
-    <View style={styles.row}><Text style={styles.account} numberOfLines={1}>{user.email}</Text><Button title="Sign out" onPress={() => void logout()} /></View>
-    <Button title="Notifications" onPress={() => navigation.navigate('Notifications')} disabled={busy} />
-    <Button title="Approvals" onPress={() => navigation.navigate('Approvals')} disabled={busy} />
-    <Button title="Saved memory" onPress={() => navigation.navigate('Memory')} disabled={busy} />
-    <Button title="Daily briefing" onPress={() => navigation.navigate('Briefings')} disabled={busy} />
-    <Button title="Job applications" onPress={() => navigation.navigate('Applications')} disabled={busy} />
-    <Button title="Job monitoring" onPress={() => navigation.navigate('JobMonitoring')} disabled={busy} />
-    <Button title="Discover jobs" onPress={() => navigation.navigate('JobDiscovery')} disabled={busy} />
-    <Button title="Calendar" onPress={() => navigation.navigate('Calendar')} disabled={busy} />
-    <Button title="Gmail" onPress={() => navigation.navigate('Gmail')} disabled={busy} />
-    <Button title="New conversation" onPress={() => void create()} disabled={busy} />
-    <Notice text={error} />
     <FlatList data={items} keyExtractor={i => i.id} refreshing={busy} onRefresh={() => void load()}
-      ListEmptyComponent={!busy ? <Text style={styles.muted}>No conversations yet.</Text> : undefined}
+      contentContainerStyle={styles.listContent}
+      ListHeaderComponent={<View style={styles.homeHeader}>
+        <Text style={styles.heading}>Your conversations</Text>
+        <Button tone="primary" title="New conversation" onPress={() => void create()} disabled={busy} />
+        <View style={styles.row}>
+          <View style={styles.flexItem}><Button title="Tools" disabled={busy} onPress={() => navigation.navigate('Tools')} /></View>
+          <View style={styles.flexItem}><Button title="Settings" disabled={busy} onPress={() => navigation.navigate('Settings')} /></View>
+        </View>
+        <Notice text={error} />
+        {!loaded && !busy && !!error && <Button title="Retry loading conversations" onPress={() => void load()} />}
+        <Text accessibilityRole="header" style={styles.subheading}>Recent</Text>
+      </View>}
+      ListEmptyComponent={loaded && !busy && !error ? <Text style={styles.muted}>No conversations yet. Start one above.</Text> : undefined}
       renderItem={({ item }) => <View style={styles.listItem}>
-        <Text accessibilityRole="button" onPress={() => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}</Text>
-        <Button title="Delete" accessibilityLabel={'Delete ' + item.title} onPress={() => remove(item)} disabled={busy} />
+        <Text accessibilityRole="button" accessibilityState={{ disabled: busy }} onPress={busy ? undefined : () => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}</Text>
+        <Button tone="danger" title="Delete" accessibilityLabel={'Delete ' + item.title} onPress={() => remove(item)} disabled={busy} />
       </View>}
       ListFooterComponent={next !== null ? <Button title="Load more" disabled={busy} onPress={() => void load(next)} /> : undefined}
     />
   </SafeAreaView>;
 }
 
+function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
+  return <PageScroll>
+    <Text style={styles.subheading} accessibilityRole="header">Your day</Text>
+    <NavRow title="Daily briefing" detail="Review scheduled summaries" onPress={() => navigation.navigate('Briefings')} />
+    <NavRow title="Gmail" detail="Search and analyze approved email previews" onPress={() => navigation.navigate('Gmail')} />
+    <NavRow title="Calendar" detail="View upcoming events, read-only" onPress={() => navigation.navigate('Calendar')} />
+    <Text style={styles.subheading} accessibilityRole="header">Job search</Text>
+    <NavRow title="Discover jobs" detail="Explore permitted public job boards" onPress={() => navigation.navigate('JobDiscovery')} />
+    <NavRow title="Job monitoring" detail="Configure scheduled discovery" onPress={() => navigation.navigate('JobMonitoring')} />
+    <NavRow title="Applications" detail="Review drafts and manual handoffs" onPress={() => navigation.navigate('Applications')} />
+    <Text style={styles.subheading} accessibilityRole="header">Review</Text>
+    <NavRow title="Approvals" detail="Approve or reject proposed actions" onPress={() => navigation.navigate('Approvals')} />
+  </PageScroll>;
+}
+
+function Settings({ user, logout, navigation }: { user: Account; logout: () => Promise<void> } & NativeStackScreenProps<Routes, 'Settings'>) {
+  return <PageScroll>
+    <Text style={styles.subheading} accessibilityRole="header">Account</Text>
+    <Text selectable style={styles.account}>{user.email}</Text>
+    <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
+    <NavRow title="Notifications" detail="Manage device permission and test delivery" onPress={() => navigation.navigate('Notifications')} />
+    <NavRow title="Saved memory" detail="Search, edit or delete your memories" onPress={() => navigation.navigate('Memory')} />
+    <NavRow title="Approvals" detail="Review and control proposed actions" onPress={() => navigation.navigate('Approvals')} />
+    <NavRow title="Gmail connection" detail="Manage read-only Google access" onPress={() => navigation.navigate('Gmail')} />
+    <NavRow title="Calendar connection" detail="Manage read-only Calendar access" onPress={() => navigation.navigate('Calendar')} />
+    <Button tone="danger" title="Sign out" onPress={() => Alert.alert('Sign out?', 'This clears the local session and requests server revocation.', [
+      { text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => void logout() }
+    ])} />
+  </PageScroll>;
+}
+
 function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Chat'>) {
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const [sending, setSending] = useState(false);
+  const followEnd = useRef(true);
   const [next, setNext] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [allowActions, setAllowActions] = useState(false);
@@ -139,20 +175,20 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const read = useCallback(async (after = 0) => {
     const page = await api.listMessages(id, after);
     setMessages(old => after ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
-    setNext(page.nextAfter);
+    setNext(page.nextAfter); setHistoryReady(true);
   }, [api, id]);
   const load = useCallback(async (after = 0) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
-    try { await read(after); } catch (e) { setError(errorText(e)); }
+    try { await read(after); } catch (e) { if (!after) setHistoryReady(false); setError(errorText(e)); }
     finally { lock.current = false; setBusy(false); }
   }, [read]);
   useEffect(() => { void load(); }, [load]);
   const send = async () => {
-    if (lock.current || voice.snapshot().phase !== 'idle' || next !== null || (!pending && !draft.trim())) return;
-    lock.current = true; setBusy(true); setError('');
+    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft })) return;
+    lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim(), useMemory, allowActions };
-    setPending(input); setUseMemory(false); setAllowActions(false);
+    setPending(input); setUseMemory(false); setAllowActions(false); setShowOptions(false);
     try {
       const result = await api.chat(input);
       if (result.run.status === 'running') { setError('Still processing. Retry to check the same request.'); }
@@ -161,25 +197,35 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         if (result.run.status !== 'completed') setError('The response failed. You can send a new message.');
       }
       // Fetch the persisted history, not an optimistic duplicate.
-      await read(messages.at(-1)?.sequence ?? 0);
+      try { await read(messages.at(-1)?.sequence ?? 0); }
+      catch { setHistoryReady(false); setError(result.run.status === 'running' ? 'Still processing. Retry the same request or refresh history.' : 'Request finished, but history could not be refreshed. Refresh before sending again.'); }
     } catch (e) { setError(errorText(e) + ' Retry checks the same request.'); }
-    finally { lock.current = false; setBusy(false); }
+    finally { lock.current = false; setBusy(false); setSending(false); }
   };
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
       <FlatList ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled"
-        onContentSizeChange={() => list.current?.scrollToEnd({ animated: false })}
+        onContentSizeChange={() => { if (followEnd.current) list.current?.scrollToEnd({ animated: false }); }}
+        onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; followEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={64}
         renderItem={({ item }) => <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.assistant]}>
           <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text><Text selectable style={styles.message}>{item.content}</Text>
         </View>}
-        ListEmptyComponent={!busy ? <Text style={styles.muted}>Start a conversation.</Text> : undefined}
+        ListEmptyComponent={!busy && historyReady && !error ? <Text style={styles.muted}>Start a conversation.</Text> : undefined}
         ListFooterComponent={next !== null ? <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} /> : undefined}
       />
-      {busy && <ActivityIndicator accessibilityLabel="Loading" />}
+      <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
       <Notice text={error} />
       {pending && <Button title="Discard retry" disabled={busy} onPress={() => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
-        { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { setPending(null); setDraft(''); void load(); } }
+        { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { setPending(null); setDraft(''); setHistoryReady(false); void load(); } }
       ])} />}
+      <Button title={'Options · ' + consentSummary(pending ? !!pending.useMemory : useMemory, pending ? !!pending.allowActions : allowActions)}
+        onPress={() => setShowOptions(true)} disabled={busy || voiceBusy} />
+      <Modal visible={showOptions} animationType="slide" onRequestClose={() => setShowOptions(false)}>
+        <SafeAreaProvider>
+        <PageScroll allEdges>
+          <Text accessibilityRole="header" style={styles.heading}>Message options</Text>
+          <Text>These permissions apply only to the current message.</Text>
+          <View style={styles.options}>
       <View style={styles.row}>
         <Text style={{ flex: 1 }}>Use matching saved memories for this message (shared with the configured AI provider)</Text>
         <Switch accessibilityLabel="Use saved memories for this message" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} />
@@ -188,7 +234,12 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         <Text style={{ flex: 1 }}>Allow action proposals for this message (review required)</Text>
         <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} />
       </View>
-      <Button title="Review approvals" disabled={busy} onPress={() => navigation.navigate('Approvals')} />
+      <Button title="Review approvals" disabled={busy} onPress={() => { setShowOptions(false); navigation.navigate('Approvals'); }} />
+          </View>
+          <Button tone="primary" title="Done" onPress={() => setShowOptions(false)} />
+        </PageScroll>
+        </SafeAreaProvider>
+      </Modal>
       <Notice text={voiceState.error} />
       {voiceBusy && <Text accessibilityLiveRegion="polite">{voiceState.phase === 'permission' ? 'Waiting for microphone permission…' : voiceState.phase === 'listening' ? 'Listening on device…' : voiceState.phase === 'finishing' ? 'Finishing dictation…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Stopping voice…'}</Text>}
       <View style={styles.row}>
@@ -208,7 +259,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           }} />}
       </View>
       <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
-      <Button title={pending ? 'Retry same request' : 'Send'} disabled={busy || voiceBusy || next !== null || (!pending && !draft.trim())} onPress={() => void send()} />
+      <Button tone="primary" title={pending ? 'Retry same request' : 'Send'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => void send()} />
       <Button title="Refresh messages" disabled={busy || voiceBusy} onPress={() => void load()} />
     </KeyboardAvoidingView>
   </SafeAreaView>;
@@ -251,12 +302,15 @@ export default function App() {
     finally { setUser(null); setReady(true); }
   };
   return <SafeAreaProvider>
+    <StatusBar barStyle="dark-content" />
     {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
      !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
      !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
-      <NavigationContainer>
-        <Stack.Navigator>
-          <Stack.Screen name="Conversations">{props => <Conversations {...props} api={api} user={user} logout={logout} />}</Stack.Screen>
+      <NavigationContainer theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
+        <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
+          <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
+          <Stack.Screen name="Tools" component={Tools} />
+          <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
@@ -273,22 +327,27 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: 16, backgroundColor: '#fff', gap: 12 },
-  center: { flex: 1, backgroundColor: '#fff', justifyContent: 'center', padding: 24, gap: 12 },
+  screen: { flex: 1, padding: 16, backgroundColor: palette.background, gap: 12 },
+  center: { flex: 1, backgroundColor: palette.background, justifyContent: 'center', padding: 24, gap: 12 },
+  auth: { flexGrow: 1, justifyContent: 'center', padding: 24, gap: 12, maxWidth: 560, width: '100%', alignSelf: 'center' },
   fill: { flex: 1, gap: 8 },
-  heading: { fontSize: 36, fontWeight: '700', color: '#172554' },
-  subheading: { fontSize: 20, fontWeight: '600', color: '#172554' },
-  input: { borderWidth: 1, borderColor: '#94a3b8', borderRadius: 8, padding: 12, color: '#0f172a', fontSize: 16 },
+  homeHeader: { gap: 12, paddingBottom: 12 },
+  listContent: { paddingBottom: 24, gap: 8 },
+  flexItem: { flex: 1, minWidth: 100 },
+  options: { backgroundColor: palette.surface, padding: 12, borderRadius: 12, gap: 8, borderWidth: 1, borderColor: palette.border },
+  heading: { fontSize: 28, lineHeight: 36, fontWeight: '700', color: palette.ink },
+  subheading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 8, padding: 12, color: '#0f172a', fontSize: 16 },
   error: { color: '#991b1b', fontSize: 14 },
-  muted: { color: '#475569', paddingVertical: 16 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  account: { flex: 1, color: '#475569' },
-  listItem: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#cbd5e1', flexDirection: 'row', alignItems: 'center', minHeight: 56 },
-  listTitle: { flex: 1, paddingVertical: 16, color: '#172554', fontSize: 16, fontWeight: '600' },
-  bubble: { marginVertical: 4, padding: 12, borderRadius: 12, maxWidth: '90%' },
-  user: { backgroundColor: '#dbeafe', alignSelf: 'flex-end' },
-  assistant: { backgroundColor: '#f1f5f9', alignSelf: 'flex-start' },
+  muted: { color: palette.muted, paddingVertical: 16 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  account: { paddingVertical: 8, color: palette.muted },
+  listItem: { borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface, borderRadius: 12, padding: 10, gap: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minHeight: 64 },
+  listTitle: { flex: 1, minWidth: 120, paddingVertical: 16, color: palette.ink, fontSize: 16, fontWeight: '600' },
+  bubble: { marginVertical: 4, padding: 14, borderRadius: 16, maxWidth: '90%', borderWidth: 1, borderColor: palette.border },
+  user: { backgroundColor: palette.primarySoft, alignSelf: 'flex-end' },
+  assistant: { backgroundColor: palette.surface, alignSelf: 'flex-start' },
   role: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4 },
-  message: { color: '#0f172a', fontSize: 16 },
+  message: { color: palette.ink, fontSize: 16, lineHeight: 24 },
   composer: { minHeight: 52, maxHeight: 144, textAlignVertical: 'top' }
 });

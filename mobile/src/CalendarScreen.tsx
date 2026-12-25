@@ -1,5 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Button, Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, StyleSheet, View } from 'react-native';
+import { Button, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type CalendarStatus, type CalendarEvent } from './api';
 
@@ -39,17 +41,17 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
   return <ScrollView contentContainerStyle={styles.content}>
     <Text style={styles.heading}>Google Calendar</Text>
     <Text>Read-only access to your primary calendar. No event changes, invitations, descriptions or AI sharing.</Text>
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    <Busy visible={busy} /><Notice text={error} />
     <Button title="Refresh" disabled={busy} onPress={() => void action(refresh)} />
     {status && !status.configured && <Text>Calendar OAuth is not configured on the backend.</Text>}
     {status?.configured && !status.connected && <>
-      <Button title="Connect Calendar" disabled={busy} onPress={() => void action(async () => { setProof(''); await Linking.openURL(await api.calendarStart()); })} />
+      <Button tone="primary" title="Connect Calendar" disabled={busy} onPress={() => void action(async () => { setProof(''); await Linking.openURL(await api.calendarStart()); })} />
       <Text>Choose your Google account, grant read-only event access, then paste the one-time code from the callback page.</Text>
       <TextInput style={styles.input} accessibilityLabel="Calendar connection code" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={60} value={proof} editable={!busy} onChangeText={setProof} />
-      <Button title="Confirm connection" disabled={busy || !/^[A-Za-z0-9_-]{43}$/.test(proof.trim())} onPress={() => void action(async () => { const code = proof.trim(); setProof(''); await api.calendarComplete(code); await refresh(); })} />
+      <Button tone="primary" title="Confirm connection" disabled={busy || !/^[A-Za-z0-9_-]{43}$/.test(proof.trim())} onPress={() => void action(async () => { const code = proof.trim(); setProof(''); await api.calendarComplete(code); await refresh(); })} />
     </>}
     {status?.connected && <>
-      <Button title="Disconnect Calendar" disabled={busy} onPress={disconnect} />
+      <Button tone="danger" title="Disconnect Calendar" disabled={busy} onPress={disconnect} />
       <Text style={styles.heading}>Upcoming seven days</Text>
       {!items.length && !busy && !error && <Text>No events in this page.</Text>}
       {items.map(event => <View key={event.id} style={styles.card}>
@@ -58,8 +60,8 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
       </View>)}
       {next && <Button title="Load more events" disabled={busy} onPress={() => void action(() => load(true))} />}
     </>}
-    {status && !status.configured && <Button title="Remove stored Calendar connection" disabled={busy} onPress={disconnect} />}
+    {status && !status.configured && <Button tone="danger" title="Remove stored Calendar connection" disabled={busy} onPress={disconnect} />}
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 12 }, card: { padding: 12, borderWidth: 1, borderColor: '#aaa', borderRadius: 8, gap: 8 } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 12 }, card: { backgroundColor: palette.surface, padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 12, gap: 8 } });
