@@ -76,6 +76,13 @@ describe('FCM notifications', () => {
     expect(await f.service.sendUpdate(session.userId)).toEqual({ attempted: 1, accepted: 1 });
     expect(f.send).toHaveBeenLastCalledWith(token, 'update');
   });
+  it('reports definitely no delivery when push is disabled, without reading tokens or calling a provider', async () => {
+    const f = fixture(), service = new NotificationService(f.store, () => null, () => ({ send: f.send }));
+    expect(await service.sendUpdate(session.userId)).toEqual({ attempted: 0, accepted: 0 });
+    expect(f.store.active).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    await expect(service.test(session, id)).rejects.toThrow('not configured');
+  });
   it('removes confirmed invalid tokens only after provider response', async () => {
     const f = fixture(); await f.service.register(session, id, { platform: 'ios', token });
     f.send.mockResolvedValueOnce('failed');

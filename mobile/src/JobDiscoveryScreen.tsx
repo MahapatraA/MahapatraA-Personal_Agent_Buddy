@@ -1,5 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Button, Linking, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, StyleSheet, View } from 'react-native';
+import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type JobDiscoveryResult, type JobDiscoveryStatus, type JobPosting } from './api';
 
@@ -8,6 +10,7 @@ export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; pr
   const [query, setQuery] = useState(''), [location, setLocation] = useState('');
   const [notify, setNotify] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [result, setResult] = useState<JobDiscoveryResult | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [history, setHistory] = useState<JobPosting[]>([]), [next, setNext] = useState<number | null>(null);
   const lock = useRef(false);
   const action = async (work: () => Promise<void>) => {
@@ -19,7 +22,7 @@ export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; pr
   const load = async (offset = 0) => {
     const page = await api.discoveredJobs(offset);
     setHistory(old => offset ? [...old, ...page.items.filter(item => !old.some(o => o.key === item.key))] : page.items);
-    setNext(page.nextOffset);
+    setNext(page.nextOffset); setLoaded(true);
   };
   useFocusEffect(useCallback(() => { void action(async () => {
     await load(); setStatus(await api.discoveryStatus());
@@ -50,8 +53,8 @@ export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; pr
     <TextInput style={styles.input} accessibilityLabel="Job title or company" placeholder="Job title or company" maxLength={100} value={query} onChangeText={setQuery} editable={!busy} />
     <TextInput style={styles.input} accessibilityLabel="Location filter" placeholder="Location (optional)" maxLength={100} value={location} onChangeText={setLocation} editable={!busy} />
     <View style={styles.row}><Text style={{ flex: 1 }}>Send a generic push if this search saves new jobs</Text><Switch accessibilityLabel="Notify for new jobs" value={notify} onValueChange={setNotify} disabled={busy} /></View>
-    <Button title="Search and save matches" disabled={busy || !status?.configured || !query.trim()} onPress={search} />
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    <Button tone="primary" title="Search and save matches" disabled={busy || !status?.configured || !query.trim()} onPress={search} />
+    <Busy visible={busy} /><Notice text={error} />
     {result && <>
       <Text style={styles.heading}>Latest search · {result.newCount} newly saved</Text>
       {result.sources.map(source => <Text key={source.provider + ':' + source.board}>{source.company}: {source.status}</Text>)}
@@ -65,12 +68,12 @@ export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; pr
     <Text style={styles.heading}>Saved history</Text>
     <Text>Previously observed listings, not verified as still open.</Text>
     <Button title="Refresh history" disabled={busy} onPress={() => void action(async () => { await load(); setStatus(await api.discoveryStatus()); })} />
-    {!busy && !error && !history.length && <Text>No saved listings.</Text>}
+    {loaded && !busy && !error && !history.length && <Text>No saved listings.</Text>}
     {history.map(item => card(item, true))}
     {next !== null && <Button title="Load more" disabled={busy} onPress={() => void action(() => load(next))} />}
-    <Button title="Clear history" disabled={busy} onPress={clear} />
+    <Button tone="danger" title="Clear history" disabled={busy} onPress={clear} />
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 10 }, card: { borderWidth: 1, borderColor: '#aaa', borderRadius: 8, padding: 12, gap: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 10 }, card: { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 12, gap: 8 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' } });

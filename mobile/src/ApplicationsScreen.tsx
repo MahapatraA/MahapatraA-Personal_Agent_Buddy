@@ -1,11 +1,14 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, AppState, Button, Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Linking, StyleSheet, View } from 'react-native';
+import { Button, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type ApplicationDraft, type ApplicationReview } from './api';
 
 const label = { draft: 'Draft', handoff_approved: 'Handoff approved (not submitted)', submitted_reported: 'Submitted (self-reported)' };
 const lineCount = (text: string) => text.split(/\r\n|\r|\n/).filter(line => line.trim()).length;
 export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: BuddyApi; jobKey?: string; jobTitle?: string }) {
+  const [loaded, setLoaded] = useState(false);
   const [items, setItems] = useState<ApplicationDraft[]>([]), [selected, setSelected] = useState<ApplicationDraft | null>(null);
   const [requirements, setRequirements] = useState(''), [facts, setFacts] = useState(''), [cover, setCover] = useState('');
   const [review, setReview] = useState<ApplicationReview | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -20,7 +23,7 @@ export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: Bud
     setReview(null); setSelected(draft); setRequirements(draft?.requirements ?? ''); setFacts(draft?.facts ?? ''); setCover(draft?.coverNote ?? '');
   };
   const refresh = async (choose = false) => {
-    const response = await api.applications(); setItems(response.items);
+    const response = await api.applications(); setItems(response.items); setLoaded(true);
     if (choose) select(response.items.find(d => d.job.key === jobKey) ?? null);
   };
   const replace = (draft: ApplicationDraft) => {
@@ -37,7 +40,7 @@ export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: Bud
   }, [api, jobKey]));
   const dirty = !!selected && (requirements.trim() !== selected.requirements || facts.trim() !== selected.facts || cover.trim() !== selected.coverNote);
   const valid = !!requirements.trim() && !!facts.trim() && lineCount(requirements) <= 20 && lineCount(facts) <= 20;
-  const editable = !busy && !review && selected?.status !== 'submitted_reported';
+  const editable = loaded && !busy && !review && selected?.status !== 'submitted_reported';
   const save = () => Alert.alert(selected ? 'Save changes?' : 'Create application draft?', 'Your requirements and verified experience will be saved privately for up to 30 days. Do not enter passwords, identity documents, financial information or other sensitive details. No AI provider or employer receives this data.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Save', onPress: () => void action(async () => {
       if (selected) replace(await api.editApplication(selected.id, selected.revision, requirements.trim(), facts.trim(), cover.trim()));
@@ -73,7 +76,7 @@ export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: Bud
   ]);
   return <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
     <Text>Prepare a draft from a saved job. Only you submit it on the employer website. No automatic form filling, uploading or submission.</Text>
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    <Busy visible={busy} /><Notice text={error} />
     {(selected || jobKey) && <>
       <Text style={styles.heading}>{selected?.job.title ?? jobTitle ?? 'New application draft'}</Text>
       {selected && <Text>{selected.job.company} · {label[selected.status]}</Text>}
@@ -94,7 +97,7 @@ export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: Bud
         <Text>Verified facts</Text><Text selectable>{review.draft.facts}</Text>
         <Text>Cover note — copy manually if desired</Text><Text selectable>{review.draft.coverNote}</Text>
         <Text>Expires {new Date(review.expiresAt).toLocaleTimeString()}. The listing may be closed. Approval only opens the job page; complete any login, CAPTCHA and submission yourself.</Text>
-        <Button title="Approve and open official page" disabled={busy} onPress={() => void approve()} />
+        <Button tone="primary" title="Approve and open official page" disabled={busy} onPress={() => void approve()} />
         <Button title="Cancel review" disabled={busy} onPress={() => setReview(null)} />
       </View>}
       {selected && !dirty && <View style={styles.card}>
@@ -107,15 +110,15 @@ export default function ApplicationsScreen({ api, jobKey, jobTitle }: { api: Bud
     </>}
     <Text style={styles.heading}>Saved applications</Text>
     <Button title="Refresh drafts" disabled={busy} onPress={() => void action(() => refresh(true))} />
-    {!busy && !error && !items.length && <Text>No application drafts. Select a saved job in Discover jobs.</Text>}
+    {loaded && !busy && !error && !items.length && <Text>No application drafts. Select a saved job in Discover jobs.</Text>}
     {items.map(draft => <View key={draft.id} style={styles.card}>
       <Text style={styles.heading}>{draft.job.title}</Text><Text>{draft.job.company} · {label[draft.status]}</Text>
       <Button title="Open draft" disabled={busy} onPress={() => select(draft)} />
-      <Button title="Delete" disabled={busy} onPress={() => remove(draft.id)} />
+      <Button tone="danger" title="Delete" disabled={busy} onPress={() => remove(draft.id)} />
     </View>)}
-    <Button title="Delete all drafts" disabled={busy} onPress={() => remove()} />
+    <Button tone="danger" title="Delete all drafts" disabled={busy} onPress={() => remove()} />
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 10, minHeight: 80, textAlignVertical: 'top' },
-  card: { borderWidth: 1, borderColor: '#aaa', borderRadius: 8, padding: 12, gap: 8 } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 10, minHeight: 80, textAlignVertical: 'top' },
+  card: { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 12, gap: 8 } });

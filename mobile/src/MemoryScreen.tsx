@@ -1,9 +1,12 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Button, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
+import { Button, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type Memory } from './api';
 
 export default function MemoryScreen({ api }: { api: BuddyApi }) {
+  const [loaded, setLoaded] = useState(false);
   const [items, setItems] = useState<Memory[]>([]);
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<string | undefined>();
@@ -18,7 +21,7 @@ export default function MemoryScreen({ api }: { api: BuddyApi }) {
     try { await work(); } catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to manage memory.'); }
     finally { lock.current = false; setBusy(false); }
   };
-  const load = async (q = '') => setItems((await (q.trim() ? api.searchMemory(q.trim()) : api.listMemory())).items);
+  const load = async (q = '') => { setItems((await (q.trim() ? api.searchMemory(q.trim()) : api.listMemory())).items); setLoaded(true); };
   const reset = () => { setEditing(undefined); setTitle(''); setContent(''); };
   useFocusEffect(useCallback(() => { void action(() => load()); }, [api]));
   const save = () => Alert.alert(editing ? 'Update saved memory?' : 'Save memory?', 'Keep only information you want Buddy to remember. Avoid passwords, tokens, financial or other sensitive details. Memory is shared with the AI provider only when you opt in to matching saved memories in chat.', [
@@ -38,22 +41,22 @@ export default function MemoryScreen({ api }: { api: BuddyApi }) {
     <TextInput accessibilityLabel="Memory details" placeholder="What should Buddy remember?" value={content} onChangeText={setContent} maxLength={500} multiline editable={!busy} style={[styles.input, { minHeight: 80 }]} />
     <Button title={editing ? 'Save changes' : 'Save memory'} disabled={busy || !title.trim() || !content.trim()} onPress={save} />
     {editing && <Button title="Cancel edit" disabled={busy} onPress={reset} />}
-    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    <Busy visible={busy} /><Notice text={error} />
     <Text style={styles.heading}>Saved memories</Text>
     <TextInput accessibilityLabel="Search memories" placeholder="Search saved memories" value={query} onChangeText={setQuery} maxLength={200} editable={!busy} style={styles.input} />
     <Button title="Search" disabled={busy} onPress={() => void action(() => load(query))} />
     <Button title="Show all" disabled={busy} onPress={() => { setQuery(''); void action(() => load()); }} />
-    {!items.length && <Text>No matching memories.</Text>}
+    {loaded && !busy && !error && !items.length && <Text>No matching memories.</Text>}
     {items.map(item => <View key={item.id} style={styles.card}>
       <Text style={styles.heading}>{item.title}</Text><Text selectable>{item.content}</Text>
       <View style={styles.row}>
         <Button title="Edit" accessibilityLabel={'Edit ' + item.title} disabled={busy} onPress={() => { setEditing(item.id); setTitle(item.title); setContent(item.content); }} />
-        <Button title="Delete" accessibilityLabel={'Delete ' + item.title} disabled={busy} onPress={() => remove(item.id)} />
+        <Button tone="danger" title="Delete" accessibilityLabel={'Delete ' + item.title} disabled={busy} onPress={() => remove(item.id)} />
       </View>
     </View>)}
-    <Button title="Delete all memories" disabled={busy} onPress={() => remove()} />
+    <Button tone="danger" title="Delete all memories" disabled={busy} onPress={() => remove()} />
   </ScrollView>;
 }
-const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 18, fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 10 }, card: { borderWidth: 1, borderColor: '#aaa', borderRadius: 8, padding: 12, gap: 8 },
-  row: { flexDirection: 'row', justifyContent: 'space-around' } });
+const styles = StyleSheet.create({ content: { padding: 16, gap: 12 }, heading: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: palette.ink },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 10 }, card: { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 12, gap: 8 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-around' } });
