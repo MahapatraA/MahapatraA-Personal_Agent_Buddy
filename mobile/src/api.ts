@@ -22,11 +22,16 @@ const memorySchema = z.object({ id: z.uuid(), title: z.string().min(1).max(80), 
 const memoryListSchema = z.object({ items: z.array(memorySchema).max(100) });
 export type Memory = z.infer<typeof memorySchema>;
 export type MemoryInput = { title: string; content: string };
-const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), timezone: z.string(), push: z.boolean(), nextRunAt: z.string().nullable() });
-const briefingSchema = z.object({ localDate: z.string(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable']),
-  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean() });
+const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean() });
+const calendarEventSchema = z.object({ id: z.string(), title: z.string().max(200), start: z.string(), end: z.string(), allDay: z.boolean() });
+const calendarPageSchema = z.object({ items: z.array(calendarEventSchema).max(10), nextPageToken: z.string().nullable() });
+export type CalendarEvent = z.infer<typeof calendarEventSchema>;
+export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
+const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
+const briefingSchema = z.object({ localDate: z.string(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),
+  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false) });
 export type Briefing = z.infer<typeof briefingSchema>;
-export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push'>;
+export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'>;
 const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
 const emailPreviewSchema = z.object({
@@ -210,6 +215,21 @@ export class BuddyApi {
   async clearBriefings() {
     const result = await this.authorized('/api/briefings', 'DELETE');
     if (!result.ok) throw statusError(result.status);
+  }
+  calendarStatus() { return this.get(calendarStatusSchema, '/api/integrations/calendar/status'); }
+  async calendarStart() {
+    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/calendar/start', 'POST', { consent: true });
+    const url = googleAuthorizationUrl(result.authorizationUrl);
+    const params = new URL(url).searchParams;
+    if (params.get('scope') !== 'https://www.googleapis.com/auth/calendar.events.owned.readonly') throw new ApiError(0, 'Unexpected Calendar permissions.');
+    return url;
+  }
+  calendarComplete(proof: string) { return this.get(z.object({ connected: z.boolean() }), '/api/integrations/calendar/complete', 'POST', { proof }); }
+  calendarDisconnect() { return this.get(z.object({ disconnected: z.boolean(), revoked: z.boolean() }), '/api/integrations/calendar/connection', 'DELETE'); }
+  calendarEvents(from: string, to: string, pageToken?: string) {
+    const params = new URLSearchParams({ from, to });
+    if (pageToken) params.set('pageToken', pageToken);
+    return this.get(calendarPageSchema, '/api/integrations/calendar/events?' + params, 'GET', undefined, 20000);
   }
   googleStatus() { return this.get(googleStatusSchema, '/api/integrations/google/status'); }
   async googleStart() {

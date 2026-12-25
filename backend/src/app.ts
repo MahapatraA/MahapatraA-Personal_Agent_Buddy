@@ -5,6 +5,8 @@ import { notFoundHandler } from './middleware/notFound.middleware';
 import { createConversationRouter } from './routes/conversation.routes';
 import { createChatRouter } from './routes/chat.routes';
 import { ChatService } from './services/chat.service';
+import { createCalendarRouter } from './routes/calendar.routes';
+import { CalendarService } from './integrations/calendar/service';
 import { createGoogleRouter } from './routes/google.routes';
 import { EmailIntelligenceService } from './integrations/email-intelligence/service';
 import { GoogleService } from './integrations/google/service';
@@ -16,7 +18,7 @@ import { createMemoryRouter } from './routes/memory.routes';
 import { createApprovalsRouter } from './routes/approvals.routes';
 import { errorHandler } from './middleware/error.middleware';
 
-export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService()): Express => {
+export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService(), calendar = new CalendarService()): Express => {
   const app = express();
 
   app.disable('x-powered-by');
@@ -26,12 +28,13 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/auth', authRouter);
   app.use('/api/conversations', createConversationRouter());
   app.use('/api/chat', createChatRouter(chatService));
+  app.use('/api/integrations/calendar', createCalendarRouter(calendar));
   app.use('/api/integrations/google', createGoogleRouter(googleService, intelligence));
   app.use('/api/notifications', createNotificationRouter(notifications));
 
   app.use('/api/approvals', createApprovalsRouter());
   app.use('/api/memory', createMemoryRouter());
-  app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService));
+  app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService, calendar));
   app.use('/api/jobs', createJobsRouter());
   app.use(notFoundHandler);
   app.use(errorHandler);

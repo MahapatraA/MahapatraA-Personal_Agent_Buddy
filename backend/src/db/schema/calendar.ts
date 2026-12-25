@@ -1,0 +1,16 @@
+import { pgTable, uuid, text, timestamp, index } from 'drizzle-orm/pg-core';
+import { users } from './users';
+
+export const calendarConnections = pgTable('calendar_connections', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  refreshToken: text('refresh_token_ciphertext').notNull(),
+  connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow()
+});
+export const calendarOAuthAttempts = pgTable('calendar_oauth_attempts', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  stateHash: text('state_hash').notNull().unique(),
+  verifier: text('verifier_ciphertext').notNull(),
+  code: text('code_ciphertext'),
+  proofHash: text('proof_hash'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
+}, t => [index('calendar_oauth_expiry_idx').on(t.expiresAt)]);

@@ -13,3 +13,4 @@ export * from './jobs';
 export * from './briefings';
 export * from './memory';
 export * from './approvals';
+export * from './calendar';

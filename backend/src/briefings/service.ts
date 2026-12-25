@@ -1,3 +1,4 @@
+import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { NotificationService } from '../integrations/notifications/service';
 import type { BackgroundJob } from '../jobs/repository';
@@ -7,18 +8,34 @@ export class BriefingService {
   constructor(private readonly repository = new BriefingRepository(),
     private readonly gmail: Pick<GoogleService, 'search'> = new GoogleService(),
     private readonly notifications: Pick<NotificationService, 'sendUpdate'> = new NotificationService(),
-    private readonly now = () => new Date()) {}
+    private readonly now = () => new Date(),
+    private readonly calendar: Pick<CalendarService, 'list'> = new CalendarService()) {}
   async run(job: BackgroundJob): Promise<'completed' | 'failed' | 'delivery_unconfirmed'> {
     if (!job.userId || this.now().getTime() - job.scheduledAt.getTime() >= 6 * 3600000) return 'failed';
     const settings = await this.repository.active(job);
     if (!settings) return 'failed';
-    let data: Parameters<BriefingRepository['store']>[2] = { sourceStatus: 'unavailable', emails: [], truncated: false };
-    try {
-      // Gmail metadata only. No LLM, body, snippet, external disclosure or mailbox writes.
-      const until = Math.floor(job.scheduledAt.getTime() / 1000);
-      const result = await this.gmail.search(job.userId, 'in:inbox {is:important is:unread} after:' + (until - 86400) + ' before:' + until, undefined, AbortSignal.timeout(25000));
-      data = { sourceStatus: 'available', emails: result.items.slice(0, 5).map(({ id, from, subject, date }) => ({ id, from, subject, date })), truncated: !!result.nextPageToken };
-    } catch { /* unavailable is distinct from an empty mailbox */ }
+    const data: Parameters<BriefingRepository['store']>[2] = {
+      sourceStatus: settings.includeGmail ? 'unavailable' : 'not_requested', emails: [], truncated: false,
+      calendarStatus: settings.includeCalendar ? 'unavailable' : 'not_requested', events: [], calendarTruncated: false
+    };
+    if (settings.includeGmail) {
+      try {
+        const until = Math.floor(job.scheduledAt.getTime() / 1000);
+        const result = await this.gmail.search(job.userId, 'in:inbox {is:important is:unread} after:' + (until - 86400) + ' before:' + until, undefined, AbortSignal.timeout(25000));
+        data.sourceStatus = 'available';
+        data.emails = result.items.slice(0, 5).map(({ id, from, subject, date }) => ({ id, from, subject, date }));
+        data.truncated = !!result.nextPageToken;
+      } catch { /* unavailable is distinct from an empty mailbox */ }
+    }
+    if (settings.includeCalendar) {
+      if (!await this.repository.active(job)) return 'failed';
+      try {
+        const result = await this.calendar.list(job.userId, job.scheduledAt, new Date(job.scheduledAt.getTime() + 86400000), undefined, AbortSignal.timeout(25000));
+        data.calendarStatus = 'available';
+        data.events = result.items.slice(0, 10).map(({ id, title, start, end, allDay }) => ({ id, title, start, end, allDay }));
+        data.calendarTruncated = !!result.nextPageToken;
+      } catch { /* preserve independent Gmail outcome */ }
+    }
     if (!await this.repository.store(job, settings, data, this.now())) return 'failed';
     if (settings.push && await this.repository.active(job)) {
       try {

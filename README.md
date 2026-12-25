@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Safety and approval system (M13)
+**Stage:** Google Calendar read-only integration (M14)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), and M13 (safety and approval system) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), and M14 (read-only Google Calendar integration) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -39,7 +39,7 @@ The backend currently provides a health endpoint, a PostgreSQL/Drizzle persisten
 - Later create/update events with approval
 
 ### Daily Briefing
-M11 provides opt-in daily Gmail headers. Future sources will extend briefings to include:
+M11 provides opt-in daily Gmail headers; M14 adds separately consented upcoming Calendar events. Future sources will extend briefings to include:
 
 ```text
 Important emails
@@ -665,7 +665,7 @@ Enable M7 Google OAuth (read-only Gmail), M10 jobs and the separate worker. FCM 
 
 Example settings: `{"enabled":true,"time":"08:00","timezone":"Asia/Kolkata","push":false,"consent":true}`. Disabling retains existing history; deleting clears history and disables; Google disconnect disables future runs and requires new opt-in after reconnect. Snapshots are retained for 30 days and removed by maintenance; protect database storage/backups as sensitive. No email metadata enters Redis, push payloads, or logs.
 
-PostgreSQL advances due schedules atomically using row locks and unique day snapshots. DST overlaps use the first occurrence; gaps use the first valid local minute. Missed runs over six hours or from a prior local day are skipped; no bulk catch-up. Changing settings invalidates older queued/in-flight results; an already-started provider request or notification cannot be recalled. A briefing is a single-attempt job, so ambiguous push delivery is never blindly retried. A stored snapshot remains available even if push fails. Real Gmail/FCM credentials and native device testing are required before deployment. Calendar (M14), AI analysis (separate explicit consent), reminders and job-discovery briefing sources remain future work.
+PostgreSQL advances due schedules atomically using row locks and unique day snapshots. DST overlaps use the first occurrence; gaps use the first valid local minute. Missed runs over six hours or from a prior local day are skipped; no bulk catch-up. Changing settings invalidates older queued/in-flight results; an already-started provider request or notification cannot be recalled. A briefing is a single-attempt job, so ambiguous push delivery is never blindly retried. A stored snapshot remains available even if push fails. Real Gmail/FCM credentials and native device testing are required before deployment. M14 adds Calendar as an independent source. AI analysis (separate explicit consent), reminders and job-discovery briefing sources remain future work.
 
 ## M12 — Controlled long-term memory
 
@@ -701,3 +701,24 @@ Decision body: `{"fingerprint":"<64-character preview fingerprint>","consent":tr
 Pending payloads are removed on terminal decisions (including expiry); audit metadata retains action type, state, fingerprint, timestamps, result ID and sanitized error code for up to 30 days, with scheduled maintenance or manual cleanup. Deleting the associated conversation or account cascades approval history. Keep DB/backups private and never log content; this is not an append-only compliance ledger. Existing direct user-initiated memory/reminder routes retain their own explicit consent. Prompt-injection defenses constrain tool authority, but LLM text is not a security boundary.
 
 Gmail drafting/sending and other external/high-risk tools remain **disabled** until separate least-privilege OAuth authorization and an external side-effect protocol (exact recipient/content approval, execution fencing, ambiguous-delivery handling, revocation and provider policy review) are implemented and tested. No write scopes, real Gmail/FCM calls, native device testing or automatic approvals are added here.
+
+## M14 — Google Calendar (read-only)
+
+Calendar is disabled unless its independent OAuth configuration is supplied. Create a **separate Google Cloud project** from Gmail, enable Calendar API, configure the consent screen/test users, and create a web OAuth client with exact callback `/api/integrations/calendar/callback` (HTTPS in production). Set `CALENDAR_CLIENT_ID`, `CALENDAR_CLIENT_SECRET`, `CALENDAR_REDIRECT_URI`, and a distinct 32-byte hex `CALENDAR_TOKEN_KEY` in the private backend environment. Do not reuse Gmail's OAuth project: Google documents that token revocation can invalidate the project's other OAuth grants. Buddy rejects shared client IDs and encryption keys but cannot verify project separation from those values. See [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth), [Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) and [OAuth web server guidance](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+Open **Calendar** in the mobile app, connect using the system browser, choose the Google account and enter the one-time proof on return. PKCE/state, encrypted refresh tokens bound to Buddy user and integration, ten-minute attempts, exact offline scope `calendar.events.owned.readonly`, separate storage and local disconnect/revocation isolate Calendar from Gmail. Reconnect if access is revoked. No Calendar token or authorization code is returned to the app. The mobile list shows the upcoming seven days, with pagination and explicit all-day date ranges (exclusive end).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /api/integrations/calendar/status | Configuration and connection status |
+| POST | /api/integrations/calendar/start | Begin OAuth with `{"consent":true}` |
+| GET | /api/integrations/calendar/callback | Browser-only one-time proof |
+| POST | /api/integrations/calendar/complete | Complete with `{"proof":"..."}` |
+| DELETE | /api/integrations/calendar/connection | Delete local tokens and request revocation |
+| GET | /api/integrations/calendar/events | Primary calendar, bounded time window |
+
+Events query requires ISO offset `from` and `to` (positive duration, at most 31 days) and optional `pageToken`. Returns at most ten events per page, recurring instances ordered by start, cancelled events omitted. Request and retain only ID, title, start/end and all-day flag; no descriptions, attendees, location or meeting links. Only the primary calendar is supported; no arbitrary calendar IDs or write routes.
+
+Daily briefing settings add `includeGmail` (default true for existing users) and `includeCalendar` (default false). Choose at least one connected source and explicitly authorize recurring access. Calendar-only or combined briefings store up to ten event titles/times for the 24 hours following the scheduled occurrence; each source has independent available/unavailable/not-requested status, plus truncation markers. Disconnect removes that source from future schedules and invalidates queued/in-flight snapshots without disabling another still-authorized source. If no source remains, scheduling stops. Existing history remains owner-scoped for 30 days or until deleted. Generic push contains no private calendar content. No Calendar data is sent to an AI provider.
+
+Public deployment requires Google consent-screen/policy review, secure credential management and live provider/native-device testing. Calendar create/edit/delete, invitations, secondary calendars and model-callable Calendar tools remain deferred: external writes require separately consented write scope and exact user-approved, fenced execution. Gmail scope and M13 approvals are unchanged.

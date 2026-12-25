@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { disableBriefingSource } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { googleConnections, googleOAuthAttempts, users, briefingPreferences, backgroundJobs } from '../../db/schema';
+import { googleConnections, googleOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
 import { GoogleClient } from './client';
@@ -80,8 +80,7 @@ export class GoogleService {
     return this.database().transaction(async tx => {
       await lockUser(tx, userId);
       await tx.delete(googleOAuthAttempts).where(eq(googleOAuthAttempts.userId, userId));
-      await tx.update(briefingPreferences).set({ enabled: false, revision: randomUUID(), nextRunAt: null }).where(eq(briefingPreferences.userId, userId));
-      await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: new Date() }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
+      await disableBriefingSource(tx, userId, 'gmail');
       const [connection] = await tx.delete(googleConnections).where(eq(googleConnections.userId, userId)).returning();
       if (!connection) return { disconnected: true, revoked: true };
       let revoked = false;
