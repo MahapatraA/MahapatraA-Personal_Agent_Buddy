@@ -40,3 +40,7 @@ Treat request bodies, headers, IDs, model output, email content, job feeds and t
 - [OWASP API Security Top 10 (2023)](https://owasp.org/API-Security/editions/2023/en/0x11-t10/)
 - [OAuth 2.0 Security Best Current Practice, RFC 9700 §4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) — refresh-token replay/family revocation background (Buddy issues its own application sessions).
 - npm advisory identifiers originally reported: GHSA-27r3-jxmh-p828, GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, GHSA-6pq8-jhm2-2vcw, GHSA-m9gg-hp2v-232j, GHSA-f596-whhp-79r4, GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4, GHSA-67mh-4wv8-2f99. Findings are snapshot results; re-run audits as advisory data changes.
+
+## M25 follow-up
+
+The follow-up remote history/dependency screen and CI hardening are documented in [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md). Existing independent deployment and security review gates remain applicable.

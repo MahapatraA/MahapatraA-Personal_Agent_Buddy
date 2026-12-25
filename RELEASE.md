@@ -13,7 +13,9 @@ See [CHANGELOG.md](CHANGELOG.md). Google Gmail and Calendar remain read-only. Gm
 - [ ] From a fresh clone, verify the documented setup with example configuration and no real credentials. Confirm migrations on an empty database and rehearse upgrades from a backed-up existing database.
 - [ ] Verify release metadata with `node scripts/check-release.mjs` and `node --test scripts/check-release.test.mjs` from the root. Run the tracked-file secret guard separately.
 
-## Before making the source public (maintainer decision)
+## Source-publication approval (maintainer decision)
+
+See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md) for M25 findings. Reconfirm these gates even if the repository is already visible publicly.
 
 - [ ] Select a license and record the decision; review third-party code/assets and dependency license obligations (both package lockfiles). No license has been selected in M24.
 - [ ] Inspect the complete remote Git history/all refs, tags, release assets, PRs, issues, comments and available Actions artifacts/logs for credentials, private information and unpublished content. Use a history-aware secret scanner in addition to the tracked-file guard; revoke/rotate any exposed credentials before publication. The guard and a local snapshot are not a full history audit.

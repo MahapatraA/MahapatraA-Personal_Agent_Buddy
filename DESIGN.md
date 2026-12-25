@@ -933,6 +933,9 @@ Conversation-first navigation with grouped Tools and Settings screens; shared li
 ## M24 — V1 Freeze
 Freeze M1–M23 feature scope at `1.0.0-rc.1`; the native app uses numeric version `1.0.0`. Release validation checks package/lockfile metadata, migration journal and snapshot consistency, and required release documents. See [RELEASE.md](RELEASE.md) for distinct source-publication and public-service gates and [CHANGELOG.md](CHANGELOG.md) for the frozen scope. Gmail/calendar writes, automatic job submission, autonomous browsing and new features are deferred. No license, public visibility, stable tag or service launch is implied.
 
+## M25 — Pre-release security and source-publication readiness
+Screen enumerated remote branch history and available repository content for high-confidence credential signatures; record coverage and limitations, add fail-closed tracked-file checks and a complete-local-history screening tool, report declared dependency licenses, pin CI actions, and require maintainer review of publication, license, identity metadata and repository protections. See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md). No license, visibility or history change is authorized by this milestone.
+
 ---
 
 # 35. Milestone Rules
