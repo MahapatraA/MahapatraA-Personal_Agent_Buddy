@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
-    setupFiles: ['tests/setup.ts'],
+    setupFiles: ['tests/setup.ts', 'tests/setup-unit.ts'],
     exclude: ['**/node_modules/**', '**/dist/**', 'tests/**/*.integration.test.ts']
   }
 });

@@ -1,8 +1,10 @@
+import { boundedWork } from '../middleware/security.middleware';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ChatService } from '../services/chat.service';
 import { parse, userId } from './conversation.controller';
 
+const runChat = boundedWork(8);
 const body = z.strictObject({
   conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false)
 });
@@ -23,7 +25,7 @@ export function chatController(service: ChatService) {
       res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     try {
-      const result = await service.send({ userId: actor, ...input, signal: abort.signal }, send);
+      const result = await runChat(() => service.send({ userId: actor, ...input, signal: abort.signal }, send));
       if (res.destroyed || res.writableEnded) return;
       if (streaming) {
         send(result.run.status === 'completed' ? 'done' : 'error', result);

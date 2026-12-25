@@ -57,7 +57,7 @@ describe('briefing scheduling', () => {
     const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, nextRunAt: now });
     const google = { status: vi.fn().mockResolvedValue({ configured: true, connected: false, email: null }) };
     const app = express(); app.use(express.json()); app.use('/briefings', createBriefingsRouter(repo, () => true, google)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).put('/briefings/settings').send(settings)).status).toBe(401);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, consent: false })).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, consent: true })).status).toBe(409);

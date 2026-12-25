@@ -68,7 +68,7 @@ describe('Calendar read-only integration', () => {
     const callback = vi.spyOn(service, 'callback').mockResolvedValue(secret());
     const list = vi.spyOn(service, 'list').mockResolvedValue({ items: [event], nextPageToken: null });
     const app = express(); app.use(express.json()); app.use('/calendar', createCalendarRouter(service)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).post('/calendar/start').send({ consent: true })).status).toBe(401);
     expect((await request(app).post('/calendar/start').set('Authorization', auth).send({ consent: false })).status).toBe(400);
     expect((await request(app).post('/calendar/start').set('Authorization', auth).send({ consent: true, userId: randomUUID() })).status).toBe(400);
@@ -85,7 +85,7 @@ describe('Calendar read-only integration', () => {
     const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, nextRunAt: from });
     const google = { status: vi.fn() }, calendarStatus = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
     const app = express(); app.use(express.json()); app.use('/briefings', createBriefingsRouter(repo, () => true, google, calendarStatus)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, consent: false })).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, includeCalendar: false, consent: true })).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, consent: true })).status).toBe(200);

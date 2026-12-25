@@ -1,3 +1,4 @@
+import { boundedWork } from '../middleware/security.middleware';
 import { argon2id, hash, verify } from 'argon2';
 
 const ARGON2_OPTIONS: {
@@ -12,6 +13,7 @@ const ARGON2_OPTIONS: {
   parallelism: 1
 };
 
+const runHash = boundedWork(4);
 const dummyHash = hash('dummy-login-verification-value', ARGON2_OPTIONS);
 
 export async function verifyUnknownUser(password: string): Promise<void> {
@@ -19,13 +21,11 @@ export async function verifyUnknownUser(password: string): Promise<void> {
 }
 
 export function hashPassword(password: string): Promise<string> {
-  return hash(password, ARGON2_OPTIONS);
+  return runHash(() => hash(password, ARGON2_OPTIONS));
 }
 
 export async function verifyPassword(passwordHash: string, password: string): Promise<boolean> {
-  try {
-    return await verify(passwordHash, password);
-  } catch {
-    return false;
-  }
+  return runHash(async () => {
+    try { return await verify(passwordHash, password); } catch { return false; }
+  });
 }

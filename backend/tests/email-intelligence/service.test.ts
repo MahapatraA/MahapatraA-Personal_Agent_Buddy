@@ -113,7 +113,7 @@ describe('email intelligence', () => {
   it('authenticates preview/analyze, validates affirmative consent, prevents client-supplied email body', async () => {
     const f = fixture(); const app = createApp(undefined, undefined, f.service);
     const path = '/api/integrations/google/messages/m1/intelligence';
-    const auth = 'Bearer ' + signAccessToken(user);
+    const auth = 'Bearer ' + signAccessToken(user, randomUUID());
     expect((await request(app).post(path + '/preview').send({})).status).toBe(401);
     expect((await request(app).post(path + '/preview').set('Authorization', auth).send({ text: 'injected' })).status).toBe(400);
     const p = await request(app).post(path + '/preview').set('Authorization', auth).send({});

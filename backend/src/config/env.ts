@@ -57,6 +57,7 @@ export function parseJwtSecret(value: string | undefined): string | undefined {
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const nodeEnv = source.NODE_ENV ?? 'development';
+  if (!['development', 'test', 'production'].includes(nodeEnv)) throw new Error('Invalid NODE_ENV.');
   const isProduction = nodeEnv === 'production';
   const jwtSecret = parseJwtSecret(source.JWT_SECRET);
 
@@ -73,6 +74,21 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const databaseUrl = parseDatabaseUrl(source.DATABASE_URL);
   if (isProduction && !databaseUrl) {
     throw new Error('DATABASE_URL must be configured in production.');
+  }
+  if (isProduction) {
+    const url = new URL(databaseUrl!);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.searchParams.has('host') || url.searchParams.has('hostaddr') || url.searchParams.has('ssl') ||
+        url.searchParams.has('uselibpqcompat') || url.searchParams.getAll('sslmode').length > 1 ||
+        (!loopback && url.searchParams.get('sslmode') !== 'verify-full') ||
+        (url.searchParams.has('sslmode') && !['verify-full'].includes(url.searchParams.get('sslmode')!))) {
+      throw new Error('Production DATABASE_URL requires verified TLS for remote connections.');
+    }
+    if (source.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('TLS verification must not be disabled in production.');
+    if (source.METRICS_TOKEN && source.METRICS_TOKEN === jwtSecret) throw new Error('METRICS_TOKEN must be independent of JWT_SECRET.');
+    const keys = [source.GOOGLE_TOKEN_KEY, source.CALENDAR_TOKEN_KEY, source.FCM_TOKEN_KEY, source.EMAIL_AI_CONSENT_KEY]
+      .filter((key): key is string => !!key).map(key => key.toLowerCase());
+    if (new Set(keys).size !== keys.length) throw new Error('Integration encryption and consent keys must be independent.');
   }
   return {
     nodeEnv,

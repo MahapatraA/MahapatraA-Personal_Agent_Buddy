@@ -35,7 +35,7 @@ describe('errorHandler', () => {
       expect.objectContaining({
         error: expect.objectContaining({
           status: 500,
-          message: 'Unexpected failure'
+          message: 'Internal server error'
         })
       })
     );

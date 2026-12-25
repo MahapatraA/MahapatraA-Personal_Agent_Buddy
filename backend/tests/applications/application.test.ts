@@ -46,7 +46,7 @@ describe('application preparation', () => {
     const approve = vi.spyOn(repo, 'approve').mockResolvedValue({ draft: { ...draft, status: 'handoff_approved' }, url: job.url });
     const submit = vi.spyOn(repo, 'submitted').mockResolvedValue({ ...draft, status: 'submitted_reported' });
     const app = express(); app.use(express.json()); app.use('/applications', createApplicationsRouter(repo)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(user);
+    const auth = 'Bearer ' + signAccessToken(user, randomUUID());
     expect((await request(app).post('/applications').send(input)).status).toBe(401);
     expect((await request(app).post('/applications').set('Authorization', auth).send({ ...input, consent: false })).status).toBe(400);
     expect((await request(app).post('/applications').set('Authorization', auth).send({ ...input, userId: randomUUID() })).status).toBe(400);

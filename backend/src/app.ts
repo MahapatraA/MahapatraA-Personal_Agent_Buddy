@@ -1,3 +1,5 @@
+import { securityHeaders, limitOpenRequests } from './middleware/security.middleware';
+import { rateLimit } from './middleware/rate-limit.middleware';
 import { metricsHandler, observeRequests } from './observability/http';
 import { observabilityConfig } from './observability/config';
 import express, { Express } from 'express';
@@ -27,9 +29,12 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   const app = express();
 
   app.disable('x-powered-by');
+  app.disable('etag');
+  app.use(securityHeaders);
   app.all('/internal/metrics', metricsHandler(observabilityConfig().metricsToken));
   app.use(observeRequests());
-  app.use(express.json({ limit: '32kb' }));
+  app.use('/api', rateLimit({ max: 300, windowMs: 60000, key: req => req.ip ?? 'unknown' }), limitOpenRequests(64));
+  app.use(express.json({ limit: '32kb', inflate: false }));
 
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);

@@ -88,7 +88,7 @@ describe('automated job monitoring', () => {
     const disable = vi.spyOn(repo, 'disable').mockResolvedValue(undefined);
     const enabled = vi.fn(() => true), config = vi.fn(() => [source, other]);
     const app = express(); app.use(express.json()); app.use('/monitor', createMonitoringRouter(repo, enabled, config)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).put('/monitor/settings').send({ ...input, consent: true })).status).toBe(401);
     expect((await request(app).put('/monitor/settings').set('Authorization', auth).send({ ...input, consent: false })).status).toBe(400);
     expect((await request(app).put('/monitor/settings').set('Authorization', auth).send({ ...input, consent: true, userId: randomUUID() })).status).toBe(400);

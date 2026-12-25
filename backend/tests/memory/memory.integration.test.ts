@@ -6,7 +6,7 @@ import { createApp } from '../../src/app';
 import { ChatService } from '../../src/services/chat.service';
 import type { AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { memories, users } from '../../src/db/schema';
+import { memories, users, refreshTokens } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
 import { MemoryRepository, MAX_MEMORIES } from '../../src/memory/repository';
 const ids: string[] = [];
@@ -18,7 +18,9 @@ const setup = () => {
 async function account() {
   const userId = randomUUID(); ids.push(userId);
   await getDatabase().insert(users).values({ id: userId, email: userId + '@example.org', passwordHash: 'test' });
-  return { userId, auth: 'Bearer ' + signAccessToken(userId) };
+  const familyId = randomUUID();
+  await getDatabase().insert(refreshTokens).values({ userId, familyId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 3600000) });
+  return { userId, auth: 'Bearer ' + signAccessToken(userId, familyId) };
 }
 describe('M12 persistent memory', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });

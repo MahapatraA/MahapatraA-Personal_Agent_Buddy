@@ -1,3 +1,5 @@
+import jwt from 'jsonwebtoken';
+import { getJwtSecret } from '../../src/utils/jwt';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
@@ -89,7 +91,7 @@ describe('FCM notifications', () => {
     const auth = 'Bearer ' + signAccessToken(session.userId, session.familyId);
     expect(verifyAccessToken(auth.slice(7)).sid).toBe(session.familyId);
     expect((await request(app).put(path).send({ token, platform: 'android', consent: true })).status).toBe(401);
-    expect((await request(app).put(path).set('Authorization', 'Bearer ' + signAccessToken(session.userId)).send({ token, platform: 'android', consent: true })).status).toBe(401);
+    expect((await request(app).put(path).set('Authorization', 'Bearer ' + jwt.sign({ sub: session.userId }, getJwtSecret(), { algorithm: 'HS256', issuer: 'buddy', audience: 'buddy-api', expiresIn: 60 })).send({ token, platform: 'android', consent: true })).status).toBe(401);
     expect((await request(app).put(path).set('Authorization', auth).send({ token, platform: 'android', consent: false })).status).toBe(400);
     const res = await request(app).put(path).set('Authorization', auth).send({ token, platform: 'android', consent: true });
     expect(res.status).toBe(200); expect(res.body).toEqual({ registered: true }); expect(res.headers['cache-control']).toBe('no-store');

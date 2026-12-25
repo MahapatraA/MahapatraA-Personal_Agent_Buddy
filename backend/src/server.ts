@@ -8,6 +8,11 @@ const server: Server = app.listen(env.port, () => {
   telemetry.record('service_event', 'api', 'started');
 });
 
+server.headersTimeout = 15000;
+server.requestTimeout = 30000;
+server.keepAliveTimeout = 5000;
+server.maxHeadersCount = 64;
+
 server.on('error', () => {
   telemetry.record('service_event', 'api', 'fatal');
   process.exit(1);
