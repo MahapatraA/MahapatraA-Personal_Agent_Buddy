@@ -39,6 +39,10 @@ Use the configured local PostgreSQL password if different. Integration tests req
 
 The workflow harness uses the production mobile API client, Express routes, services and PostgreSQL repositories. Provider transports return synthetic fixtures. The deterministic dispatcher path runs without Redis; CI additionally exercises the real BullMQ queue and worker with a unique queue prefix. CI checks both packages, migrations, build and dependency/security checks.
 
+## Container smoke tests
+
+Deployment CI validates production Compose/Caddy configuration, builds the non-root image, starts the local PostgreSQL/Redis/API/worker stack, reruns migrations and schedules a synthetic reminder through HTTP. With no FCM credentials, the worker must finish the job as failed after exactly one attempt. See [DEPLOYMENT.md](DEPLOYMENT.md). No production services or live notifications are used.
+
 ## Release gates not replaced by automation
 
 - Run Android and iOS device smoke tests, including voice permissions, OAuth browser handoff, push delivery, app lifecycle, accessibility and offline/error states.

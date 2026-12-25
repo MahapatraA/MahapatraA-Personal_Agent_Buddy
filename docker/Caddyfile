@@ -1,0 +1,13 @@
+https://{$BUDDY_DOMAIN} {
+	# Only the public API is exposed. Never forward internal metrics or arbitrary paths.
+	@api path /api/*
+	handle @api {
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up -Forwarded
+		}
+	}
+	handle {
+		respond 404
+	}
+}

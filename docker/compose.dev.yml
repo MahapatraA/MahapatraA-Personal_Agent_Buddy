@@ -1,0 +1,59 @@
+# Overlay for docker-compose.yml. Local development / disposable smoke tests only.
+x-backend: &backend
+  image: buddy-backend:dev
+  build:
+    context: ../backend
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  env_file:
+    - path: ../.env
+      required: false
+  environment: &dev-env
+    NODE_ENV: development
+    PORT: "3000"
+    DATABASE_URL: postgresql://buddy:${POSTGRES_PASSWORD:-change_me}@postgres:5432/buddy
+    REDIS_URL: redis://redis:6379
+    JWT_SECRET: ${BUDDY_DEV_JWT_SECRET:?Set BUDDY_DEV_JWT_SECRET for the development stack}
+    JOBS_ENABLED: "true"
+    TRUST_PROXY_IP: ""
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  migrate:
+    <<: *backend
+    command: ["node", "dist/scripts/migrate.js"]
+    healthcheck: {disable: true}
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+  api:
+    <<: *backend
+    ports: ["127.0.0.1:${BUDDY_DEV_PORT:-3000}:3000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    stop_grace_period: 20s
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *dev-env
+      WORKER_HEALTH_FILE: /tmp/buddy-worker-ready
+    healthcheck:
+      test: ["CMD", "node", "dist/scripts/worker-health.js"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    stop_grace_period: 35s
+    restart: unless-stopped

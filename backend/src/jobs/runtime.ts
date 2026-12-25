@@ -7,7 +7,7 @@ import { JobRepository, type DispatchJob } from './repository';
 import type { JobsConfig } from './config';
 
 export const QUEUE_NAME = 'background';
-export function createJobsRuntime(cfg: JobsConfig, repository = new JobRepository(), processor = new JobProcessor(repository)) {
+export function createJobsRuntime(cfg: JobsConfig, repository = new JobRepository(), processor = new JobProcessor(repository), onHealthy?: () => void) {
   const producerConnection = new IORedis(cfg.redisUrl, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000, commandTimeout: 5000 });
   const workerConnection = new IORedis(cfg.redisUrl, { maxRetriesPerRequest: null, connectTimeout: 5000 });
   for (const connection of [producerConnection, workerConnection]) connection.on('error', () => telemetry.record('service_event', 'redis', 'unavailable'));
@@ -25,6 +25,7 @@ export function createJobsRuntime(cfg: JobsConfig, repository = new JobRepositor
     if (stopped || inFlight) return;
     const start = startTimer();
     inFlight = dispatcher.tick().then(() => {
+      if (onHealthy && producerConnection.status === 'ready' && workerConnection.status === 'ready' && worker.isRunning()) onHealthy();
       telemetry.record('dispatch_tick', 'scheduler', 'ok', { duration: elapsed(start) }, true);
     }).catch(() => {
       telemetry.record('dispatch_tick', 'scheduler', 'failed', { duration: elapsed(start) });
