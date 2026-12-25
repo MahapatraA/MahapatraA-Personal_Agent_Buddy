@@ -29,7 +29,7 @@ export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; pr
     const found = await api.discoverJobs(query.trim(), location.trim(), push);
     setResult(found); await load();
   });
-  const clear = () => Alert.alert('Clear discovered job history?', 'This deletes saved job results and invalidates an in-progress search. It does not delete separate application drafts or external postings.', [
+  const clear = () => Alert.alert('Clear discovered job history?', 'This deletes saved job results, disables monitoring and invalidates in-progress searches. It does not delete separate application drafts or external postings.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: () => void action(async () => {
       await api.clearDiscoveredJobs(); setResult(null); setHistory([]); setNext(null);
     }) }

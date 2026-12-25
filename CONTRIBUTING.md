@@ -49,3 +49,5 @@ For M15, use synthetic text and mocked native voice events. Test permission refu
 For M16, use synthetic public board responses. Test source allowlisting, redirect/URL rejection, bounded responses, incomplete sources, owner isolation, duplicate observations, cooldown, capacity, retention and clear/revision races. Never include real applicant details or poll unapproved boards in tests.
 
 For M17, use synthetic job snapshots and experience text. Test owner isolation, bounded facts, no invented claims, exact review binding, expiry, stale/replayed tokens, concurrent approval, manual-only submission status and deletion. Never test by submitting a real application or using a real résumé.
+
+For M18, mock permitted public job feeds and use a dedicated PostgreSQL/Redis test environment. Test consent and source-set changes, concurrent schedulers, missed occurrences, duplicate delivery, stale leases, clear/disable fencing, shared manual/scheduled deduplication and ambiguous notifications. Never poll real boards or send live notifications in automated tests.

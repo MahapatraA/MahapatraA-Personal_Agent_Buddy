@@ -1,3 +1,4 @@
+import { MonitoringService } from '../monitoring/service';
 import { BriefingService } from '../briefings/service';
 import { z } from 'zod';
 import { JobRepository } from './repository';
@@ -11,7 +12,7 @@ export class JobProcessor {
     private readonly maintenance: () => Promise<unknown> = runMaintenance,
     private readonly notify: (userId: string) => Promise<{ attempted: number; accepted: number }> = id => notifications.sendUpdate(id),
     private readonly clock = () => new Date(),
-    private readonly briefings = new BriefingService()) {}
+    private readonly briefings = new BriefingService(), private readonly monitoring = new MonitoringService()) {}
   async process(data: unknown) {
     const parsed = dispatchSchema.safeParse(data);
     if (!parsed.success) return;
@@ -20,6 +21,7 @@ export class JobProcessor {
     let result: 'completed' | 'failed' | 'delivery_unconfirmed' = 'completed';
     try {
       if (job.kind === 'maintenance') await this.maintenance();
+      else if (job.kind === 'job_monitor') result = await this.monitoring.run(job);
       else if (job.kind === 'briefing') result = await this.briefings.run(job);
       else if (this.clock().getTime() - job.scheduledAt.getTime() > 24 * 60 * 60 * 1000) result = 'failed';
       else if (job.userId) {
@@ -28,7 +30,7 @@ export class JobProcessor {
         if (delivery.attempted === 0) result = 'failed';
         else if (delivery.accepted !== delivery.attempted) result = 'delivery_unconfirmed';
       } else result = 'failed';
-    } catch { result = job.kind !== 'maintenance' ? 'delivery_unconfirmed' : 'failed'; }
+    } catch { result = job.kind === 'maintenance' || job.kind === 'job_monitor' ? 'failed' : 'delivery_unconfirmed'; }
     await this.repository.finish(job, result, this.clock());
   }
 }

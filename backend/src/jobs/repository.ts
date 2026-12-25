@@ -1,6 +1,7 @@
 import { and, count, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
 import { backgroundJobs, users } from '../db/schema';
+import { MonitoringRepository } from '../monitoring/repository';
 import { BriefingRepository } from '../briefings/repository';
 import { HttpError } from '../errors/http-error';
 
@@ -32,6 +33,7 @@ export class JobRepository {
     if (current.status === 'cancelled') return current;
     throw new HttpError(409, 'Only queued jobs can be cancelled.');
   }
+  async scheduleMonitoring(now: Date) { await new MonitoringRepository(this.database).schedule(now); }
   async scheduleBriefings(now: Date) { await new BriefingRepository(this.database).schedule(now); }
   async scheduleMaintenance(now: Date) {
     const day = now.toISOString().slice(0, 10);

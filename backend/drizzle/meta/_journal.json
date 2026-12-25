@@ -92,6 +92,13 @@
       "when": 1798182113819,
       "tag": "0012_job_applications",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798183059848,
+      "tag": "0013_job_monitoring",
+      "breakpoints": true
     }
   ]
 }
