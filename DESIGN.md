@@ -913,7 +913,7 @@ Implemented M16: opt-in authenticated manual searches across up to five operator
 Implemented M17: prepare a cover-note template and requirement checklist from user-provided facts and a validated owner-saved job snapshot. Editable private drafts (one per job, cap 40, 30-day retention), separate deletion, revision checks and exact-content-bound hashed one-time review proof (10-minute TTL). Approval authorizes only foreground mobile handoff to the validated official job URL; no data is sent to the employer, no form automation or external submission. User-reported submission is explicitly labeled and terminal. No AI/provider disclosure; richer drafting and controlled external execution remain future work.
 
 ## M18 — Job Monitoring
-Schedule recurring searches and notify about newly discovered relevant jobs.
+Implemented M18: one opt-in daily job search per owner (IANA wall time, DST handling, no bulk catch-up), with exact configured-board fingerprint consent and optional generic push. PostgreSQL unique local-day/revision scheduling, atomic advancement, lease/revision-fenced persistence, durable cancellation and shared M16 deduplication/retention/cap. The worker refreshes existing matches and admits up to 50 unseen jobs per run; records explicit source availability, count, truncation, storage-full and push outcome summary. Clearing discovery also disables monitoring, erases filters and fences in-flight results. Redis carries IDs only. No new external write or submission path; real provider/device testing remains a release gate.
 
 ## M19 — Observability
 Add structured logs, agent runs, tool-call tracking, background-job tracking, and error reporting.

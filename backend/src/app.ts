@@ -13,6 +13,7 @@ import { GoogleService } from './integrations/google/service';
 import { createNotificationRouter } from './routes/notification.routes';
 import { NotificationService } from './integrations/notifications/service';
 import { createApplicationsRouter } from './routes/applications.routes';
+import { createMonitoringRouter } from './routes/monitoring.routes';
 import { createDiscoveryRouter } from './routes/discovery.routes';
 import { createJobsRouter } from './routes/jobs.routes';
 import { createBriefingsRouter } from './routes/briefings.routes';
@@ -38,6 +39,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/memory', createMemoryRouter());
   app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService, calendar));
   app.use('/api/applications', createApplicationsRouter());
+  app.use('/api/job-monitoring', createMonitoringRouter());
   app.use('/api/job-discovery', createDiscoveryRouter());
   app.use('/api/jobs', createJobsRouter());
   app.use(notFoundHandler);

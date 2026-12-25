@@ -44,6 +44,16 @@ const applicationReviewSchema = z.object({ draft: applicationSchema, token: z.st
 const applicationHandoffSchema = z.object({ draft: applicationSchema, url: z.string() }).refine(value => value.draft.status === 'handoff_approved' && value.url === value.draft.job.url);
 export type ApplicationDraft = z.infer<typeof applicationSchema>;
 export type ApplicationReview = z.infer<typeof applicationReviewSchema>;
+const monitoringSummarySchema = z.object({ scheduledAt: z.iso.datetime({ offset: true }), completedAt: z.iso.datetime({ offset: true }),
+  sources: z.array(jobSourceSchema.extend({ status: z.enum(['available', 'partial', 'unavailable']) })).max(5),
+  newCount: z.number().int().min(0).max(50), truncated: z.boolean(), storageFull: z.boolean(),
+  notification: z.enum(['not_requested', 'no_new_jobs', 'unconfirmed', 'accepted']) });
+const monitoringSettingsSchema = z.object({ enabled: z.boolean(), query: z.string().max(100), location: z.string().max(100), time: z.string(), timezone: z.string(),
+  push: z.boolean(), sourceFingerprint: z.string(), nextRunAt: z.iso.datetime({ offset: true }).nullable(), lastRun: monitoringSummarySchema.nullable() });
+const monitoringStatusSchema = monitoringSettingsSchema.extend({ available: z.boolean(), sources: z.array(jobSourceSchema).max(5),
+  currentSourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/), needsConsent: z.boolean() });
+export type JobMonitoringStatus = z.infer<typeof monitoringStatusSchema>;
+export type JobMonitoringInput = Pick<JobMonitoringStatus, 'query' | 'location' | 'time' | 'timezone' | 'push' | 'sourceFingerprint'>;
 const discoveryStatusSchema = z.object({ configured: z.boolean(), sources: z.array(jobSourceSchema).max(5) });
 const discoveryResultSchema = z.object({ items: z.array(jobPostingSchema).max(50),
   sources: z.array(jobSourceSchema.extend({ status: z.enum(['available', 'partial', 'unavailable']) })).max(5),
@@ -265,6 +275,12 @@ export class BuddyApi {
   }
   async deleteApplications(id?: string) {
     const result = await this.authorized('/api/applications' + (id ? '/' + encodeURIComponent(id) : ''), 'DELETE');
+    if (!result.ok) throw statusError(result.status);
+  }
+  monitoringSettings() { return this.get(monitoringStatusSchema, '/api/job-monitoring/settings'); }
+  configureMonitoring(input: JobMonitoringInput) { return this.get(monitoringSettingsSchema, '/api/job-monitoring/settings', 'PUT', { ...input, consent: true }); }
+  async disableMonitoring() {
+    const result = await this.authorized('/api/job-monitoring/settings', 'DELETE');
     if (!result.ok) throw statusError(result.status);
   }
   discoveryStatus() { return this.get(discoveryStatusSchema, '/api/job-discovery/status'); }

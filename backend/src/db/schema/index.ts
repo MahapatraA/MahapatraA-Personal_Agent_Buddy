@@ -16,3 +16,4 @@ export * from './approvals';
 export * from './calendar';
 export * from './discovery';
 export * from './applications';
+export * from './monitoring';

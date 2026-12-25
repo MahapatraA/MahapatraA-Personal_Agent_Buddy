@@ -268,3 +268,23 @@ describe('application assistant API', () => {
     await expect(f.api.approveApplication(draft.id, draft.revision, token)).rejects.toThrow('Unexpected server response');
   });
 });
+
+describe('scheduled job monitoring API', () => {
+  const input = { query: 'Engineer', location: 'Remote', time: '08:00', timezone: 'Asia/Kolkata', push: true, sourceFingerprint: 'a'.repeat(64) };
+  const saved = { ...input, enabled: true, nextRunAt: '2031-01-01T02:30:00.000Z', lastRun: null };
+  const status = { ...saved, available: true, currentSourceFingerprint: input.sourceFingerprint, needsConsent: false, sources: [{ provider: 'greenhouse', board: 'example', company: 'Example' }] };
+  it('loads schedule, submits exact source consent in authenticated body, and disables independently', async () => {
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/job-monitoring/settings');
+      if (init?.method === 'GET') return json(status);
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      expect(init?.method).toBe('PUT'); expect(JSON.parse(String(init?.body))).toEqual({ ...input, consent: true });
+      return json(saved);
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.monitoringSettings()).toEqual(status);
+    expect(await f.api.configureMonitoring(input)).toEqual(saved);
+    await f.api.disableMonitoring();
+  });
+});
