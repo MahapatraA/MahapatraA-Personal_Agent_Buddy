@@ -642,23 +642,17 @@ Rules:
 
 # 23. Voice
 
-Later architecture:
+M15 mobile voice flow:
 
 ```text
-Speech
-  ↓
-Speech-to-Text
-  ↓
-Agent
-  ↓
-Tools
-  ↓
-Response
-  ↓
-Text-to-Speech
+Explicit microphone tap → on-device speech recognition
+    → editable draft → explicit Send
+    → authenticated Chat API → existing agent and approval gates
+    → persisted assistant response → explicit read-aloud confirmation
+    → system text-to-speech
 ```
 
-Voice should reuse the same backend agent instead of creating a separate assistant implementation.
+The mobile app never uploads or persists microphone audio; only reviewed text is sent to the existing backend. Dictation and speech playback are mutually exclusive, with cancellation and foreground lifecycle fencing. No always-listening mode, separate voice agent or new tool grant.
 
 ---
 
@@ -954,7 +948,7 @@ Implemented M13: read tools remain allowlisted; per-turn affirmative action-prop
 Implemented M14 read-only foundation. Dedicated Google Cloud project/client/key and callback, independent PKCE/state/proof and encrypted token tables, exact owned-events read-only scope with no Gmail or write grant. Authenticated primary calendar listing uses bounded 31-day windows, 10-event pagination, recurrence expansion and only title/time/ID/all-day metadata, plus mobile connection and upcoming agenda. Independent per-source briefing consent, migration defaults Gmail-only, next-24-hour calendar snapshots with independent availability/truncation, source-specific disconnect invalidates queued/in-flight snapshots and keeps other source consent. No raw event descriptions, invitees, links, AI disclosure or external writes. Calendar write actions follow separate OAuth permissions and an external execution protocol built on M13; native and live Google validation remain release gates.
 
 ## M15 — Voice
-Add speech-to-text and text-to-speech using the existing backend agent.
+Implemented M15: native, opt-in on-device English speech recognition (Android 13+ and compatible iOS, no cloud fallback); short single utterances, editable transcript, existing authenticated Chat API and unchanged action/memory opt-ins. Explicit system TTS confirmation with bounded latest-response text and disclosure of possible speech-engine network processing. Shared native-session state machine rejects overlap, cancels on background/navigation, fences late recognition events and bounds capture/playback. No server audio handling, database changes, automatic message sends or background listening. Native-device speech quality, permission and lifecycle checks remain release gates.
 
 ## M16 — Job Discovery
 Add job search, normalization, deduplication, storage, and notifications.

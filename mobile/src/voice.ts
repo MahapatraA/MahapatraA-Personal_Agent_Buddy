@@ -1,0 +1,114 @@
+// Device-only dictation and explicit playback. No audio or speech requests to Buddy's API.
+export type VoicePhase = 'idle' | 'permission' | 'listening' | 'finishing' | 'speaking' | 'cancelling';
+export type VoiceState = { phase: VoicePhase; error: string };
+type RecognitionEvents = { result: (text: string) => void; end: () => void; error: () => void };
+export interface VoiceDevice {
+  canDictate(): boolean;
+  requestMicrophone(): Promise<boolean>;
+  isForeground(): boolean;
+  listen(events: RecognitionEvents): () => void;
+  start(): void;
+  stop(): void;
+  abort(): void;
+  recognitionIdle(): Promise<boolean>;
+  speechLimit(): number;
+  speak(text: string, done: () => void, error: () => void): void;
+  stopSpeaking(): Promise<void>;
+}
+type Session = { kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+export const MAX_DRAFT = 16000;
+export function appendDictation(draft: string, transcript: string) {
+  const text = transcript.trim();
+  if (!text) return draft;
+  const separator = draft && !/\s$/.test(draft) ? ' ' : '';
+  return (draft + separator + text).slice(0, MAX_DRAFT);
+}
+export const MAX_READ_ALOUD = 4000;
+
+export class VoiceController {
+  private session?: Session;
+  private state: VoiceState = { phase: 'idle', error: '' };
+  private observers = new Set<(state: VoiceState) => void>();
+  constructor(private device: VoiceDevice) {}
+  snapshot() { return this.state; }
+  subscribe(observer: (state: VoiceState) => void) {
+    this.observers.add(observer); observer(this.state);
+    return () => { this.observers.delete(observer); };
+  }
+  private update(phase: VoicePhase, error = '') {
+    this.state = { phase, error };
+    this.observers.forEach(observer => observer(this.state));
+  }
+  private finish(s: Session, error = '') {
+    if (this.session !== s) return;
+    clearTimeout(s.timer); s.off?.(); this.session = undefined;
+    const transcript = !s.cancelled && !error && s.kind === 'dictation' && this.device.isForeground() ? s.transcript : '';
+    this.update('idle', error);
+    if (transcript) s.commit?.(transcript);
+  }
+  async dictate(commit: (text: string) => void) {
+    if (this.session) return;
+    const s: Session = { kind: 'dictation', cancelled: false, started: false, transcript: '', commit };
+    this.session = s; this.update('permission');
+    try {
+      if (!this.device.canDictate()) { this.finish(s, 'On-device dictation is unavailable. Use the keyboard.'); return; }
+      const granted = await this.device.requestMicrophone();
+      if (this.session !== s) return;
+      if (s.cancelled || !this.device.isForeground()) { this.finish(s); return; }
+      if (!granted) { this.finish(s, 'Microphone permission denied. Enable it in device settings or type instead.'); return; }
+      if (!await this.device.recognitionIdle()) { this.finish(s, 'Speech recognizer is busy. Try again later.'); return; }
+      if (s.cancelled || !this.device.isForeground()) { this.finish(s); return; }
+      s.off = this.device.listen({
+        result: text => { if (this.session === s && !s.cancelled && text.trim()) s.transcript = text.trim().slice(0, MAX_DRAFT); },
+        end: () => this.finish(s, s.cancelled ? this.state.error : s.transcript ? '' : 'No speech detected. Try again or type.'),
+        error: () => { if (this.session === s && !s.cancelled) void this.cancel('Dictation failed. Check the offline language model or type instead.'); }
+      });
+      s.started = true; this.update('listening');
+      s.timer = setTimeout(() => this.stopDictation(), 60000);
+      this.device.start();
+    } catch {
+      if (s.started) void this.cancel('Dictation unavailable. Use the keyboard.');
+      else this.finish(s, 'Dictation unavailable. Use the keyboard.');
+    }
+  }
+  stopDictation() {
+    const s = this.session;
+    if (!s || s.kind !== 'dictation' || this.state.phase !== 'listening') return;
+    this.update('finishing'); clearTimeout(s.timer);
+    s.timer = setTimeout(() => void this.cancel('Dictation timed out. Try again.'), 5000);
+    try { this.device.stop(); } catch { void this.cancel('Could not finish dictation. Try again.'); }
+  }
+  async speak(text: string) {
+    if (this.session || !text.trim()) return;
+    const s: Session = { kind: 'playback', cancelled: false, started: true, transcript: '' };
+    this.session = s; this.update('speaking');
+    try {
+      const limit = Math.min(MAX_READ_ALOUD, this.device.speechLimit());
+      if (!this.device.isForeground() || !Number.isFinite(limit) || limit <= 0) throw Error();
+      s.timer = setTimeout(() => void this.cancel('Playback timed out.'), 300000);
+      this.device.speak(text.slice(0, limit), () => { if (!s.cancelled) this.finish(s); },
+        () => { if (!s.cancelled) void this.cancel('Could not play the response.'); });
+    } catch { await this.cancel('Read aloud is unavailable.'); }
+  }
+  async cancel(error = '') {
+    const s = this.session;
+    if (!s || s.stopping) return;
+    // Ignore pending final results, including a result delivered during abort.
+    s.cancelled = true; s.transcript = ''; clearTimeout(s.timer);
+    this.update('cancelling', error);
+    if (s.kind === 'playback') {
+      s.stopping = true;
+      try { await this.device.stopSpeaking(); this.finish(s, error); }
+      catch { if (this.session === s) { s.stopping = false; this.update('cancelling', 'Playback stop not confirmed. Tap Cancel again.'); } }
+      return;
+    }
+    if (!s.started) return; // Pending permission resolves without starting the microphone.
+    // Keep the global lock until a terminal native event or confirmed inactivity.
+    s.timer = setTimeout(async () => {
+      if (this.session !== s) return;
+      try { if (await this.device.recognitionIdle()) { this.finish(s, error); return; } } catch { /* retry manually */ }
+      if (this.session === s) this.update('cancelling', 'Microphone stop not confirmed. Tap Cancel again.');
+    }, 5000);
+    try { this.device.abort(); } catch { /* wait for inactivity check */ }
+  }
+}
