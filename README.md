@@ -10,9 +10,11 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Mobile UX polish (M23)
+**Stage:** V1 release candidate (M24) — `1.0.0-rc.1`
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), M21 (integration and end-to-end testing), M22 (Docker and deployment), and M23 (mobile UX polish) are implemented.
+Feature scope is frozen; public source publication and public service deployment are separate decisions. See [RELEASE.md](RELEASE.md) and [CHANGELOG.md](CHANGELOG.md).
+
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), M21 (integration and end-to-end testing), M22 (Docker and deployment), M23 (mobile UX polish), and M24 (V1 freeze and release preparation) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -56,7 +58,7 @@ Other configured updates
 - Deduplicate job listings
 - Notify the user about relevant opportunities
 - Assist with applications
-- Require user approval before consequential submission
+- Review and approve a handoff to the official job posting; the user submits manually
 
 ### Voice
 Dictate English messages on-device, review/edit the transcript before sending, and explicitly read the latest response aloud. Text chat remains available without speech support.
@@ -66,37 +68,18 @@ Dictate English messages on-device, review/edit the transcript before sending, a
 ## Architecture
 
 ```text
-                  ┌─────────────────────┐
-                  │   React Native App  │
-                  │    TypeScript       │
-                  └──────────┬──────────┘
-                             │
-                         HTTPS / WS
-                             │
-                             ▼
-                  ┌─────────────────────┐
-                  │ Node.js + Express   │
-                  │       API           │
-                  └──────────┬──────────┘
-                             │
-                             ▼
-                  ┌─────────────────────┐
-                  │  Agent Orchestrator │
-                  └──────────┬──────────┘
-                             │
-             ┌───────────────┼───────────────┐
-             ▼               ▼               ▼
-            LLM            Tools           Memory
-                             │               │
-                ┌────────────┼───────┐       ▼
-                ▼            ▼       ▼   PostgreSQL
-              Gmail       Calendar   Jobs
-                             │
-                             ▼
-                       Notifications
-
-              Background Processing
-                 BullMQ + Redis
+React Native / Expo app
+          │ HTTPS (REST + SSE for chat lifecycle)
+          ▼
+Express API ────────────────────────────── PostgreSQL
+  │  Auth, conversations, consent,          (authoritative state)
+  │  integrations, approvals, job state
+  ├─ Bounded agent ── LLM provider
+  │     └─ Controlled tools / opted-in memory
+  ├─ Read-only Google APIs / public job feeds
+  └─ Scheduler / worker ── BullMQ + Redis
+             ├─ Scheduled briefings and job monitoring
+             └─ Optional FCM generic notifications
 ```
 
 The important architectural rule is:
@@ -116,7 +99,7 @@ The important architectural rule is:
 | Background Jobs | BullMQ |
 | Notifications | Firebase Cloud Messaging |
 | AI | Provider-independent LLM layer |
-| APIs | REST + WebSocket where required |
+| APIs | REST + SSE for chat lifecycle |
 | Containerization | Docker |
 | Version Control | Git + GitHub |
 
@@ -251,7 +234,7 @@ Buddy will be developed one milestone at a time.
 | M21 | Integration / E2E testing |
 | M22 | Docker and deployment |
 | M23 | Mobile UX |
-| M24 | V1 freeze |
+| M24 | V1 freeze and release candidate |
 
 See [`DESIGN.md`](./DESIGN.md) for the detailed scope and acceptance criteria of each milestone.
 
@@ -594,7 +577,7 @@ Authenticated API prefix `/api/integrations/google`:
 
 Each preview is owner-scoped and bound using a keyed fingerprint to the selected message, displayed input and destination/model. The server re-reads the email and rejects changed, expired or replayed previews. A database compare-and-set records approval before a single bounded model call; a failure requires a new preview and approval. The model receives only the previewed subject and excerpt (which may themselves contain personal data), not OAuth tokens, mailbox identifiers, sender headers, attachments or chat history. No tools are exposed to the model. Email text and results are neither stored in the database nor appended to chat; the mobile screen displays them transiently. Model responses are strict validated JSON, with no HTML or actions. Keep provider request logging, application logs and analytics free of email data, model output, credentials and preview fingerprints.
 
-Consent metadata (user, preview ID, keyed fingerprint, provider destination, model, timestamps) is deleted after 30 days by the daily `npm run auth:cleanup` job; expired unused previews are removed by the same job. Account deletion cascades consent records. Per-user in-process request limits apply; distributed quotas, durable automated analysis, background workflows, thread reply tracking and provider-specific live verification remain future work. No Gmail tools are granted to general chat and no automatic disclosure occurs.
+Consent metadata (user, preview ID, keyed fingerprint, provider destination, model, timestamps) is deleted after 30 days by the daily `npm run auth:cleanup` job; expired unused previews are removed by the same job. Database account deletion cascades consent records; no self-service account-deletion endpoint exists in V1. Per-user in-process request limits apply; distributed quotas, durable automated analysis, background workflows, thread reply tracking and provider-specific live verification remain future work. No Gmail tools are granted to general chat and no automatic disclosure occurs.
 
 ## M9 — Push notifications (FCM)
 
@@ -845,3 +828,7 @@ The audit is a repository-level engineering review, not an independent penetrati
 ## M23 — Mobile usability
 
 Buddy opens to recent conversations with separate Tools and Settings pages. Shared accessible controls, safe-area scrolling, clearer loading/error/empty states, and a keyboard-friendly message-options sheet keep consent visible without crowding chat. New messages require refreshed history; an uncertain request retries the same ID. See [mobile/UX_TESTING.md](mobile/UX_TESTING.md) for native-device release checks.
+
+## M24 — V1 freeze and release preparation
+
+The release candidate freezes M1–M23 functionality. [RELEASE.md](RELEASE.md) separates source-publication gates from service/mobile-distribution gates; [CHANGELOG.md](CHANGELOG.md) records the release scope. CI verifies synchronized package versions, migration metadata and release tooling. No stable tag, license, publication or deployment is implied.
