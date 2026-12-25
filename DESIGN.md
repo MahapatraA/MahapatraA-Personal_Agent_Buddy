@@ -569,33 +569,17 @@ Store source, board, posting ID, company, title, location, official URL, origina
 
 # 21. Job Application Assistant
 
-The initial system should assist rather than blindly submit applications.
+M17 assists preparation without sending applications:
 
 ```text
-Find Job
-   ↓
-Read Job Description
-   ↓
-Compare With User Profile
-   ↓
-Prepare Application
-   ↓
-Show User
-   ↓
-User Approval
-   ↓
-Application Workflow
+Owner-saved job → user-pasted requirements and verified facts
+    → deterministic cover-note template + lexical-overlap checklist
+    → editable, owner-scoped draft → exact review + one-time approval
+    → official job page in system browser → manual submission by user
+    → optional self-reported status
 ```
 
-Stop when encountering:
-- CAPTCHA
-- MFA
-- Unexpected authentication
-- Ambiguous questions
-- Requests for sensitive information
-- Actions outside approved scope
-
-The user remains responsible for final submission.
+No model disclosure, job-page HTML retrieval, employer credentials, background interaction, form autofill or submissions. Requirements and facts are untrusted plain text, not instructions; a possible overlap must be verified manually. The user controls all external steps, including login, MFA, CAPTCHA and form submission. Browser automation remains a distinct future capability requiring permissions and explicit approval.
 
 ---
 
@@ -926,7 +910,7 @@ Implemented M15: native, opt-in on-device English speech recognition (Android 13
 Implemented M16: opt-in authenticated manual searches across up to five operator-configured public Greenhouse/Lever boards, disabled without configuration. Bounded redirect-free HTTP reads, validated hosted URLs, cached coalesced feeds, local title/company/location matching, explicit source completeness, 50-result limit, owner-scoped composite identity and 500-job/30-day persistence. Durable cooldown and revision fence serialize storage and invalidate work after clear/new search. Optional generic FCM push after newly persisted matches, no replay on ambiguous delivery. Mobile search/history/clear and external links with confirmation; no applicant details, description HTML, AI model calls or applications. Cross-board similarity matching, scheduled monitoring and live-provider/device testing remain deferred.
 
 ## M17 — Job Application Assistant
-Prepare applications and support controlled browser workflows with explicit approval.
+Implemented M17: prepare a cover-note template and requirement checklist from user-provided facts and a validated owner-saved job snapshot. Editable private drafts (one per job, cap 40, 30-day retention), separate deletion, revision checks and exact-content-bound hashed one-time review proof (10-minute TTL). Approval authorizes only foreground mobile handoff to the validated official job URL; no data is sent to the employer, no form automation or external submission. User-reported submission is explicitly labeled and terminal. No AI/provider disclosure; richer drafting and controlled external execution remain future work.
 
 ## M18 — Job Monitoring
 Schedule recurring searches and notify about newly discovered relevant jobs.

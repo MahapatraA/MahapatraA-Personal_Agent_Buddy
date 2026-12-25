@@ -35,6 +35,15 @@ export const jobPostingSchema = jobSourceSchema.extend({ key: z.string().max(150
     return u.protocol === 'https:' && host.includes(u.hostname) && u.pathname === path && !u.username && !u.password && !u.port && !u.search && !u.hash;
   } catch { return false; }
 });
+const applicationSchema = z.object({ id: z.uuid(), job: jobPostingSchema, requirements: z.string().min(1).max(2500), facts: z.string().min(1).max(2500),
+  coverNote: z.string().min(1).max(4000), revision: z.uuid(), status: z.enum(['draft', 'handoff_approved', 'submitted_reported']),
+  approvedAt: z.iso.datetime({ offset: true }).nullable(), submittedAt: z.iso.datetime({ offset: true }).nullable(),
+  createdAt: z.iso.datetime({ offset: true }), updatedAt: z.iso.datetime({ offset: true }),
+  comparison: z.array(z.object({ requirement: z.string().max(2500), evidence: z.string().max(2500).nullable(), status: z.enum(['possible_overlap', 'review_needed']) })).max(20) });
+const applicationReviewSchema = z.object({ draft: applicationSchema, token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime({ offset: true }) });
+const applicationHandoffSchema = z.object({ draft: applicationSchema, url: z.string() }).refine(value => value.draft.status === 'handoff_approved' && value.url === value.draft.job.url);
+export type ApplicationDraft = z.infer<typeof applicationSchema>;
+export type ApplicationReview = z.infer<typeof applicationReviewSchema>;
 const discoveryStatusSchema = z.object({ configured: z.boolean(), sources: z.array(jobSourceSchema).max(5) });
 const discoveryResultSchema = z.object({ items: z.array(jobPostingSchema).max(50),
   sources: z.array(jobSourceSchema.extend({ status: z.enum(['available', 'partial', 'unavailable']) })).max(5),
@@ -236,6 +245,26 @@ export class BuddyApi {
   listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(30) }), '/api/briefings'); }
   async clearBriefings() {
     const result = await this.authorized('/api/briefings', 'DELETE');
+    if (!result.ok) throw statusError(result.status);
+  }
+  applications() { return this.get(z.object({ items: z.array(applicationSchema).max(40) }), '/api/applications'); }
+  createApplication(jobKey: string, requirements: string, facts: string) {
+    return this.get(applicationSchema, '/api/applications', 'POST', { jobKey, requirements, facts, consent: true });
+  }
+  editApplication(id: string, revision: string, requirements: string, facts: string, coverNote: string) {
+    return this.get(applicationSchema, '/api/applications/' + encodeURIComponent(id), 'PUT', { revision, requirements, facts, coverNote, consent: true });
+  }
+  reviewApplication(id: string, revision: string) {
+    return this.get(applicationReviewSchema, '/api/applications/' + encodeURIComponent(id) + '/review', 'POST', { revision });
+  }
+  approveApplication(id: string, revision: string, token: string) {
+    return this.get(applicationHandoffSchema, '/api/applications/' + encodeURIComponent(id) + '/approve', 'POST', { revision, token, consent: true });
+  }
+  reportApplicationSubmitted(id: string, revision: string) {
+    return this.get(applicationSchema, '/api/applications/' + encodeURIComponent(id) + '/submitted', 'POST', { revision, consent: true });
+  }
+  async deleteApplications(id?: string) {
+    const result = await this.authorized('/api/applications' + (id ? '/' + encodeURIComponent(id) : ''), 'DELETE');
     if (!result.ok) throw statusError(result.status);
   }
   discoveryStatus() { return this.get(discoveryStatusSchema, '/api/job-discovery/status'); }

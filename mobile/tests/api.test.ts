@@ -239,3 +239,32 @@ describe('job discovery API', () => {
     await expect(f.api.discoverJobs('Engineer', '', false)).rejects.toThrow('Unexpected server response');
   });
 });
+
+describe('application assistant API', () => {
+  const job = { provider: 'greenhouse', board: 'example', company: 'Example', key: 'greenhouse:example:123', title: 'Engineer', location: 'Remote',
+    url: 'https://job-boards.greenhouse.io/example/jobs/123', observedAt: '2031-01-01T00:00:00.000Z' };
+  const draft = { id: conversationId, revision: requestId, job, requirements: 'TypeScript', facts: 'Built an API', coverNote: 'Reviewed cover note',
+    status: 'draft', comparison: [{ requirement: 'TypeScript', evidence: null, status: 'review_needed' }],
+    approvedAt: null, submittedAt: null, createdAt: job.observedAt, updatedAt: job.observedAt };
+  const token = 'x'.repeat(43);
+  it('creates, reviews, and approves exactly the explicit handoff without submitting', async () => {
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      const body = JSON.parse(String(init?.body));
+      if (path === '/api/applications') { expect(body).toEqual({ jobKey: job.key, requirements: draft.requirements, facts: draft.facts, consent: true }); return json(draft, 201); }
+      if (path.endsWith('/review')) { expect(body).toEqual({ revision: requestId }); return json({ draft, token, expiresAt: job.observedAt }); }
+      expect(path).toBe('/api/applications/' + conversationId + '/approve'); expect(body).toEqual({ revision: requestId, token, consent: true });
+      return json({ draft: { ...draft, status: 'handoff_approved' }, url: job.url });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.createApplication(job.key, draft.requirements, draft.facts)).toEqual(draft);
+    expect((await f.api.reviewApplication(draft.id, draft.revision)).token).toBe(token);
+    expect((await f.api.approveApplication(draft.id, draft.revision, token)).url).toBe(job.url);
+    expect(f.fetcher.mock.calls.some(([url]) => String(url).endsWith('/submitted'))).toBe(false);
+  });
+  it('rejects altered or untrusted handoff URLs', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ draft: { ...draft, status: 'handoff_approved' }, url: 'https://evil.invalid/apply' }));
+    await f.api.signIn(user.email, 'password');
+    await expect(f.api.approveApplication(draft.id, draft.revision, token)).rejects.toThrow('Unexpected server response');
+  });
+});
