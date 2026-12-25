@@ -47,3 +47,5 @@ For M14, mock Google OAuth and Calendar API responses. Test scope isolation, one
 For M15, use synthetic text and mocked native voice events. Test permission refusal, unavailable offline recognition, no automatic sending, session exclusivity, cancellation/late events and foreground lifecycle. Rebuild native apps for permission/config changes; device-test both platforms before release. Do not put real recordings or transcripts in fixtures.
 
 For M16, use synthetic public board responses. Test source allowlisting, redirect/URL rejection, bounded responses, incomplete sources, owner isolation, duplicate observations, cooldown, capacity, retention and clear/revision races. Never include real applicant details or poll unapproved boards in tests.
+
+For M17, use synthetic job snapshots and experience text. Test owner isolation, bounded facts, no invented claims, exact review binding, expiry, stale/replayed tokens, concurrent approval, manual-only submission status and deletion. Never test by submitting a real application or using a real résumé.

@@ -85,6 +85,13 @@
       "when": 1798179710749,
       "tag": "0011_job_discovery",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798182113819,
+      "tag": "0012_job_applications",
+      "breakpoints": true
     }
   ]
 }

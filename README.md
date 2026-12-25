@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Job discovery (M16)
+**Stage:** Job application assistant (M17)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), and M16 (job discovery) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), and M17 (job application assistant) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -751,3 +751,24 @@ In the mobile app, open **Discover jobs**, enter a title/company query and optio
 A PostgreSQL composite key (owner, provider/board/post ID) deduplicates within a board; cross-board similarity is not treated as identity. Discovery stores public title/company/location/link and observed/discovered timestamps, not descriptions, applicant data, or raw HTML. Per-user transaction locks enforce a 30-second search cooldown, a 500-job storage cap and a revision fence on clear/newer searches. New matches are inserted atomically; later observations update metadata without counting them as new. History expires 30 days after the last observation (read-time filtering and worker pruning); clear does not bypass cooldown. A per-process global request limit and bounded source cache complement that durable cooldown; use a shared deployment-level rate limiter before scaling replicas.
 
 Optional per-search push consent uses the existing generic FCM notification only after new jobs are persisted; it includes no job title, location, or user query. Ambiguous delivery is reported, not retried. A clear invalidates future storage and pre-delivery checks, but cannot recall a notification already in flight. No recurring searches yet: monitoring/preferences, descriptions/requirements, application drafting and approval-controlled external workflows follow M17/M18. The provider adapters are tested with synthetic responses; live board and native-device validation remain deployment gates.
+
+
+## M17 — Job application assistant
+
+Open **Discover jobs**, save a listing and select **Prepare application**, or open **Job applications** to manage existing drafts. Read the official posting yourself, paste up to 20 job requirements and 20 truthful experience facts (one per line, at most 2,500 characters each), and explicitly save. Buddy generates an editable cover-note template using only those facts and a requirement checklist based on lexical overlap. Overlap is **not** proof of qualification; manually verify every claim. There is no external AI call, automated résumé parsing, retrieval of private memory/email, or employer disclosure. Do not paste passwords, identity documents, financial details or other sensitive data.
+
+Each owner/job has one private draft (40 per user, 30 days from last edit/status change). Drafts store a validated snapshot of a previously saved listing, user-supplied text and the cover note. They survive clearing discovery history intentionally and have their own delete controls; account deletion cascades. Read-time expiry, worker cleanup and transaction locks bound retention and storage. No raw employer page HTML is retrieved.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | /api/applications | Owner's drafts |
+| POST | /api/applications | `{jobKey,requirements,facts,consent:true}` — create template |
+| PUT | /api/applications/:id | `{revision,requirements,facts,coverNote,consent:true}` — edit |
+| POST | /api/applications/:id/review | `{revision}` — exact preview and 10-minute token |
+| POST | /api/applications/:id/approve | `{revision,token,consent:true}` — approve browser handoff |
+| POST | /api/applications/:id/submitted | `{revision,consent:true}` — user reports manual submission |
+| DELETE | /api/applications/:id or /api/applications | Delete one or all private drafts |
+
+An authenticated review returns the exact saved requirements, facts, cover note and official posting URL. A random one-time token is stored as a hash bound to the owner, draft ID, revision and exact content. Edits, new review, deletion, expiry or approval invalidate older proofs. Transactions serialize concurrent approval; stale/mismatched proofs are rejected. The mobile app verifies the returned URL against the reviewed official listing, opens it only after explicit confirmation while foregrounded, and never transfers the draft, prefills forms, uploads documents, submits, bypasses login/CAPTCHA or claims verified delivery. A browser launch is not an application submission; after completing the external process yourself, use **Mark manually submitted** (self-report). An approved handoff can be re-reviewed if browser opening fails. A submitted report is read-only except deletion. Direct job browsing remains available independently from application preparation.
+
+The template/checklist is deterministic and available without an AI key. Live employer links and device handoff need real-device testing; richer model-assisted drafting, browser automation and any future external submission require separate consent, policy and exact-action execution controls. No new provider permissions or credentials.

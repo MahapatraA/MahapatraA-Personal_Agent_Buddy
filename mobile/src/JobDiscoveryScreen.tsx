@@ -3,7 +3,7 @@ import { Alert, Button, Linking, ScrollView, StyleSheet, Switch, Text, TextInput
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type JobDiscoveryResult, type JobDiscoveryStatus, type JobPosting } from './api';
 
-export default function JobDiscoveryScreen({ api }: { api: BuddyApi }) {
+export default function JobDiscoveryScreen({ api, prepare }: { api: BuddyApi; prepare: (jobKey: string, jobTitle: string) => void }) {
   const [status, setStatus] = useState<JobDiscoveryStatus | null>(null);
   const [query, setQuery] = useState(''), [location, setLocation] = useState('');
   const [notify, setNotify] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -29,15 +29,16 @@ export default function JobDiscoveryScreen({ api }: { api: BuddyApi }) {
     const found = await api.discoverJobs(query.trim(), location.trim(), push);
     setResult(found); await load();
   });
-  const clear = () => Alert.alert('Clear discovered job history?', 'This deletes saved job results and invalidates an in-progress search. It does not delete external postings.', [
+  const clear = () => Alert.alert('Clear discovered job history?', 'This deletes saved job results and invalidates an in-progress search. It does not delete separate application drafts or external postings.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: () => void action(async () => {
       await api.clearDiscoveredJobs(); setResult(null); setHistory([]); setNext(null);
     }) }
   ]);
-  const card = (item: JobPosting) => <View key={item.key} style={styles.card}>
+  const card = (item: JobPosting, saved: boolean) => <View key={item.key} style={styles.card}>
     <Text style={styles.heading}>{item.title}</Text>
     <Text>{item.company} · {item.location || 'Location not listed'}</Text>
     <Text>Observed {new Date(item.observedAt).toLocaleString()} · {item.provider}</Text>
+    {saved && <Button title="Prepare application" disabled={busy} onPress={() => prepare(item.key, item.title)} />}
     <Button title="Open official job posting" onPress={() => Alert.alert('Open external job page?', 'The listing may have changed or closed. Buddy will not submit an application.', [
       { text: 'Cancel', style: 'cancel' }, { text: 'Open', onPress: () => void Linking.openURL(item.url).catch(() => setError('Unable to open job posting.')) }
     ])} />
@@ -59,13 +60,13 @@ export default function JobDiscoveryScreen({ api }: { api: BuddyApi }) {
       {result.notification === 'accepted' && <Text>Push accepted by FCM.</Text>}
       {result.notification === 'unconfirmed' && <Text>Push delivery not confirmed.</Text>}
       {!result.items.length && <Text>{result.sources.every(s => s.status === 'available') ? 'No matching listings found.' : 'No matches returned; some sources were incomplete or unavailable.'}</Text>}
-      {result.items.map(card)}
+      {result.items.map(item => card(item, history.some(saved => saved.key === item.key)))}
     </>}
     <Text style={styles.heading}>Saved history</Text>
     <Text>Previously observed listings, not verified as still open.</Text>
     <Button title="Refresh history" disabled={busy} onPress={() => void action(async () => { await load(); setStatus(await api.discoveryStatus()); })} />
     {!busy && !error && !history.length && <Text>No saved listings.</Text>}
-    {history.map(card)}
+    {history.map(item => card(item, true))}
     {next !== null && <Button title="Load more" disabled={busy} onPress={() => void action(() => load(next))} />}
     <Button title="Clear history" disabled={busy} onPress={clear} />
   </ScrollView>;
