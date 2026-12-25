@@ -142,7 +142,7 @@ describe('notification API', () => {
 
 describe('daily briefings', () => {
   it('sends explicit consent and validates authenticated history', async () => {
-    const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false };
+    const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false, includeGmail: true, includeCalendar: false };
     const f = fixture((path, init) => {
       if (path.endsWith('/login')) return json({ user, ...pair(1) });
       expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
@@ -194,5 +194,27 @@ describe('action approvals', () => {
     const [row] = (await f.api.listApprovals()).items;
     expect(row.payload).toEqual(preview.payload);
     expect((await f.api.decideApproval(row.id, row.fingerprint, 'approve')).status).toBe('executed');
+  });
+});
+
+describe('Google Calendar', () => {
+  it('requires a safe read-only Calendar authorization URL and authenticated paginated events', async () => {
+    const event = { id: 'e1', title: 'Meeting', start: '2031-01-02T09:00:00Z', end: '2031-01-02T10:00:00Z', allDay: false };
+    const scope = 'https://www.googleapis.com/auth/calendar.events.owned.readonly';
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      if (path.endsWith('/start')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ consent: true });
+        return json({ authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ scope }) });
+      }
+      return json({ items: [event], nextPageToken: 'next' });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(new URL(await f.api.calendarStart()).searchParams.get('scope')).toBe(scope);
+    expect(await f.api.calendarEvents(event.start, event.end, 'page token')).toEqual({ items: [event], nextPageToken: 'next' });
+    const url = new URL(String(f.fetcher.mock.calls.at(-1)?.[0]));
+    expect(url.searchParams.get('pageToken')).toBe('page token');
+    expect(url.searchParams.get('from')).toBe(event.start);
   });
 });

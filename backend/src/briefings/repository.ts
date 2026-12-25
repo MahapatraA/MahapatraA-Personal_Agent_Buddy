@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, lte } from 'drizzle-orm';
-import { getDatabase, type Database } from '../db/client';
-import { backgroundJobs, briefingPreferences, dailyBriefings, googleConnections, users, type BriefingEmail } from '../db/schema';
+import { getDatabase, type Database, type Transaction } from '../db/client';
+import { backgroundJobs, briefingPreferences, dailyBriefings, googleConnections, calendarConnections, users, type BriefingEmail } from '../db/schema';
+import type { CalendarEvent } from '../integrations/calendar/client';
 import type { BackgroundJob } from '../jobs/repository';
 import { HttpError } from '../errors/http-error';
 import { localDate, nextRun } from './schedule';
 
-type Settings = { enabled: boolean; time: string; timezone: string; push: boolean };
-const defaults: Settings = { enabled: false, time: '08:00', timezone: 'UTC', push: false };
+type Settings = { enabled: boolean; time: string; timezone: string; push: boolean; includeGmail?: boolean; includeCalendar?: boolean };
+const defaults = { enabled: false, time: '08:00', timezone: 'UTC', push: false, includeGmail: true, includeCalendar: false };
 const publicSettings = (row?: typeof briefingPreferences.$inferSelect) => row ?
-  { enabled: row.enabled, time: row.time, timezone: row.timezone, push: row.push, nextRunAt: row.nextRunAt } : { ...defaults, nextRunAt: null };
+  { enabled: row.enabled, time: row.time, timezone: row.timezone, push: row.push, includeGmail: row.includeGmail, includeCalendar: row.includeCalendar, nextRunAt: row.nextRunAt } : { ...defaults, nextRunAt: null };
 export class BriefingRepository {
   constructor(private readonly database: () => Database = getDatabase) {}
   async settings(userId: string) {
@@ -20,11 +21,19 @@ export class BriefingRepository {
     return this.database().transaction(async tx => {
       const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
       if (!user) throw new HttpError(401, 'Authentication required.');
+      const includeGmail = input.includeGmail ?? true, includeCalendar = input.includeCalendar ?? false;
       if (input.enabled) {
-        const [connection] = await tx.select({ id: googleConnections.userId }).from(googleConnections).where(eq(googleConnections.userId, userId));
-        if (!connection) throw new HttpError(409, 'Connect Google first.');
+        if (!includeGmail && !includeCalendar) throw new HttpError(400, 'Select at least one briefing source.');
+        if (includeGmail) {
+          const [connection] = await tx.select({ id: googleConnections.userId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+          if (!connection) throw new HttpError(409, 'Connect Gmail first.');
+        }
+        if (includeCalendar) {
+          const [connection] = await tx.select({ id: calendarConnections.userId }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
+          if (!connection) throw new HttpError(409, 'Connect Calendar first.');
+        }
       }
-      const values = { ...input, revision: randomUUID(), nextRunAt: input.enabled ? nextRun(input.time, input.timezone, now) : null };
+      const values = { ...input, includeGmail, includeCalendar, revision: randomUUID(), nextRunAt: input.enabled ? nextRun(input.time, input.timezone, now) : null };
       const [row] = await tx.insert(briefingPreferences).values({ userId, ...values }).onConflictDoUpdate({ target: briefingPreferences.userId, set: values }).returning();
       await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: now }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
       return publicSettings(row);
@@ -53,9 +62,9 @@ export class BriefingRepository {
     if (!row) return null;
     const day = localDate(row.timezone, job.scheduledAt);
     if (job.scheduleKey !== 'briefing-' + row.userId + '-' + day + '-' + row.revision) return null;
-    return { day, revision: row.revision, push: row.push };
+    return { day, revision: row.revision, push: row.push, includeGmail: row.includeGmail, includeCalendar: row.includeCalendar };
   }
-  async store(job: BackgroundJob, setting: { day: string; revision: string }, data: { sourceStatus: 'available' | 'unavailable'; emails: BriefingEmail[]; truncated: boolean }, now: Date) {
+  async store(job: BackgroundJob, setting: { day: string; revision: string }, data: { sourceStatus: 'available' | 'unavailable' | 'not_requested'; emails: BriefingEmail[]; truncated: boolean; calendarStatus?: 'available' | 'unavailable' | 'not_requested'; events?: CalendarEvent[]; calendarTruncated?: boolean }, now: Date) {
     return this.database().transaction(async tx => {
       if (!job.userId) return false;
       const [pref] = await tx.select().from(briefingPreferences).where(and(eq(briefingPreferences.userId, job.userId), eq(briefingPreferences.enabled, true), eq(briefingPreferences.revision, setting.revision))).for('update');
@@ -68,7 +77,7 @@ export class BriefingRepository {
     });
   }
   async list(userId: string) {
-    return this.database().select({ localDate: dailyBriefings.localDate, generatedAt: dailyBriefings.generatedAt, sourceStatus: dailyBriefings.sourceStatus, emails: dailyBriefings.emails, truncated: dailyBriefings.truncated })
+    return this.database().select({ localDate: dailyBriefings.localDate, generatedAt: dailyBriefings.generatedAt, sourceStatus: dailyBriefings.sourceStatus, emails: dailyBriefings.emails, truncated: dailyBriefings.truncated, calendarStatus: dailyBriefings.calendarStatus, events: dailyBriefings.events, calendarTruncated: dailyBriefings.calendarTruncated })
       .from(dailyBriefings).where(eq(dailyBriefings.userId, userId)).orderBy(desc(dailyBriefings.localDate)).limit(30);
   }
   async clear(userId: string) {
@@ -81,4 +90,15 @@ export class BriefingRepository {
     });
   }
   async prune(now: Date) { await this.database().delete(dailyBriefings).where(lte(dailyBriefings.generatedAt, new Date(now.getTime() - 30 * 86400000))); }
+}
+
+/** Call while holding the user lock during OAuth disconnect. Invalidate an in-flight snapshot. */
+export async function disableBriefingSource(tx: Transaction, userId: string, source: 'gmail' | 'calendar', now = new Date()) {
+  const [row] = await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId, userId)).for('update');
+  if (!row || !(source === 'gmail' ? row.includeGmail : row.includeCalendar)) return;
+  const includeGmail = source === 'gmail' ? false : row.includeGmail;
+  const includeCalendar = source === 'calendar' ? false : row.includeCalendar;
+  const enabled = row.enabled && (includeGmail || includeCalendar);
+  await tx.update(briefingPreferences).set({ includeGmail, includeCalendar, enabled, nextRunAt: enabled ? row.nextRunAt : null, revision: randomUUID() }).where(eq(briefingPreferences.userId, userId));
+  await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: now }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
 }

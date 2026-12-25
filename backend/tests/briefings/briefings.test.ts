@@ -26,12 +26,12 @@ describe('briefing scheduling', () => {
   });
   it('uses only selected headers and sends a fixed update only after persistence', async () => {
     const repo = new BriefingRepository();
-    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true });
+    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true, includeGmail: true, includeCalendar: false });
     const store = vi.spyOn(repo, 'store').mockResolvedValue(true);
     const gmail = { search: vi.fn().mockResolvedValue({ items: [{ id: 'a', from: 'x', subject: 'hello', date: 'today', text: 'private body', snippet: 'private snippet' }], nextPageToken: 'more' }) };
     const notifications = { sendUpdate: vi.fn().mockResolvedValue({ attempted: 1, accepted: 1 }) };
     expect(await new BriefingService(repo, gmail, notifications, () => now).run(job)).toBe('completed');
-    expect(store.mock.calls[0][2]).toEqual({ sourceStatus: 'available', emails: [{ id: 'a', from: 'x', subject: 'hello', date: 'today' }], truncated: true });
+    expect(store.mock.calls[0][2]).toEqual({ sourceStatus: 'available', emails: [{ id: 'a', from: 'x', subject: 'hello', date: 'today' }], truncated: true, calendarStatus: 'not_requested', events: [], calendarTruncated: false });
     expect(notifications.sendUpdate).toHaveBeenCalledWith(userId);
     expect(gmail.search.mock.calls[0][0]).toBe(userId);
     store.mockResolvedValue(false);
@@ -47,13 +47,13 @@ describe('briefing scheduling', () => {
     const service = new BriefingService(repo, gmail, notifications, () => now);
     expect(await service.run(job)).toBe('failed');
     expect(gmail.search).not.toHaveBeenCalled();
-    active.mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: false });
+    active.mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: false, includeGmail: true, includeCalendar: false });
     expect(await service.run(job)).toBe('completed');
     expect(store.mock.calls[0][2]).toMatchObject({ sourceStatus: 'unavailable', emails: [] });
     expect(notifications.sendUpdate).not.toHaveBeenCalled();
   });
   it('requires auth, strict settings, consent and connected Gmail', async () => {
-    const repo = new BriefingRepository(), settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false };
+    const repo = new BriefingRepository(), settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false, includeGmail: true, includeCalendar: false };
     const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, nextRunAt: now });
     const google = { status: vi.fn().mockResolvedValue({ configured: true, connected: false, email: null }) };
     const app = express(); app.use(express.json()); app.use('/briefings', createBriefingsRouter(repo, () => true, google)); app.use(errorHandler);
