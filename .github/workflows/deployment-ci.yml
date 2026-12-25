@@ -32,11 +32,16 @@ jobs:
           docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml exec -T api node -e "if (process.getuid() === 0) process.exit(1)"
           docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml run --rm migrate
           node scripts/smoke-deployment.mjs
-      - name: Proxy routing smoke (local HTTP only)
+      - name: Proxy routing smoke (verified local HTTPS)
         run: |
-          docker run -d --name buddy-ci-proxy --network buddy-ci_default -p 127.0.0.1:13001:80 --env BUDDY_DOMAIN=http://localhost --volume "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine
-          curl --fail --retry 5 --retry-connrefused http://localhost:13001/api/health
-          test "$(curl -sS -o /dev/null -w "%{http_code}" http://localhost:13001/internal/metrics)" = 404
+          docker run -d --name buddy-ci-proxy --network buddy-ci_default -p 127.0.0.1:13001:443 --env BUDDY_DOMAIN=localhost --volume "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine
+          for attempt in $(seq 1 20); do
+            if docker cp buddy-ci-proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/buddy-caddy-root.crt" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          test -s "$RUNNER_TEMP/buddy-caddy-root.crt"
+          curl --fail --retry 5 --retry-all-errors --cacert "$RUNNER_TEMP/buddy-caddy-root.crt" https://localhost:13001/api/health
+          test "$(curl -sS --cacert "$RUNNER_TEMP/buddy-caddy-root.crt" -o /dev/null -w "%{http_code}" https://localhost:13001/internal/metrics)" = 404
       - name: Logs on failure
         if: failure()
         run: docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml logs --no-color

@@ -1,4 +1,4 @@
-{$BUDDY_DOMAIN} {
+https://{$BUDDY_DOMAIN} {
 	# Only the public API is exposed. Never forward internal metrics or arbitrary paths.
 	@api path /api/*
 	handle @api {

@@ -53,7 +53,7 @@ cp docker/migration.env.example .env.migrate
 
 Edit the files locally; never commit or print their contents. Set:
 
-- `BUDDY_IMAGE` to the reviewed tag above and `BUDDY_DOMAIN` to the real DNS name.
+- `BUDDY_IMAGE` to the reviewed tag above and `BUDDY_DOMAIN` to the real DNS name (hostname only, no scheme or path).
 - `DATABASE_URL` in both files to the **same** database, using the appropriate role and a URL ending in `?sslmode=verify-full`. Percent-encode user/password URL components. Use single-quoted dotenv values when needed to avoid interpolation.
 - `JWT_SECRET` in the runtime file to an independent random secret (e.g. generate with `openssl rand -hex 32`). Keep encryption keys independent and securely backed up.
 - For automation, set `JOBS_ENABLED=true`, a password-authenticated `rediss://` URL, and a unique `JOBS_PREFIX`. Start with the jobs profile. Otherwise leave jobs disabled and omit the profile.
@@ -83,4 +83,4 @@ This topology intentionally keeps one API instance with process-local rate limit
 
 ## CI smoke verification
 
-[Deployment CI](.github/workflows/deployment-ci.yml) validates the production configuration and Caddyfile, builds and starts the disposable local stack, verifies the image is non-root, reruns migrations and uses real HTTP/auth/PostgreSQL/Redis worker execution. Synthetic reminders cannot send live FCM notifications; the worker must record the expected failed delivery exactly once. CI destroys only its own disposable volumes.
+[Deployment CI](.github/workflows/deployment-ci.yml) validates the production configuration and Caddyfile, builds and starts the disposable local stack, verifies the image is non-root, reruns migrations and uses real HTTP/auth/PostgreSQL/Redis worker execution. It also exercises Caddy with a verified local HTTPS certificate and checks that internal metrics are blocked. Synthetic reminders cannot send live FCM notifications; the worker must record the expected failed delivery exactly once. CI destroys only its own disposable volumes.

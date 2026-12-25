@@ -1,4 +1,5 @@
 # Single-host ingress/API/worker; production stores are external TLS services.
+name: buddy-production
 x-runtime: &runtime
   image: ${BUDDY_IMAGE:?Set a reviewed backend image tag or digest}
   init: true
