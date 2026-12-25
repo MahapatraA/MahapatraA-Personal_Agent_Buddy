@@ -12,6 +12,7 @@ import { EmailIntelligenceService } from './integrations/email-intelligence/serv
 import { GoogleService } from './integrations/google/service';
 import { createNotificationRouter } from './routes/notification.routes';
 import { NotificationService } from './integrations/notifications/service';
+import { createDiscoveryRouter } from './routes/discovery.routes';
 import { createJobsRouter } from './routes/jobs.routes';
 import { createBriefingsRouter } from './routes/briefings.routes';
 import { createMemoryRouter } from './routes/memory.routes';
@@ -35,6 +36,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/approvals', createApprovalsRouter());
   app.use('/api/memory', createMemoryRouter());
   app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService, calendar));
+  app.use('/api/job-discovery', createDiscoveryRouter());
   app.use('/api/jobs', createJobsRouter());
   app.use(notFoundHandler);
   app.use(errorHandler);

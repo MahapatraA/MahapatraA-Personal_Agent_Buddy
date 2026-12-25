@@ -553,45 +553,17 @@ Consequential calendar changes should follow the approval policy.
 
 # 20. Job Discovery
 
-Buddy should eventually search permitted:
-- Company career pages
-- Job boards
-- Other job sources
-
-Flow:
+M16 uses administrator-configured, permitted Greenhouse and Lever public feeds. No arbitrary network targets or web scraping.
 
 ```text
-User Preferences
-      ↓
-Job Search Agent
-      ↓
-Search Tools
-      ↓
-Normalize
-      ↓
-Deduplicate
-      ↓
-Filter
-      ↓
-Notify User
+Authenticated user query + consent
+    → configured public feeds (bounded, cached; no user data)
+    → validate source and official URL → normalize → filter locally
+    → deduplicate by owner / provider / board / posting ID
+    → revision-fenced PostgreSQL persistence → optional generic push
 ```
 
-Store:
-
-```text
-company
-title
-location
-url
-job_id
-source
-description
-requirements
-discovered_at
-status
-```
-
-Only report job availability based on actual source data.
+Store source, board, posting ID, company, title, location, official URL, original observation time and discovery timestamp. Preserve only metadata; no descriptions, requirements, raw HTML or applicant details. A source may be incomplete or unavailable, and a historical observation does not verify current availability. Scheduled monitoring and application workflows are later milestones.
 
 ---
 
@@ -951,7 +923,7 @@ Implemented M14 read-only foundation. Dedicated Google Cloud project/client/key 
 Implemented M15: native, opt-in on-device English speech recognition (Android 13+ and compatible iOS, no cloud fallback); short single utterances, editable transcript, existing authenticated Chat API and unchanged action/memory opt-ins. Explicit system TTS confirmation with bounded latest-response text and disclosure of possible speech-engine network processing. Shared native-session state machine rejects overlap, cancels on background/navigation, fences late recognition events and bounds capture/playback. No server audio handling, database changes, automatic message sends or background listening. Native-device speech quality, permission and lifecycle checks remain release gates.
 
 ## M16 — Job Discovery
-Add job search, normalization, deduplication, storage, and notifications.
+Implemented M16: opt-in authenticated manual searches across up to five operator-configured public Greenhouse/Lever boards, disabled without configuration. Bounded redirect-free HTTP reads, validated hosted URLs, cached coalesced feeds, local title/company/location matching, explicit source completeness, 50-result limit, owner-scoped composite identity and 500-job/30-day persistence. Durable cooldown and revision fence serialize storage and invalidate work after clear/new search. Optional generic FCM push after newly persisted matches, no replay on ambiguous delivery. Mobile search/history/clear and external links with confirmation; no applicant details, description HTML, AI model calls or applications. Cross-board similarity matching, scheduled monitoring and live-provider/device testing remain deferred.
 
 ## M17 — Job Application Assistant
 Prepare applications and support controlled browser workflows with explicit approval.

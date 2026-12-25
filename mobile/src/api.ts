@@ -22,6 +22,28 @@ const memorySchema = z.object({ id: z.uuid(), title: z.string().min(1).max(80), 
 const memoryListSchema = z.object({ items: z.array(memorySchema).max(100) });
 export type Memory = z.infer<typeof memorySchema>;
 export type MemoryInput = { title: string; content: string };
+const jobSourceSchema = z.object({ provider: z.enum(['greenhouse', 'lever']), board: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/), company: z.string().min(1).max(100) });
+export const jobPostingSchema = jobSourceSchema.extend({ key: z.string().max(150), title: z.string().min(1).max(300),
+  location: z.string().max(300), url: z.string().max(2048), observedAt: z.iso.datetime({ offset: true }) }).refine(posting => {
+  try {
+    const [provider, board, id, ...rest] = posting.key.split(':');
+    if (rest.length || provider !== posting.provider || board !== posting.board ||
+      !(provider === 'greenhouse' ? /^\d+$/.test(id ?? '') : z.uuid().safeParse(id).success)) return false;
+    const u = new URL(posting.url);
+    const host = provider === 'greenhouse' ? ['boards.greenhouse.io', 'job-boards.greenhouse.io'] : ['jobs.lever.co'];
+    const path = provider === 'greenhouse' ? '/' + board + '/jobs/' + id : '/' + board + '/' + id;
+    return u.protocol === 'https:' && host.includes(u.hostname) && u.pathname === path && !u.username && !u.password && !u.port && !u.search && !u.hash;
+  } catch { return false; }
+});
+const discoveryStatusSchema = z.object({ configured: z.boolean(), sources: z.array(jobSourceSchema).max(5) });
+const discoveryResultSchema = z.object({ items: z.array(jobPostingSchema).max(50),
+  sources: z.array(jobSourceSchema.extend({ status: z.enum(['available', 'partial', 'unavailable']) })).max(5),
+  truncated: z.boolean(), newCount: z.number().int().min(0).max(50), storageFull: z.boolean(),
+  notification: z.enum(['not_requested', 'no_new_jobs', 'accepted', 'unconfirmed']) });
+const discoveryHistorySchema = z.object({ items: z.array(jobPostingSchema).max(50), nextOffset: z.number().int().min(0).max(500).nullable() });
+export type JobPosting = z.infer<typeof jobPostingSchema>;
+export type JobDiscoveryResult = z.infer<typeof discoveryResultSchema>;
+export type JobDiscoveryStatus = z.infer<typeof discoveryStatusSchema>;
 const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean() });
 const calendarEventSchema = z.object({ id: z.string(), title: z.string().max(200), start: z.string(), end: z.string(), allDay: z.boolean() });
 const calendarPageSchema = z.object({ items: z.array(calendarEventSchema).max(10), nextPageToken: z.string().nullable() });
@@ -214,6 +236,13 @@ export class BuddyApi {
   listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(30) }), '/api/briefings'); }
   async clearBriefings() {
     const result = await this.authorized('/api/briefings', 'DELETE');
+    if (!result.ok) throw statusError(result.status);
+  }
+  discoveryStatus() { return this.get(discoveryStatusSchema, '/api/job-discovery/status'); }
+  discoverJobs(query: string, location: string, notify: boolean) { return this.get(discoveryResultSchema, '/api/job-discovery/search', 'POST', { query, location, notify, consent: true }, 30000); }
+  discoveredJobs(offset = 0) { return this.get(discoveryHistorySchema, '/api/job-discovery?offset=' + offset); }
+  async clearDiscoveredJobs() {
+    const result = await this.authorized('/api/job-discovery', 'DELETE');
     if (!result.ok) throw statusError(result.status);
   }
   calendarStatus() { return this.get(calendarStatusSchema, '/api/integrations/calendar/status'); }
