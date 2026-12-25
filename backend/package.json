@@ -20,7 +20,7 @@
     "worker": "node dist/worker.js"
   },
   "dependencies": {
-    "argon2": "^0.45.1",
+    "argon2": "^0.45.3",
     "bullmq": "^6.9.1",
     "dotenv": "^18.0.1",
     "drizzle-orm": "^0.45.2",
