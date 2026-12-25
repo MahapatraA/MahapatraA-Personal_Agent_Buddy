@@ -101,7 +101,7 @@ describe('Google OAuth and read-only Gmail', () => {
     const app = createApp(undefined, service);
     expect((await request(app).get('/api/integrations/google/status')).status).toBe(401);
     expect((await request(app).delete('/api/integrations/google/connection')).status).toBe(401);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).get('/api/integrations/google/status').set('Authorization', auth)).status).toBe(200);
     expect(status).toHaveBeenCalledWith(userId);
     const invalid = await request(app).get('/api/integrations/google/callback?state=bad&code=x');

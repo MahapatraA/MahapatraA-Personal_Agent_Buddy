@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
@@ -194,8 +195,20 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
       expect(response.status).toBe(401);
     });
 
+    it('rejects missing, unrelated and expired session families', async () => {
+      const a = await registerUser(), b = await registerUser();
+      const other = await findRefreshTokenByHash(getDatabase(), hashRefreshToken(b.refreshToken));
+      const legacy = jwt.sign({ sub: a.userId }, getJwtSecret(), { algorithm: 'HS256', issuer: 'buddy', audience: 'buddy-api', expiresIn: 60 });
+      const wrongFamily = signAccessToken(a.userId, other!.familyId);
+      const expiredFamily = randomUUID();
+      await getDatabase().insert(refreshTokens).values({ userId: a.userId, familyId: expiredFamily, tokenHash: randomUUID(), expiresAt: new Date(0) });
+      for (const token of [legacy, wrongFamily, signAccessToken(a.userId, expiredFamily), signAccessToken(a.userId, randomUUID())]) {
+        expect((await request(app).get('/api/conversations').set('Authorization', 'Bearer ' + token)).status).toBe(401);
+      }
+    });
+
     it('rejects a token for a user that no longer exists', async () => {
-      const orphan = signAccessToken('99999999-9999-4999-8999-999999999999');
+      const orphan = signAccessToken('99999999-9999-4999-8999-999999999999', randomUUID());
 
       const response = await request(app)
         .get('/api/auth/me')
@@ -256,6 +269,7 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
 
       expect(oldRecord?.revokedAt).not.toBeNull();
       expect(newRecord?.revokedAt).toBeNull();
+      expect((await request(app).get('/api/auth/me').set('Authorization', 'Bearer ' + account.accessToken)).status).toBe(200);
 
       const reuse = await request(app)
         .post('/api/auth/refresh')
@@ -265,6 +279,9 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
       const successor = await request(app).post('/api/auth/refresh')
         .send({ refreshToken: rotated.body.refreshToken });
       expect(successor.status).toBe(401);
+      for (const token of [account.accessToken, rotated.body.accessToken]) {
+        expect((await request(app).get('/api/conversations').set('Authorization', 'Bearer ' + token)).status).toBe(401);
+      }
       expect(newRecord?.familyId).toBe(oldRecord?.familyId);
       expect(newRecord?.expiresAt).toEqual(oldRecord?.expiresAt);
     });
@@ -354,6 +371,8 @@ describe.runIf(Boolean(databaseUrl))('Auth API', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.message).toBe('Logged out successfully');
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect((await request(app).get('/api/conversations').set('Authorization', 'Bearer ' + account.accessToken)).status).toBe(401);
     });
 
     it('is idempotent for repeated and unknown tokens', async () => {

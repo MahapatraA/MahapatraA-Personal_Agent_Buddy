@@ -6,7 +6,7 @@ import { createApp } from '../../src/app';
 import { ChatService } from '../../src/services/chat.service';
 import type { AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { approvals, backgroundJobs, users } from '../../src/db/schema';
+import { approvals, backgroundJobs, users, refreshTokens } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
 import { MemoryRepository } from '../../src/memory/repository';
 import { ApprovalRepository } from '../../src/approvals/repository';
@@ -17,7 +17,9 @@ const metrics = { providerCalls: 1, toolCalls: 1, inputTokens: null, outputToken
 async function account() {
   const userId = randomUUID(); ids.push(userId);
   await getDatabase().insert(users).values({ id: userId, email: userId + '@example.org', passwordHash: 'test' });
-  return { userId, auth: 'Bearer ' + signAccessToken(userId) };
+  const familyId = randomUUID();
+  await getDatabase().insert(refreshTokens).values({ userId, familyId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 3600000) });
+  return { userId, auth: 'Bearer ' + signAccessToken(userId, familyId) };
 }
 async function run(userId: string, allowActions = true) {
   const db = getDatabase(), conversation = await createConversation(db, userId);

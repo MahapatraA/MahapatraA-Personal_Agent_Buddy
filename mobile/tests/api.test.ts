@@ -72,6 +72,46 @@ describe('mobile API', () => {
     expect(f.saved()).toBeNull();
     await expect(f.api.me()).rejects.toThrow();
   });
+  it('serializes sign-in and logout and revokes a late-issued session', async () => {
+    let release!: (value: Response) => void;
+    const issued = new Promise<Response>(resolve => { release = resolve; });
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return issued;
+      if (path.endsWith('/logout')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ refreshToken: 'refresh1' });
+        return json({});
+      }
+      return json({ user });
+    });
+    const signIn = f.api.signIn(user.email, 'password');
+    const cancelled = expect(signIn).rejects.toThrow('Sign-in cancelled');
+    await expect(f.api.signIn(user.email, 'password')).rejects.toThrow('already active');
+    const logout = f.api.logout();
+    const again = f.api.logout();
+    release(json({ user, ...pair(1) }));
+    await cancelled;
+    expect(await logout).toBe(true);
+    expect(await again).toBe(true);
+    expect(f.saved()).toBeNull();
+    expect(f.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/logout'))).toHaveLength(1);
+    await expect(f.api.me()).rejects.toThrow();
+  });
+  it('revokes the server session even when secure storage deletion fails', async () => {
+    const fetcher = vi.fn(async (url: string | URL | Request) => String(url).endsWith('/login') ? json({ user, ...pair(1) }) : json({}));
+    const store: TokenStore = { read: async () => null, write: async () => {}, clear: async () => { throw Error('storage unavailable'); } };
+    const api = new BuddyApi('https://buddy.example', store, vi.fn(), fetcher as typeof fetch);
+    await api.signIn(user.email, 'password');
+    await expect(api.logout()).rejects.toThrow('Secure storage could not be cleared');
+    expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/logout'))).toBe(true);
+    await expect(api.me()).rejects.toThrow();
+  });
+  it('revokes a restored family if loading the account fails', async () => {
+    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : path.endsWith('/logout') ? json({}) : path.endsWith('/login') ? json({ user, ...pair(3) }) : json({}, 503), 'refresh1');
+    await expect(f.api.restore()).rejects.toThrow();
+    expect(f.saved()).toBeNull();
+    expect(f.fetcher.mock.calls.some(([url]) => String(url).endsWith('/logout'))).toBe(true);
+    expect(await f.api.signIn(user.email, 'password')).toEqual(user);
+  });
   it('rejects malformed successful responses', async () => {
     const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ items: ['invalid'], nextOffset: null }));
     await f.api.signIn(user.email, 'password');

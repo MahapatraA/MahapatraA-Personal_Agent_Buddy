@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../db/client';
 import { NewRefreshToken, RefreshToken, refreshTokens, notificationDevices } from '../db/schema';
 
@@ -44,4 +44,12 @@ export async function revokeRefreshFamily(db: DatabaseExecutor, familyId: string
   await db.update(refreshTokens).set({ revokedAt: now })
     .where(and(eq(refreshTokens.familyId, familyId), isNull(refreshTokens.revokedAt)));
   await db.delete(notificationDevices).where(eq(notificationDevices.familyId, familyId));
+}
+
+/** The family remains valid across rotation only while a live successor exists. */
+export async function hasActiveRefreshFamily(db: DatabaseExecutor, userId: string, familyId: string, now: Date): Promise<boolean> {
+  const [record] = await db.select({ id: refreshTokens.id }).from(refreshTokens)
+    .where(and(eq(refreshTokens.userId, userId), eq(refreshTokens.familyId, familyId),
+      isNull(refreshTokens.revokedAt), gt(refreshTokens.expiresAt, now))).limit(1);
+  return record !== undefined;
 }

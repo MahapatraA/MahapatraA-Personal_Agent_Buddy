@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { describe, expect, it } from 'vitest';
 import { getJwtSecret, signAccessToken, verifyAccessToken } from '../../src/utils/jwt';
@@ -6,16 +7,16 @@ const USER_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('access tokens', () => {
   it('signs a JWT whose subject is the user id', () => {
-    const token = signAccessToken(USER_ID);
+    const token = signAccessToken(USER_ID, randomUUID());
 
     expect(token.split('.')).toHaveLength(3);
     expect(verifyAccessToken(token).sub).toBe(USER_ID);
   });
 
   it('includes only the required identity claims', () => {
-    const payload = verifyAccessToken(signAccessToken(USER_ID));
+    const payload = verifyAccessToken(signAccessToken(USER_ID, randomUUID()));
 
-    expect(Object.keys(payload).sort()).toEqual(['aud', 'exp', 'iat', 'iss', 'sub']);
+    expect(Object.keys(payload).sort()).toEqual(['aud', 'exp', 'iat', 'iss', 'sid', 'sub']);
   });
 
   it('rejects a token signed with a different secret', () => {

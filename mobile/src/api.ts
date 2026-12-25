@@ -133,6 +133,8 @@ export class BuddyApi {
   private refresh: string | null = null;
   private flight: Promise<void> | null = null;
   private closing = false;
+  private opening: Promise<unknown> | null = null;
+  private logoutFlight: Promise<boolean> | null = null;
   private epoch = 0;
   constructor(private readonly base: string, private readonly store: TokenStore,
     private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch) {}
@@ -168,12 +170,23 @@ export class BuddyApi {
     this.access = pair.accessToken;
     this.refresh = pair.refreshToken;
   }
+  private async open<T>(work: () => Promise<T>): Promise<T> {
+    if (this.opening || this.closing || this.access || this.refresh) throw new ApiError(409, 'A session operation is already active.');
+    const operation = work();
+    this.opening = operation;
+    try { return await operation; } finally { if (this.opening === operation) this.opening = null; }
+  }
   async signIn(email: string, password: string, register = false): Promise<Account> {
-    const result = await this.raw(register ? '/api/auth/register' : '/api/auth/login', 'POST', { email, password });
-    if (!result.ok) throw statusError(result.status);
-    const session = validate(sessionSchema, result.value);
-    await this.save(session);
-    return session.user;
+    return this.open(async () => {
+      const result = await this.raw(register ? '/api/auth/register' : '/api/auth/login', 'POST', { email, password });
+      if (!result.ok) throw statusError(result.status);
+      const session = validate(sessionSchema, result.value);
+      // Logout waits for this operation and revokes the newly issued family, even if
+      // the response arrives after the user requested sign-out.
+      await this.save(session);
+      if (this.closing) throw new ApiError(401, 'Sign-in cancelled.');
+      return session.user;
+    });
   }
   private async rotate() {
     if (this.flight) return this.flight;
@@ -193,20 +206,41 @@ export class BuddyApi {
     try { await this.flight; } finally { this.flight = null; }
   }
   async restore(): Promise<Account | null> {
-    this.refresh = await this.store.read();
-    if (!this.refresh) return null;
-    await this.rotate();
-    return this.me();
+    return this.open(async () => {
+      this.refresh = await this.store.read();
+      if (!this.refresh) return null;
+      if (this.closing) throw new ApiError(401, 'Session restore cancelled.');
+      try {
+        await this.rotate();
+        return await this.me();
+      } catch (error) {
+        // A failed account lookup after a successful rotation must not leave a hidden
+        // active session that prevents another sign-in. Logout takes ownership if pending.
+        if (!this.closing && this.refresh) {
+          const token = this.refresh;
+          try { await this.clear(); } finally { await this.raw('/api/auth/logout', 'POST', { refreshToken: token }).catch(() => undefined); }
+        }
+        throw error;
+      }
+    });
   }
   async logout(): Promise<boolean> {
+    if (this.logoutFlight) return this.logoutFlight;
     this.closing = true;
-    try {
+    this.epoch++;
+    const operation = (async () => {
+      if (this.opening) await this.opening.catch(() => undefined);
       if (this.flight) await this.flight.catch(() => undefined);
       const token = this.refresh;
-      await this.clear();
-      if (!token) return true;
-      return (await this.raw('/api/auth/logout', 'POST', { refreshToken: token }).catch(() => null))?.ok === true;
-    } finally { this.closing = false; }
+      let storageFailed = false;
+      try { await this.clear(); } catch { storageFailed = true; }
+      const revoked = !token || (await this.raw('/api/auth/logout', 'POST', { refreshToken: token }).catch(() => null))?.ok === true;
+      // Attempt server revocation even if the device storage provider is unavailable.
+      if (storageFailed) throw new ApiError(0, 'Secure storage could not be cleared.');
+      return revoked;
+    })();
+    this.logoutFlight = operation;
+    try { return await operation; } finally { this.logoutFlight = null; this.closing = false; }
   }
   private async authorized(path: string, method = 'GET', body?: unknown, timeout = 15000) {
     if (!this.access || this.closing) throw new ApiError(401);

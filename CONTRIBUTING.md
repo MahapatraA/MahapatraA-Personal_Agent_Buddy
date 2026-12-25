@@ -53,3 +53,8 @@ For M17, use synthetic job snapshots and experience text. Test owner isolation, 
 For M18, mock permitted public job feeds and use a dedicated PostgreSQL/Redis test environment. Test consent and source-set changes, concurrent schedulers, missed occurrences, duplicate delivery, stale leases, clear/disable fencing, shared manual/scheduled deduplication and ambiguous notifications. Never poll real boards or send live notifications in automated tests.
 
 For M19, keep every telemetry category and metric label bounded and allowlisted. Never add raw exceptions, request URLs, user identifiers, prompts, provider payloads, tokens or personal content to telemetry. Use synthetic inputs and test unauthorized metrics access, correlation, error/abort accounting, replay suppression, and log sink failures. Keep the scrape secret separate from application credentials.
+
+
+### M20 security regression checks
+
+Run `node scripts/check-repository-secrets.mjs` at the repo root and `npm audit` in both packages. CI rejects moderate-or-higher known advisories; do not use forced package downgrades. Before adding dependency overrides, verify the patched transitive version and applicable upstream compatibility. Run unit and dedicated PostgreSQL integration tests (with Redis for scheduling); synthetic route fixtures mock only the live session check, never integration tests. Maintain authorization on every protected route, bounded workloads, no-store responses, and generic errors for unknown failures. Do not add real credentials to fixtures.

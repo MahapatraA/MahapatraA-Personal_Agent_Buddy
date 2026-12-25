@@ -1,3 +1,4 @@
+import { beginRun, createConversation, MAX_CONVERSATIONS, MAX_RUNS_PER_CONVERSATION } from '../../src/repositories/conversation.repository';
 import { telemetry } from '../../src/observability/telemetry';
 import { randomUUID } from 'node:crypto';
 import { inArray, eq } from 'drizzle-orm';
@@ -7,7 +8,7 @@ import { createApp } from '../../src/app';
 import { ChatService } from '../../src/services/chat.service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { agentRuns, users } from '../../src/db/schema';
+import { agentRuns, users, conversations } from '../../src/db/schema';
 
 const ids: string[] = [];
 const final = { content: 'reply', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } };
@@ -52,6 +53,24 @@ describe('M5 chat and conversations', () => {
       for (const secret of ['private-prompt', 'call-private', userId, auth]) expect(serialized).not.toContain(secret);
       expect(generate).toHaveBeenCalledTimes(2);
     } finally { record.mockRestore(); }
+  });
+
+  it('enforces conversation/storage caps and concurrent run limits per owner', async () => {
+    const { app } = mockApp();
+    const { userId, auth } = await account(app);
+    const db = getDatabase();
+    const initial = await Promise.all(Array.from({ length: 3 }, () => createConversation(db, userId)));
+    const results = await Promise.allSettled(initial.map(c => beginRun(db, userId, c.id, randomUUID(), 'test')));
+    expect(results.filter(x => x.status === 'fulfilled')).toHaveLength(2);
+    expect(results.filter(x => x.status === 'rejected')).toHaveLength(1);
+    const other = initial[results.findIndex(x => x.status === 'rejected')];
+    await db.insert(agentRuns).values(Array.from({ length: MAX_RUNS_PER_CONVERSATION }, () => ({
+      conversationId: other.id, requestId: randomUUID(), status: 'completed' as const, leaseExpiresAt: new Date(0)
+    })));
+    await expect(beginRun(db, userId, other.id, randomUUID(), 'extra')).rejects.toMatchObject({ status: 409 });
+    await db.insert(conversations).values(Array.from({ length: MAX_CONVERSATIONS - initial.length }, () => ({ userId })));
+    expect((await request(app).post('/api/conversations').set('Authorization', auth).send({})).status).toBe(409);
+    expect((await request(app).get('/api/conversations').set('Authorization', auth)).status).toBe(200);
   });
 
   it('requires authentication and validates request bodies', async () => {

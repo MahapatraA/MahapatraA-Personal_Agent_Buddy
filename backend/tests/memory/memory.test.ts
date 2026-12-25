@@ -34,7 +34,7 @@ describe('controlled memory', () => {
     const now = new Date(), id = randomUUID();
     const create = vi.spyOn(repo, 'create').mockResolvedValue({ id, title: 'Tea', content: 'Assam', createdAt: now, updatedAt: now });
     const app = express(); app.use(express.json()); app.use('/memory', createMemoryRouter(repo)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     const body = { title: 'Tea', content: 'Assam', consent: true };
     expect((await request(app).post('/memory').send(body)).status).toBe(401);
     for (const invalid of [{ ...body, consent: false }, { ...body, userId: randomUUID() }, { ...body, content: 'x'.repeat(501) }]) {

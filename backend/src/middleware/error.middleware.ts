@@ -1,30 +1,20 @@
 import { telemetry } from '../observability/telemetry';
-import { NextFunction, Request, Response } from 'express';
-import { env } from '../config/env';
+import type { NextFunction, Request, Response } from 'express';
+import { HttpError } from '../errors/http-error';
 
-interface HttpError extends Error {
-  status?: number;
-}
+const messages: Record<number, string> = {
+  400: 'Invalid request.', 401: 'Authentication required.', 403: 'Forbidden.',
+  404: 'Not found.', 413: 'Request body too large.', 415: 'Unsupported request encoding.',
+  429: 'Too many requests.', 503: 'Service unavailable.'
+};
 
-export const errorHandler = (
-  error: HttpError,
-  _req: Request,
-  res: Response,
-  _next: NextFunction
-): void => {
+export const errorHandler = (error: unknown, _req: Request, res: Response, _next: NextFunction): void => {
   if (res.headersSent) { telemetry.record('service_event', 'api', 'failed'); res.destroy(); return; }
-  const status = typeof error.status === 'number' && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
-  const isServerError = status >= 500;
-  const hideDetails = isServerError && env.isProduction;
-
-  const body = {
-    error: {
-      status,
-      requestId: res.getHeader('X-Request-ID'),
-      message: hideDetails ? 'Internal server error' : error.message,
-      stack: env.isProduction ? undefined : error.stack
-    }
-  };
-
-  res.status(status).json(body);
+  const candidate = error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
+  const status = typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 400 && candidate <= 599 ? candidate : 500;
+  // Framework errors can include input fragments, paths, or provider/driver details.
+  // Only explicitly constructed application 4xx messages may reach the client.
+  const message = error instanceof HttpError && status < 500 ? error.message :
+    messages[status] ?? (status >= 500 ? 'Internal server error' : 'Invalid request.');
+  res.status(status).json({ error: { status, requestId: res.getHeader('X-Request-ID'), message } });
 };

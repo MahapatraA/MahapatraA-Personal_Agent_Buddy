@@ -85,7 +85,7 @@ describe('public job discovery', () => {
     const service = new DiscoveryService();
     const search = vi.spyOn(service, 'search').mockResolvedValue({ items: [], sources: [], truncated: false, newCount: 0, storageFull: false, notification: 'not_requested' });
     const app = express(); app.use(express.json()); app.use('/discovery', createDiscoveryRouter(service)); app.use(errorHandler);
-    const auth = 'Bearer ' + signAccessToken(user);
+    const auth = 'Bearer ' + signAccessToken(user, randomUUID());
     expect((await request(app).post('/discovery/search').send(query)).status).toBe(401);
     expect((await request(app).post('/discovery/search').set('Authorization', auth).send({ ...query, consent: false })).status).toBe(400);
     expect((await request(app).post('/discovery/search').set('Authorization', auth).send({ ...query, url: 'http://localhost' })).status).toBe(400);

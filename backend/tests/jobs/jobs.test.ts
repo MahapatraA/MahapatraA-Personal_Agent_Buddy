@@ -64,7 +64,7 @@ describe('background jobs', () => {
     const repo = new JobRepository(), create = vi.spyOn(repo, 'createReminder').mockResolvedValue({ id, requestId: randomUUID(), kind: 'reminder', status: 'queued', scheduledAt: now, nextAttemptAt: now, attempts: 0, errorCode: null, createdAt: now, finishedAt: null });
     const app = express(); app.use(express.json()); app.use('/jobs', createJobsRouter(repo, () => true)); app.use(errorHandler);
     const body = { requestId: randomUUID(), scheduledAt: now.toISOString(), consent: true };
-    const auth = 'Bearer ' + signAccessToken(userId);
+    const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).post('/jobs').send(body)).status).toBe(401);
     expect((await request(app).post('/jobs').set('Authorization', auth).send({ ...body, consent: false })).status).toBe(400);
     expect((await request(app).post('/jobs').set('Authorization', auth).send({ ...body, kind: 'maintenance' })).status).toBe(400);

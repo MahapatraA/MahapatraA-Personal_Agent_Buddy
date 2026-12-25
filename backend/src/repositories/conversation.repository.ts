@@ -1,13 +1,26 @@
-import { and, desc, eq, lt, lte, asc, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, lt, lte, asc, gt, sql, count } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
-import { agentRuns, approvals, conversations, messages, type AgentRun, type Message } from '../db/schema';
+import { agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
 const owner = (userId: string, id: string) => and(eq(conversations.id, id), eq(conversations.userId, userId));
 const missing = () => new HttpError(404, 'Conversation not found.');
-export async function createConversation(db: DatabaseExecutor, userId: string, title?: string) {
-  const [result] = await db.insert(conversations).values({ userId, title }).returning();
-  return result;
+export const MAX_CONVERSATIONS = 100;
+export const MAX_RUNS_PER_CONVERSATION = 200;
+export const MAX_ACTIVE_RUNS = 2;
+
+async function lockOwner(db: DatabaseExecutor, userId: string) {
+  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+  if (!user) throw new HttpError(401, 'Authentication required.');
+}
+export async function createConversation(db: Database, userId: string, title?: string) {
+  return db.transaction(async tx => {
+    await lockOwner(tx, userId);
+    const [total] = await tx.select({ n: count() }).from(conversations).where(eq(conversations.userId, userId));
+    if (total.n >= MAX_CONVERSATIONS) throw new HttpError(409, 'Conversation limit reached. Delete an old conversation first.');
+    const [result] = await tx.insert(conversations).values({ userId, title }).returning();
+    return result;
+  });
 }
 export function listConversations(db: DatabaseExecutor, userId: string, limit: number, offset: number) {
   return db.select().from(conversations).where(eq(conversations.userId, userId))
@@ -59,6 +72,7 @@ export type BeginRun = { replayed: true; run: AgentRun; message: Message | null 
   { replayed: false; run: AgentRun; history: Message[] };
 export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false): Promise<BeginRun> {
   return db.transaction(async tx => {
+    await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
     const now = new Date();
@@ -71,6 +85,12 @@ export async function beginRun(db: Database, userId: string, id: string, request
       return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
     }
     await assertIdle(tx, id);
+    const [total] = await tx.select({ n: count() }).from(agentRuns).where(eq(agentRuns.conversationId, id));
+    if (total.n >= MAX_RUNS_PER_CONVERSATION) throw new HttpError(409, 'Conversation turn limit reached. Start a new conversation.');
+    const [active] = await tx.select({ n: count() }).from(agentRuns)
+      .innerJoin(conversations, eq(conversations.id, agentRuns.conversationId))
+      .where(and(eq(conversations.userId, userId), eq(agentRuns.status, 'running'), gt(agentRuns.leaseExpiresAt, now)));
+    if (active.n >= MAX_ACTIVE_RUNS) throw new HttpError(429, 'Too many active chat runs.');
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
       .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
