@@ -49,7 +49,7 @@ jobs:
             backend/package-lock.json
             mobile/package-lock.json
       - run: node ../scripts/check-repository-secrets.mjs
-      - run: node --test ../scripts/secret-rules.test.mjs
+      - run: node --test ../scripts/secret-rules.test.mjs ../scripts/verify-staging.test.mjs
       - run: node ../scripts/check-release.mjs
       - run: node --test ../scripts/check-release.test.mjs
       - run: npm ci

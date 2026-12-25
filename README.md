@@ -10,7 +10,7 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** V1 release candidate (M25 security and source-publication review) — `1.0.0-rc.1`
+**Stage:** V1 release candidate (M26 staging and native verification preparation; live/device checks pending) — `1.0.0-rc.1`
 
 Feature scope is frozen; public source publication and public service deployment are separate decisions. See [RELEASE.md](RELEASE.md) and [CHANGELOG.md](CHANGELOG.md).
 
@@ -836,3 +836,7 @@ The release candidate freezes M1–M23 functionality. [RELEASE.md](RELEASE.md) s
 ## M25 — Pre-release security and source-publication review
 
 See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md) for the point-in-time remote history screen, dependency license inventory, CI hardening, and unresolved maintainer gates. The project license remains undecided; no stable release or deployment is implied.
+
+## M26 — Live integration and mobile-device verification
+
+[Live testing guide](LIVE_TESTING.md): reproducible authenticated staging smoke, explicitly enabled synthetic live-provider checks, native config validation, and Android/iOS acceptance matrix. CI exercises the default verifier using disposable Compose services; Expo metadata checks are not native builds. External providers, signed builds and physical devices remain pending.

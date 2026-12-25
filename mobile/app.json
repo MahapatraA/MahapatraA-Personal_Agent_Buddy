@@ -5,8 +5,8 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "ios": { "bundleIdentifier": "com.mahapatraa.buddy", "supportsTablet": true },
-    "android": { "package": "com.mahapatraa.buddy" },
+    "ios": { "bundleIdentifier": "com.mahapatraa.buddy", "supportsTablet": true, "infoPlist": { "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": false } } },
+    "android": { "package": "com.mahapatraa.buddy", "allowBackup": false },
     "plugins": ["expo-secure-store", ["expo-speech-recognition", { "microphonePermission": "Allow Buddy to dictate a message when you tap the microphone.", "speechRecognitionPermission": "Allow Buddy to convert your speech to draft text." }]]
   }
 }

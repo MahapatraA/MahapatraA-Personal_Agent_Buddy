@@ -41,7 +41,7 @@ The workflow harness uses the production mobile API client, Express routes, serv
 
 ## Container smoke tests
 
-Deployment CI validates production Compose/Caddy configuration, builds the non-root image, starts the local PostgreSQL/Redis/API/worker stack, reruns migrations and schedules a synthetic reminder through HTTP. With no FCM credentials, the worker must finish the job as failed after exactly one attempt. See [DEPLOYMENT.md](DEPLOYMENT.md). No production services or live notifications are used.
+Deployment CI validates production Compose/Caddy configuration, builds the non-root image, starts the local PostgreSQL/Redis/API/worker stack, reruns migrations and schedules a synthetic reminder through HTTP. With no FCM credentials, the worker must finish the job as failed after exactly one attempt. See [DEPLOYMENT.md](DEPLOYMENT.md). The container smoke also runs the default authenticated staging verifier (capability status, login/refresh/logout and revoked access). No production services or live notifications are used.
 
 ## Mobile UX checks
 
@@ -52,3 +52,7 @@ Mobile unit tests cover chat send/retry gating, consent summaries and important 
 - Run Android and iOS device smoke tests, including voice permissions, OAuth browser handoff, push delivery, app lifecycle, accessibility and offline/error states.
 - Verify Google OAuth, model, FCM and job-board contracts using dedicated development credentials/accounts and approved sources; never use personal or production data.
 - Validate deployment configuration, backup/restore, operational monitoring, load and independent security review before public production exposure. Passing tests do not guarantee absence of defects.
+
+## M26 staging and native verification
+
+Follow [LIVE_TESTING.md](LIVE_TESTING.md) for a dedicated staging account, optional synthetic live-provider checks, and the device acceptance matrix. CI checks resolved Expo native metadata as well as JavaScript exports; real signed builds, provider credentials and physical-device evidence are still required.

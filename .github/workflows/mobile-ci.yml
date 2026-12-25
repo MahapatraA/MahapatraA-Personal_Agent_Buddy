@@ -25,6 +25,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
       - run: npm audit --audit-level=moderate
+      - run: node ../scripts/check-native-config.mjs
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:expo
