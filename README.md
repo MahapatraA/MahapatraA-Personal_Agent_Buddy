@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Voice integration (M15)
+**Stage:** Job discovery (M16)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), and M15 (mobile voice integration) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), and M16 (job discovery) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -733,3 +733,21 @@ Dictation uses `expo-speech-recognition` with mandatory on-device recognition, n
 Tap **Read latest reply** and confirm to read up to 4,000 characters (or the device's lower limit) through `expo-speech`. The selected system speech engine may use network processing; audible output can reveal private text. Playback is never automatic and can be cancelled. Dictation and playback are mutually exclusive, with a shared native-session lock and cleanup on screen/background transitions.
 
 Install with `npm ci` in `mobile/` and rebuild the native development/release app (the speech-recognition config plugin adds microphone and speech usage declarations). Expo Go does not include the required recognition module; text chat still works there. No backend keys, schema changes, voice endpoints or paid speech API are needed. Before public release, test real Android/iOS devices with offline models installed, permission denial/revocation, interruptions, cancellation, navigation/backgrounding, long messages, unavailable languages, TTS engine privacy and app-store permission declarations. JavaScript tests and bundle checks do not substitute for native device tests.
+
+
+## M16 — Job discovery
+
+Job discovery is disabled unless the deployment operator configures up to five permitted public job boards in `JOB_DISCOVERY_SOURCES` (JSON array of `{ "provider": "greenhouse" | "lever", "board": "<public-board-slug>", "company": "<display name>" }`). Start with an empty configuration, and add only boards permitted by their operators/terms. Uses the published [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) and [Lever Postings API](https://github.com/lever/postings-api) (global instance). No scraping, credentials, arbitrary URLs, model-generated listings, applications, or personal search data sent to sources.
+
+In the mobile app, open **Discover jobs**, enter a title/company query and optional location filter, and explicitly search and save matches. Case-insensitive query words match title or company; location is a substring filter. The latest result identifies available, partial and unavailable boards, and returns at most 50 matches (narrow searches when truncated). Greenhouse prospect posts and non-verifiable/custom-hosted links are skipped, with invalid/unsupported items flagged partial; official job links are validated on backend and mobile. Lever fetches the first 100 published posts, Greenhouse up to 1,000; a bounded 2 MiB response and eight-second timeout prevent unbounded pulls. A five-minute process-local public-feed cache coalesces simultaneous reads; outages are cached for 30 seconds. Each observation has the original fetch timestamp; a cached or saved result does not prove that a listing is still open.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | /api/job-discovery/status | Configured boards |
+| POST | /api/job-discovery/search | `{query,location?,notify?,consent:true}` — search/save |
+| GET | /api/job-discovery?offset=0 | Owner-only history, 50 per page |
+| DELETE | /api/job-discovery | Clear history and invalidate in-flight persistence |
+
+A PostgreSQL composite key (owner, provider/board/post ID) deduplicates within a board; cross-board similarity is not treated as identity. Discovery stores public title/company/location/link and observed/discovered timestamps, not descriptions, applicant data, or raw HTML. Per-user transaction locks enforce a 30-second search cooldown, a 500-job storage cap and a revision fence on clear/newer searches. New matches are inserted atomically; later observations update metadata without counting them as new. History expires 30 days after the last observation (read-time filtering and worker pruning); clear does not bypass cooldown. A per-process global request limit and bounded source cache complement that durable cooldown; use a shared deployment-level rate limiter before scaling replicas.
+
+Optional per-search push consent uses the existing generic FCM notification only after new jobs are persisted; it includes no job title, location, or user query. Ambiguous delivery is reported, not retried. A clear invalidates future storage and pre-delivery checks, but cannot recall a notification already in flight. No recurring searches yet: monitoring/preferences, descriptions/requirements, application drafting and approval-controlled external workflows follow M17/M18. The provider adapters are tested with synthetic responses; live board and native-device validation remain deployment gates.

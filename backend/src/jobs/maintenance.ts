@@ -5,6 +5,7 @@ import { cleanupEmailAnalysisRequests } from '../integrations/email-intelligence
 import { cleanupNotificationDevices } from '../integrations/notifications/repository';
 import { BriefingRepository } from '../briefings/repository';
 import { ApprovalRepository } from '../approvals/repository';
+import { DiscoveryRepository } from '../discovery/repository';
 import { JobRepository } from './repository';
 
 export async function runMaintenance(db: Database = getDatabase(), now = new Date()) {
@@ -15,6 +16,7 @@ export async function runMaintenance(db: Database = getDatabase(), now = new Dat
   const devices = await cleanupNotificationDevices(db, now);
   await new JobRepository(() => db).prune(now);
   await new BriefingRepository(() => db).prune(now);
+  await new DiscoveryRepository(() => db).prune(now);
   await new ApprovalRepository(() => db).prune(now);
   return { expiredRefreshTokens: removed.rowCount ?? 0, expiredGoogleAttempts: attempts.rowCount ?? 0, expiredAnalysisRecords: analysis.rowCount ?? 0, staleDevices: devices.rowCount ?? 0 };
 }

@@ -218,3 +218,24 @@ describe('Google Calendar', () => {
     expect(url.searchParams.get('from')).toBe(event.start);
   });
 });
+
+describe('job discovery API', () => {
+  const posting = { provider: 'greenhouse', board: 'example', company: 'Example', key: 'greenhouse:example:123', title: 'Engineer', location: 'Remote',
+    url: 'https://job-boards.greenhouse.io/example/jobs/123', observedAt: '2031-01-01T00:00:00.000Z' };
+  const response = { items: [posting], sources: [{ provider: 'greenhouse', board: 'example', company: 'Example', status: 'available' }], truncated: false, newCount: 1, storageFull: false, notification: 'not_requested' };
+  it('submits consented search over authenticated POST without search text in URL', async () => {
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/job-discovery/search'); expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({ query: 'Engineer', location: 'Remote', notify: false, consent: true });
+      return json(response);
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.discoverJobs('Engineer', 'Remote', false)).toEqual(response);
+  });
+  it('rejects an unexpected posting URL even in a successful response', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ ...response, items: [{ ...posting, url: 'https://evil.example/example/jobs/123' }] }));
+    await f.api.signIn(user.email, 'password');
+    await expect(f.api.discoverJobs('Engineer', '', false)).rejects.toThrow('Unexpected server response');
+  });
+});

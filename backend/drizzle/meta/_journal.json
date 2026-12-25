@@ -78,6 +78,13 @@
       "when": 1798130754687,
       "tag": "0010_google_calendar",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798179710749,
+      "tag": "0011_job_discovery",
+      "breakpoints": true
     }
   ]
 }

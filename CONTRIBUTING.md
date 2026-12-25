@@ -45,3 +45,5 @@ For M13, add regression tests for denied tool grants, immutable preview fingerpr
 For M14, mock Google OAuth and Calendar API responses. Test scope isolation, one-time proof, revocation, primary calendar windows, all-day/recurring events, pagination, source-specific consent and revision fencing. Use a separate test OAuth project; never use real personal events or credentials in fixtures.
 
 For M15, use synthetic text and mocked native voice events. Test permission refusal, unavailable offline recognition, no automatic sending, session exclusivity, cancellation/late events and foreground lifecycle. Rebuild native apps for permission/config changes; device-test both platforms before release. Do not put real recordings or transcripts in fixtures.
+
+For M16, use synthetic public board responses. Test source allowlisting, redirect/URL rejection, bounded responses, incomplete sources, owner isolation, duplicate observations, cooldown, capacity, retention and clear/revision races. Never include real applicant details or poll unapproved boards in tests.
