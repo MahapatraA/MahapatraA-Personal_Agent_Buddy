@@ -1,3 +1,4 @@
+import { telemetry } from '../../src/observability/telemetry';
 import { randomUUID } from 'node:crypto';
 import { inArray, eq } from 'drizzle-orm';
 import request from 'supertest';
@@ -29,6 +30,29 @@ const payload = (conversationId: string, message = 'Hello') => ({ conversationId
 describe('M5 chat and conversations', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+
+  it('records sanitized run/tool outcomes once across idempotent replays', async () => {
+    const generate = vi.fn<AIProvider['generate']>()
+      .mockResolvedValueOnce({ content: '', toolCalls: [{ id: 'call-private', name: 'current_time', arguments: '{}' }], usage: { inputTokens: 10, outputTokens: 1 } })
+      .mockResolvedValueOnce(final);
+    const { app } = mockApp(generate);
+    const { auth, userId } = await account(app);
+    const id = await conversation(app, auth);
+    const data = payload(id, 'private-prompt');
+    const record = vi.spyOn(telemetry, 'record');
+    try {
+      const first = await request(app).post('/api/chat').set('Authorization', auth).send(data);
+      expect(first.status).toBe(200);
+      expect((await request(app).post('/api/chat').set('Authorization', auth).send(data)).status).toBe(200);
+      const calls = record.mock.calls.filter(c => c[0] === 'agent_run' || c[0] === 'agent_tool');
+      expect(calls).toHaveLength(2);
+      expect(calls).toContainEqual(['agent_tool', 'current_time', 'ok', { runId: first.body.run.id }]);
+      expect(calls).toContainEqual(['agent_run', 'chat', 'ok', expect.objectContaining({ runId: first.body.run.id, providerCalls: 2, toolCalls: 1, inputTokens: 22, outputTokens: 4 })]);
+      const serialized = JSON.stringify(calls);
+      for (const secret of ['private-prompt', 'call-private', userId, auth]) expect(serialized).not.toContain(secret);
+      expect(generate).toHaveBeenCalledTimes(2);
+    } finally { record.mockRestore(); }
+  });
 
   it('requires authentication and validates request bodies', async () => {
     const { app, generate } = mockApp();

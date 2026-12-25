@@ -1,3 +1,4 @@
+import { telemetry } from '../observability/telemetry';
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { env } from '../config/env';
@@ -19,7 +20,9 @@ export function resolveDatabaseUrl(databaseUrl: string | undefined): string {
 }
 
 export function createPool(connectionString: string): Pool {
-  return new Pool({ connectionString, max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000, statement_timeout: 10000 });
+  const connection = new Pool({ connectionString, max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000, statement_timeout: 10000 });
+  connection.on('error', () => telemetry.record('service_event', 'database', 'unavailable'));
+  return connection;
 }
 
 export function createDatabase(connectionPool: Pool): Database {

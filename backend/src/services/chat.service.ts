@@ -1,3 +1,4 @@
+import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
 import { jobsConfig } from '../jobs/config';
 import { MemoryRepository } from '../memory/repository';
@@ -32,12 +33,16 @@ export class ChatService {
     const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false);
     if (started.replayed) return started;
     const runId = started.run.id;
+    const timer = startTimer();
     const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };
     notify('accepted', { runId });
     let providerCalls = 0, toolCalls = 0, usageReports = 0, inputTokens = 0, outputTokens = 0;
     const emit = (e: AgentEvent) => {
       if (e.kind === 'step') providerCalls++;
-      if (e.kind === 'tool') toolCalls++;
+      if (e.kind === 'tool') {
+        toolCalls++;
+        telemetry.record('agent_tool', e.tool ?? 'unknown', e.ok ? 'ok' : 'rejected', { runId });
+      }
       if (e.kind === 'usage') { usageReports++; inputTokens += e.inputTokens ?? 0; outputTokens += e.outputTokens ?? 0; }
       if (e.kind === 'step' || e.kind === 'tool') notify(e.kind, e);
     };
@@ -59,6 +64,15 @@ export class ChatService {
     }
     const usageKnown = providerCalls > 0 && usageReports === providerCalls;
     const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: usageKnown ? inputTokens : null, outputTokens: usageKnown ? outputTokens : null };
-    return finishRun(db, input.userId, input.conversationId, runId, finish, metrics);
+    const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
+    try {
+      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics);
+      telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
+        { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
+      return saved;
+    } catch (error) {
+      telemetry.record('agent_run', 'chat', 'persistence_failed', { ...fields, duration: elapsed(timer) });
+      throw error;
+    }
   }
 }

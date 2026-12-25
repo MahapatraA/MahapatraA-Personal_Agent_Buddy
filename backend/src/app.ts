@@ -1,3 +1,5 @@
+import { metricsHandler, observeRequests } from './observability/http';
+import { observabilityConfig } from './observability/config';
 import express, { Express } from 'express';
 import { healthRouter } from './routes/health.routes';
 import { authRouter } from './routes/auth.routes';
@@ -25,6 +27,8 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   const app = express();
 
   app.disable('x-powered-by');
+  app.all('/internal/metrics', metricsHandler(observabilityConfig().metricsToken));
+  app.use(observeRequests());
   app.use(express.json({ limit: '32kb' }));
 
   app.use('/api/health', healthRouter);
