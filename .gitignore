@@ -74,3 +74,8 @@ GoogleService-Info.plist
 /mobile/android/
 /mobile/ios/
 *firebase-adminsdk*.json
+
+# Additional private signing and credential files
+*.pem
+*.pfx
+*.keystore

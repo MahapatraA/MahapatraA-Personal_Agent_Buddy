@@ -12,3 +12,9 @@ First feature-frozen candidate for Buddy.
 - Operations: structured redacted logging, metrics, security hardening, integration/E2E tests, Docker deployment and release verification.
 
 Gmail/calendar writes, auto-submission, autonomous browsing and automatic memory extraction are not in V1. Physical-device, live-provider and public-service deployment checks remain release gates. License and repository visibility remain owner decisions. See [RELEASE.md](RELEASE.md).
+
+### M25 follow-up
+
+- Hardened tracked-file secret checks; added local history screening and dependency license inventory.
+- Pinned CI actions and disabled persisted checkout credentials.
+- Recorded publication and security review findings without changing license, visibility or release version.
