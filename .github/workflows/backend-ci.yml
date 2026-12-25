@@ -46,6 +46,8 @@ jobs:
             backend/package-lock.json
             mobile/package-lock.json
       - run: node ../scripts/check-repository-secrets.mjs
+      - run: node ../scripts/check-release.mjs
+      - run: node --test ../scripts/check-release.test.mjs
       - run: npm ci
       - run: npm ci --prefix ../mobile --ignore-scripts
       - run: npm audit --audit-level=moderate

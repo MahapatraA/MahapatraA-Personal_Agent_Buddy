@@ -931,7 +931,7 @@ The same multi-stage, non-root Node image runs the API, worker and a one-shot mi
 Conversation-first navigation with grouped Tools and Settings screens; shared light palette, 48-point actions, safe-area scroll forms, accessible notices and explicit loading/empty/retry states across features. Chat retains per-message opt-ins in an options sheet and shows their actual values at the composer. A new request is gated on synchronized history; uncertain requests retain the exact request ID and payload. Gmail uses a scrolling header/results list and separate detail/connection views. Existing provider scopes, manual review and approval contracts remain unchanged. Native-device UX testing remains a release gate (mobile/UX_TESTING.md). M23 also fixes M22's disabled-FCM deployment regression: no configured delivery means zero attempted sends, not uncertain delivery.
 
 ## M24 — V1 Freeze
-Stabilize the project, finish documentation, resolve critical bugs, and prepare the first release.
+Freeze M1–M23 feature scope at `1.0.0-rc.1`; the native app uses numeric version `1.0.0`. Release validation checks package/lockfile metadata, migration journal and snapshot consistency, and required release documents. See [RELEASE.md](RELEASE.md) for distinct source-publication and public-service gates and [CHANGELOG.md](CHANGELOG.md) for the frozen scope. Gmail/calendar writes, automatic job submission, autonomous browsing and new features are deferred. No license, public visibility, stable tag or service launch is implied.
 
 ---
 

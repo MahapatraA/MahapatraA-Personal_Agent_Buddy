@@ -1,0 +1,43 @@
+# V1 release preparation
+
+**Candidate:** `1.0.0-rc.1` (native version `1.0.0`). Feature freeze, not a stable release or a production certification. Keep bug fixes, documentation, security patches and release validation in scope; defer new features.
+
+## Frozen scope
+
+See [CHANGELOG.md](CHANGELOG.md). Google Gmail and Calendar remain read-only. Gmail writing/sending, calendar mutation, automated job submission, autonomous browsing, automatic memory extraction and unrestricted agent tools are out of scope. The user manually submits job applications. External integrations are optional and take separate consent/configuration; keep them disabled until verified.
+
+## Repository and CI gates
+
+- [ ] Merge the release-candidate PR only after Backend, Mobile and Deployment CI pass on the reviewed head. Do not bypass failed or skipped checks.
+- [ ] Review [TESTING.md](TESTING.md), [SECURITY_AUDIT.md](SECURITY_AUDIT.md), and dependency advisory reports; resolve critical release blockers, document remaining limitations.
+- [ ] From a fresh clone, verify the documented setup with example configuration and no real credentials. Confirm migrations on an empty database and rehearse upgrades from a backed-up existing database.
+- [ ] Verify release metadata with `node scripts/check-release.mjs` and `node --test scripts/check-release.test.mjs` from the root. Run the tracked-file secret guard separately.
+
+## Before making the source public (maintainer decision)
+
+- [ ] Select a license and record the decision; review third-party code/assets and dependency license obligations (both package lockfiles). No license has been selected in M24.
+- [ ] Inspect the complete remote Git history/all refs, tags, release assets, PRs, issues, comments and available Actions artifacts/logs for credentials, private information and unpublished content. Use a history-aware secret scanner in addition to the tracked-file guard; revoke/rotate any exposed credentials before publication. The guard and a local snapshot are not a full history audit.
+- [ ] Confirm owner-approved public contact/reporting channels, maintainer access and branch protection/required checks. Review [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+- [ ] Approve the source publication explicitly. Only the owner changes visibility or creates a public release/tag after reviewing the above. Keep package manifests private unless separately deciding to publish npm packages.
+
+## Before running a public service or distributing native builds
+
+These are additional gates, not a claim that publishing source requires running a service.
+
+- [ ] Provision HTTPS, managed PostgreSQL/Redis, restricted credentials and backups, run migration/restore and rollback rehearsals, monitor worker health, scheduler and API error/latency signals. Follow [DEPLOYMENT.md](DEPLOYMENT.md).
+- [ ] Configure abuse protection, shared rate limits/quotas where necessary, capacity/load testing, operational incident handling and logging/retention. Review independent security testing before exposing real user data.
+- [ ] Establish a privacy notice, consent and account/data deletion process for the deployment; implement and verify self-service account deletion before public service launch. V1 does not expose an account-deletion endpoint.
+- [ ] Verify live LLM provider behavior and privacy settings, Google OAuth consent/verification and minimal scopes, optional analysis consent, FCM credentials/delivery, disconnect/revocation, and failure recovery using dedicated test accounts. Do not enable features that have not passed their gates.
+- [ ] Complete the Android/iOS physical-device, accessibility, voice and push checks in [mobile/UX_TESTING.md](mobile/UX_TESTING.md); verify signed native builds, app store configuration and platform privacy disclosures before distributing them.
+- [ ] Approve stable version metadata and changelog, create a release tag from the reviewed green commit, and preserve a rollback target. No tag or release is created by this milestone.
+
+## Data lifecycle notes
+
+- Conversations and explicitly saved memories persist until deleted; deletion does not remove prior provider copies, in-flight operations or existing backups.
+- Refresh families expire after 30 days; scheduled maintenance removes expired tokens, stale push registrations, terminal job records, expired approvals and expired email-analysis consent metadata. Job discovery and private application drafts have a 30-day retention window (from last observation / last edit or status change respectively). See [README.md](README.md) for individual limits.
+- Google OAuth and push credentials are protected by configured encryption; disconnect/revocation and provider-side retention are separate from database record deletion. Protect encryption keys and backups.
+- A deployment must define operator access, backup retention, deletion verification and provider data-handling policy. The repository does not establish privacy or provider compliance by itself.
+
+## Release policy
+
+Keep stable releases traceable to a reviewed commit and passing checks. Record known limitations, migration/rollback instructions and changes to data/scope in the changelog. If a gate fails, halt that release path, fix and re-run; do not describe the candidate as bug-free or certified.
