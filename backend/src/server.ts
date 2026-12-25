@@ -3,6 +3,9 @@ import { Server } from 'node:http';
 import { app } from './app';
 import { env } from './config/env';
 import { closeDatabase } from './db/client';
+import { jobsConfig } from './jobs/config';
+
+if (env.isProduction) jobsConfig(); // Fail startup for invalid enabled worker configuration.
 
 const server: Server = app.listen(env.port, () => {
   telemetry.record('service_event', 'api', 'started');

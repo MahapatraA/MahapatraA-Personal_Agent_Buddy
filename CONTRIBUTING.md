@@ -9,6 +9,8 @@ Buddy is being developed incrementally. Read [README](README.md) and [DESIGN](DE
 - Start PostgreSQL: `docker compose -f docker/docker-compose.yml up -d`.
 - From `backend/`, run `npm ci`, `npm run db:migrate`, then `npm run dev`.
 
+For the full containerized development stack, migration lifecycle and production configuration, see [DEPLOYMENT.md](DEPLOYMENT.md). Keep credentials out of images and CI logs.
+
 ## Mobile development
 
 Start the backend, then run `cd mobile && npm ci`. Copy `.env.example` in that directory to `.env` and set the reachable backend origin (see [README](README.md#m6--mobile-application-foundation)). Run `npm start` with a compatible Expo runtime. For mobile PRs, run `npm run typecheck`, `npm test`, `npm run check:expo`, `npm run export:android` and `npm run export:ios` from `mobile/`. Do not commit signing keys, generated native build outputs or real credentials.

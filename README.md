@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Integration and end-to-end testing (M21)
+**Stage:** Docker and production deployment (M22)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), and M21 (integration and end-to-end testing) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), M21 (integration and end-to-end testing), and M22 (Docker and deployment) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -280,13 +280,13 @@ cd backend
 npm run dev
 ```
 
-The health endpoint is available at `GET http://localhost:3000/api/health`.
+The health endpoint is available at `GET http://localhost:3000/api/health`. To run the entire local stack in Docker or deploy to a server, see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ---
 
 ## Local PostgreSQL
 
-Local PostgreSQL runs in a dedicated Docker container. Redis/BullMQ and other infrastructure are intentionally not part of this setup yet.
+The infrastructure-only Compose file runs local PostgreSQL and Redis on loopback. For a containerized API, worker, migrations and production HTTPS ingress, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### Start PostgreSQL
 

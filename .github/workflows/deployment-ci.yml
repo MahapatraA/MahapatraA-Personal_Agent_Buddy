@@ -1,0 +1,47 @@
+name: Deployment CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: buddy-ci
+      BUDDY_DEV_JWT_SECRET: compose-ci-only-secret-not-for-production
+      BUDDY_DEV_PORT: "13000"
+      BUDDY_SMOKE_ORIGIN: http://127.0.0.1:13000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate production configuration
+        run: |
+          cp docker/production.env.example .env.production
+          cp docker/migration.env.example .env.migrate
+          docker compose --env-file .env.production -f docker/compose.production.yml --profile jobs config --quiet
+          docker run --rm --env BUDDY_DOMAIN=buddy.example.org --volume "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Build and start local stack
+        run: docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml up --build -d --wait --wait-timeout 180
+      - name: Runtime and migration smoke
+        run: |
+          docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml exec -T api node -e "if (process.getuid() === 0) process.exit(1)"
+          docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml run --rm migrate
+          node scripts/smoke-deployment.mjs
+      - name: Proxy routing smoke (local HTTP only)
+        run: |
+          docker run -d --name buddy-ci-proxy --network buddy-ci_default -p 127.0.0.1:13001:80 --env BUDDY_DOMAIN=http://localhost --volume "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine
+          curl --fail --retry 5 --retry-connrefused http://localhost:13001/api/health
+          test "$(curl -sS -o /dev/null -w "%{http_code}" http://localhost:13001/internal/metrics)" = 404
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml logs --no-color
+      - name: Tear down disposable stack
+        if: always()
+        run: |
+          docker rm -f buddy-ci-proxy || true
+          docker compose -f docker/docker-compose.yml -f docker/compose.dev.yml down -v --remove-orphans

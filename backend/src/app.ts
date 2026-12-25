@@ -3,6 +3,7 @@ import { rateLimit } from './middleware/rate-limit.middleware';
 import { metricsHandler, observeRequests } from './observability/http';
 import { observabilityConfig } from './observability/config';
 import express, { Express } from 'express';
+import { trustedProxy } from './config/proxy';
 import { healthRouter } from './routes/health.routes';
 import { authRouter } from './routes/auth.routes';
 import { notFoundHandler } from './middleware/notFound.middleware';
@@ -29,6 +30,7 @@ import { errorHandler } from './middleware/error.middleware';
 export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService(), calendar = new CalendarService(), discovery = new DiscoveryService()): Express => {
   const app = express();
 
+  app.set('trust proxy', trustedProxy());
   app.disable('x-powered-by');
   app.disable('etag');
   app.use(securityHeaders);

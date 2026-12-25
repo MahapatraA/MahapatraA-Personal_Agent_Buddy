@@ -1,5 +1,6 @@
 import './config/env';
 import { createServer } from 'node:http';
+import { rmSync, writeFileSync } from 'node:fs';
 import { closeDatabase } from './db/client';
 import { jobsConfig } from './jobs/config';
 import { createJobsRuntime } from './jobs/runtime';
@@ -20,7 +21,10 @@ const metricsServer = metrics.workerMetricsPort === undefined ? undefined : crea
 });
 metricsServer?.on('error', fatal);
 metricsServer?.listen(metrics.workerMetricsPort!, '127.0.0.1');
-const runtime = createJobsRuntime(config);
+const healthFile = process.env.WORKER_HEALTH_FILE;
+if (healthFile) rmSync(healthFile, { force: true });
+const runtime = createJobsRuntime(config, undefined, undefined,
+  healthFile ? () => writeFileSync(healthFile, '', { mode: 0o600 }) : undefined);
 telemetry.record('service_event', 'worker', 'started');
 let closing = false;
 async function shutdown() {
