@@ -18,6 +18,7 @@ import { createNotificationRouter } from './routes/notification.routes';
 import { NotificationService } from './integrations/notifications/service';
 import { createApplicationsRouter } from './routes/applications.routes';
 import { createMonitoringRouter } from './routes/monitoring.routes';
+import { DiscoveryService } from './discovery/service';
 import { createDiscoveryRouter } from './routes/discovery.routes';
 import { createJobsRouter } from './routes/jobs.routes';
 import { createBriefingsRouter } from './routes/briefings.routes';
@@ -25,7 +26,7 @@ import { createMemoryRouter } from './routes/memory.routes';
 import { createApprovalsRouter } from './routes/approvals.routes';
 import { errorHandler } from './middleware/error.middleware';
 
-export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService(), calendar = new CalendarService()): Express => {
+export const createApp = (chatService = new ChatService(), googleService = new GoogleService(), intelligence = new EmailIntelligenceService(googleService), notifications = new NotificationService(), calendar = new CalendarService(), discovery = new DiscoveryService()): Express => {
   const app = express();
 
   app.disable('x-powered-by');
@@ -49,7 +50,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/briefings', createBriefingsRouter(undefined, undefined, googleService, calendar));
   app.use('/api/applications', createApplicationsRouter());
   app.use('/api/job-monitoring', createMonitoringRouter());
-  app.use('/api/job-discovery', createDiscoveryRouter());
+  app.use('/api/job-discovery', createDiscoveryRouter(discovery));
   app.use('/api/jobs', createJobsRouter());
   app.use(notFoundHandler);
   app.use(errorHandler);
