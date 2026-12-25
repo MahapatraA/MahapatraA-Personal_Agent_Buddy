@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Google Calendar read-only integration (M14)
+**Stage:** Voice integration (M15)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), and M14 (read-only Google Calendar integration) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), and M15 (mobile voice integration) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -59,7 +59,7 @@ Other configured updates
 - Require user approval before consequential submission
 
 ### Voice
-Voice interaction is planned as a later milestone.
+Dictate English messages on-device, review/edit the transcript before sending, and explicitly read the latest response aloud. Text chat remains available without speech support.
 
 ---
 
@@ -722,3 +722,14 @@ Events query requires ISO offset `from` and `to` (positive duration, at most 31 
 Daily briefing settings add `includeGmail` (default true for existing users) and `includeCalendar` (default false). Choose at least one connected source and explicitly authorize recurring access. Calendar-only or combined briefings store up to ten event titles/times for the 24 hours following the scheduled occurrence; each source has independent available/unavailable/not-requested status, plus truncation markers. Disconnect removes that source from future schedules and invalidates queued/in-flight snapshots without disabling another still-authorized source. If no source remains, scheduling stops. Existing history remains owner-scoped for 30 days or until deleted. Generic push contains no private calendar content. No Calendar data is sent to an AI provider.
 
 Public deployment requires Google consent-screen/policy review, secure credential management and live provider/native-device testing. Calendar create/edit/delete, invitations, secondary calendars and model-callable Calendar tools remain deferred: external writes require separately consented write scope and exact user-approved, fenced execution. Gmail scope and M13 approvals are unchanged.
+
+
+## M15 — Voice integration
+
+Open a conversation in a native mobile build. Tap **Dictate (English)** to request microphone access and begin a single on-device English (en-US) utterance, or **Finish dictation** to finish early. The final transcript is appended to the editable draft (16,000-character chat limit); only **Send** submits it to the existing authenticated, idempotent Chat API. No new agent permissions or approval exceptions are introduced. Tap **Cancel** to discard a voice capture. Dictation stops after one minute and on leaving the screen or backgrounding the app; cancelled or failed capture is not inserted into the draft.
+
+Dictation uses `expo-speech-recognition` with mandatory on-device recognition, no persisted audio and no cloud fallback. Android requires Android 13+ and an installed offline recognition model; iOS requires supported on-device recognition for the language. If permissions or the local recognizer are unavailable, use the keyboard. The app never uploads microphone audio or stores audio files. Sent text follows the existing chat and provider privacy rules.
+
+Tap **Read latest reply** and confirm to read up to 4,000 characters (or the device's lower limit) through `expo-speech`. The selected system speech engine may use network processing; audible output can reveal private text. Playback is never automatic and can be cancelled. Dictation and playback are mutually exclusive, with a shared native-session lock and cleanup on screen/background transitions.
+
+Install with `npm ci` in `mobile/` and rebuild the native development/release app (the speech-recognition config plugin adds microphone and speech usage declarations). Expo Go does not include the required recognition module; text chat still works there. No backend keys, schema changes, voice endpoints or paid speech API are needed. Before public release, test real Android/iOS devices with offline models installed, permission denial/revocation, interruptions, cancellation, navigation/backgrounding, long messages, unavailable languages, TTS engine privacy and app-store permission declarations. JavaScript tests and bundle checks do not substitute for native device tests.

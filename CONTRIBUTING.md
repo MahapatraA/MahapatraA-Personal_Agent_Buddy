@@ -43,3 +43,5 @@ For M12, use synthetic memory fixtures, assert owner isolation, explicit consent
 For M13, add regression tests for denied tool grants, immutable preview fingerprints, expiry, ownership, approval races, replay, action rollback and terminal payload redaction. Never add an external action to the internal transactional executor; design separate authorization and execution fencing first.
 
 For M14, mock Google OAuth and Calendar API responses. Test scope isolation, one-time proof, revocation, primary calendar windows, all-day/recurring events, pagination, source-specific consent and revision fencing. Use a separate test OAuth project; never use real personal events or credentials in fixtures.
+
+For M15, use synthetic text and mocked native voice events. Test permission refusal, unavailable offline recognition, no automatic sending, session exclusivity, cancellation/late events and foreground lifecycle. Rebuild native apps for permission/config changes; device-test both platforms before release. Do not put real recordings or transcripts in fixtures.

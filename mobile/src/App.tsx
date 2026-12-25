@@ -14,6 +14,8 @@ import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
+import { voice } from './native-voice';
+import { appendDictation, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 
 type Routes = { Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
 const Stack = createNativeStackNavigator<Routes>();
@@ -113,6 +115,19 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [pending, setPending] = useState<ChatInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [voiceState, setVoiceState] = useState(voice.snapshot());
+  const focused = useRef(false);
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    const unsubscribe = voice.subscribe(setVoiceState);
+    const appState = AppState.addEventListener('change', state => {
+      // The permission dialog may briefly make iOS inactive; do not start until foreground.
+      if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) void voice.cancel();
+    });
+    return () => { focused.current = false; unsubscribe(); appState.remove(); void voice.cancel(); };
+  }, [id]));
+  const voiceBusy = voiceState.phase !== 'idle';
+  const latestResponse = messages.filter(message => message.role === 'assistant').at(-1);
   const list = useRef<FlatList<Message>>(null);
   const lock = useRef(false);
   const read = useCallback(async (after = 0) => {
@@ -128,7 +143,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   }, [read]);
   useEffect(() => { void load(); }, [load]);
   const send = async () => {
-    if (lock.current || next !== null || (!pending && !draft.trim())) return;
+    if (lock.current || voice.snapshot().phase !== 'idle' || next !== null || (!pending && !draft.trim())) return;
     lock.current = true; setBusy(true); setError('');
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim(), useMemory, allowActions };
     setPending(input); setUseMemory(false); setAllowActions(false);
@@ -168,9 +183,27 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} />
       </View>
       <Button title="Review approvals" disabled={busy} onPress={() => navigation.navigate('Approvals')} />
-      <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={16000} value={draft} editable={!busy && !pending} onChangeText={setDraft} />
-      <Button title={pending ? 'Retry same request' : 'Send'} disabled={busy || next !== null || (!pending && !draft.trim())} onPress={() => void send()} />
-      <Button title="Refresh messages" disabled={busy} onPress={() => void load()} />
+      <Notice text={voiceState.error} />
+      {voiceBusy && <Text accessibilityLiveRegion="polite">{voiceState.phase === 'permission' ? 'Waiting for microphone permission…' : voiceState.phase === 'listening' ? 'Listening on device…' : voiceState.phase === 'finishing' ? 'Finishing dictation…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Stopping voice…'}</Text>}
+      <View style={styles.row}>
+        {voiceState.phase === 'listening' ?
+          <Button title="Finish dictation" onPress={() => voice.stopDictation()} /> :
+          <Button title="Dictate (English)" disabled={busy || voiceBusy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
+            if (!focused.current || lock.current || pending) return;
+            void voice.dictate(text => { if (focused.current) setDraft(old => appendDictation(old, text)); });
+          }} />}
+        {voiceBusy ? <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} /> :
+          <Button title="Read latest reply" disabled={busy || !latestResponse || next !== null} onPress={() => {
+            if (!latestResponse) return;
+            Alert.alert('Read reply aloud?', 'Your device speech engine may use network processing. Private text may be audible to others. Only the first ' + MAX_READ_ALOUD + ' characters (or the device limit) are read.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Read aloud', onPress: () => { if (focused.current && !lock.current) void voice.speak(latestResponse.content); } }
+            ]);
+          }} />}
+      </View>
+      <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
+      <Button title={pending ? 'Retry same request' : 'Send'} disabled={busy || voiceBusy || next !== null || (!pending && !draft.trim())} onPress={() => void send()} />
+      <Button title="Refresh messages" disabled={busy || voiceBusy} onPress={() => void load()} />
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
