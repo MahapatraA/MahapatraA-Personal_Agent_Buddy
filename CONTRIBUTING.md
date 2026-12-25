@@ -31,7 +31,7 @@ Use the [M10 setup](README.md#m10--redis-bullmq-and-background-job-scheduling). 
 2. Branch from current `main`; follow the existing route/controller/service/repository boundaries.
 3. Validate inputs, scope data and tools to the authenticated user, and make consequential actions require explicit approval.
 4. Add regression tests; mock providers and external services. Never use real personal data, account tokens or paid services in tests.
-5. Run `npm test`, `npm run typecheck`, `npm run build` and `npm run db:check`. Run `npm run test:integration` with a dedicated, migrated test database (not a production database).
+5. Run `npm test`, `npm run typecheck`, `npm run build` and `npm run db:check`. Run `npm run test:integration` using the explicit local test database and Redis configuration in [TESTING.md](TESTING.md). Install mobile dependencies before backend typechecking.
 6. Update documentation and migrations as needed. Describe the change, test results, security implications and tradeoffs in the PR.
 
 Use respectful, constructive communication. Submit only code and assets you have permission to contribute; do not assume redistribution rights while licensing remains undecided.

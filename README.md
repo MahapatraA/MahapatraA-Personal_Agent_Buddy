@@ -10,9 +10,9 @@ The complete technical architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
 ## Current Status
 
-**Stage:** Security hardening and audit (M20)
+**Stage:** Integration and end-to-end testing (M21)
 
-The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), and M20 (security audit and hardening) are implemented.
+The project is being developed incrementally using a milestone-based approach. M0 (documentation), M1 (Node.js + TypeScript + Express backend), M2 (PostgreSQL persistence foundation), M3 (authentication), M3.1 (foundation hardening), M4 (AI provider and agent core), M5 (conversation persistence and Chat API), M6 (mobile application foundation), M7 (Google OAuth and read-only Gmail), M8 (opt-in email intelligence), M9 (push notification foundation), M10 (background jobs and scheduling), M11 (automated daily Gmail briefing), M12 (controlled long-term memory), M13 (safety and approval system), M14 (read-only Google Calendar integration), M15 (mobile voice integration), M16 (job discovery), M17 (job application assistant), M18 (automated job monitoring), M19 (observability), M20 (security audit and hardening), and M21 (integration and end-to-end testing) are implemented.
 
 The backend currently provides a health endpoint, a PostgreSQL/Drizzle persistence foundation, and email/password authentication with JWT access tokens and opaque refresh tokens. A provider-independent, bounded agent core with a controlled read-only tool is available internally. Authenticated chat, persistent conversations, and lifecycle streaming are available; the Expo mobile app supports authentication, persisted chat, read-only Gmail, opt-in email analysis and opt-in FCM push registration. Optional durable background scheduling is available through the backend API.
 
@@ -400,12 +400,7 @@ npm run typecheck
 npm run build
 ```
 
-Unit tests run without PostgreSQL. Database integration tests require `DATABASE_URL` pointing to a dedicated test database:
-
-```bash
-cd backend
-DATABASE_URL=postgresql://buddy:change_me@localhost:5432/buddy npm run test:integration
-```
+Unit tests run without PostgreSQL. Install both package dependencies before backend typechecking and integration tests. Use a dedicated, migrated loopback test database and isolated Redis instance. See [TESTING.md](TESTING.md) for exact setup, required CI checks, workflow coverage and remaining live-device release gates.
 
 ---
 

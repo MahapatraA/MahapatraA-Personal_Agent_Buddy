@@ -31,6 +31,8 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       TEST_REDIS_URL: redis://localhost:6379
+      REQUIRE_TEST_REDIS: 'true'
+      TEST_DATABASE_URL: postgresql://buddy:buddy_test@localhost:5432/buddy_test
       NODE_ENV: test
       DATABASE_URL: postgresql://buddy:buddy_test@localhost:5432/buddy_test
       JWT_SECRET: ci-only-secret-012345678901234567890123456789
@@ -40,9 +42,12 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: backend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
       - run: node ../scripts/check-repository-secrets.mjs
       - run: npm ci
+      - run: npm ci --prefix ../mobile --ignore-scripts
       - run: npm audit --audit-level=moderate
       - run: npm run typecheck
       - run: npm run build
