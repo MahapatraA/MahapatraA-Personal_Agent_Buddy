@@ -276,6 +276,18 @@ describe('action approvals', () => {
 });
 
 describe('Google Calendar', () => {
+  it('requests write permission only by explicit choice and rejects broader or wrong scope', async () => {
+    const writeScope = 'https://www.googleapis.com/auth/calendar.events.owned';
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      return json({ authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ scope: writeScope }) });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(new URL(await f.api.calendarStart(true)).searchParams.get('scope')).toBe(writeScope);
+    expect(JSON.parse(String(f.fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({ consent: true, writeAccess: true });
+    await expect(f.api.calendarStart()).rejects.toThrow('Unexpected Calendar permissions');
+  });
+
   it('requires a safe read-only Calendar authorization URL and authenticated paginated events', async () => {
     const event = { id: 'e1', title: 'Meeting', start: '2031-01-02T09:00:00Z', end: '2031-01-02T10:00:00Z', allDay: false };
     const scope = 'https://www.googleapis.com/auth/calendar.events.owned.readonly';

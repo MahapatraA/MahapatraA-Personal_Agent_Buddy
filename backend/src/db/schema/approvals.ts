@@ -3,7 +3,7 @@ import { users } from './users';
 import { agentRuns } from './conversations';
 import type { ApprovalAction } from '../../approvals/actions';
 
-export const approvalKind = pgEnum('approval_kind', ['memory_store', 'schedule_reminder']);
+export const approvalKind = pgEnum('approval_kind', ['memory_store', 'schedule_reminder', 'calendar_create']);
 export const approvalStatus = pgEnum('approval_status', ['pending', 'executed', 'rejected', 'expired', 'failed', 'cancelled']);
 export const approvals = pgTable('approvals', {
   id: uuid('id').primaryKey().defaultRandom(),

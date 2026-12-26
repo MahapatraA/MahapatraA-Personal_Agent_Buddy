@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { HttpError } from '../../errors/http-error';
 import type { GoogleConfig } from '../google/config';
 import { GoogleOAuthClient } from '../google/oauth-client';
-import { CALENDAR_SCOPE } from './config';
+import { CALENDAR_SCOPE, CALENDAR_WRITE_SCOPE } from './config';
+import { type EventInput, eventInput, validateEvent } from './event';
 
 const id = z.string().min(1).max(1024);
 const dateTime = z.iso.datetime({ offset: true });
@@ -17,7 +18,25 @@ export function validateWindow(from: Date, to: Date) {
   if (!Number.isFinite(duration) || duration <= 0 || duration > 31 * 86400000) throw new HttpError(400, 'Choose an event window of up to 31 days.');
 }
 export class CalendarClient extends GoogleOAuthClient {
-  constructor(cfg: GoogleConfig, fetcher: typeof fetch = fetch) { super(cfg, CALENDAR_SCOPE, fetcher); }
+  constructor(cfg: GoogleConfig, fetcher: typeof fetch = fetch, private readonly writeAccess = false) {
+    super(cfg, writeAccess ? CALENDAR_WRITE_SCOPE : CALENDAR_SCOPE, fetcher);
+  }
+  async create(access: string, approvalId: string, event: EventInput, now = new Date(), signal?: AbortSignal) {
+    if (!this.writeAccess) throw new HttpError(403, 'Calendar write authorization required.');
+    const input = eventInput.parse(event);
+    validateEvent(input, now);
+    // Google permits lowercase base32hex IDs. UUID hex is a subset; reuse the same ID for this approval.
+    const id = z.uuid().parse(approvalId).replace(/-/g, '');
+    const raw = await this.request('https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none&fields=id,status', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, summary: input.title,
+        start: { dateTime: input.start, timeZone: input.timezone }, end: { dateTime: input.end, timeZone: input.timezone },
+        reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: input.reminderMinutes }] } })
+    }, signal);
+    if (!z.object({ id: z.literal(id), status: z.literal('confirmed') }).safeParse(raw).success)
+      throw new HttpError(502, 'Calendar creation outcome could not be confirmed.');
+    return approvalId;
+  }
   async list(access: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);
     const params = new URLSearchParams({ timeMin: from.toISOString(), timeMax: to.toISOString(), singleEvents: 'true', orderBy: 'startTime',

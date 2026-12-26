@@ -20,7 +20,7 @@ export function createCalendarRouter(service = new CalendarService()) {
   });
   router.use(authenticate, rateLimit({ max: 30, windowMs: 60000, key: req => req.user!.id }));
   router.get('/status', async (req, res) => res.json(await service.status(userId(req))));
-  router.post('/start', async (req, res) => { parse(z.strictObject({ consent: z.literal(true) }), req.body); res.json(await service.start(userId(req))); });
+  router.post('/start', async (req, res) => { const input = parse(z.strictObject({ consent: z.literal(true), writeAccess: z.literal(true).optional() }), req.body); res.json(await (input.writeAccess ? service.start(userId(req), true) : service.start(userId(req)))); });
   router.post('/complete', async (req, res) => res.json(await service.complete(userId(req), parse(z.strictObject({ proof }), req.body).proof)));
   router.delete('/connection', async (req, res) => res.json(await service.disconnect(userId(req))));
   router.get('/events', async (req, res) => {

@@ -11,9 +11,10 @@ const conversationPage = z.object({ items: z.array(conversationSchema), nextOffs
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
 const approvalPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
-  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() })
+  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() }),
+  z.object({ kind: z.literal('calendar_create'), title: z.string(), start: z.iso.datetime(), end: z.iso.datetime(), timezone: z.string().refine(zone => { try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; } }), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() })
 ]);
-const approvalSchema = z.object({ id: z.uuid(), runId: z.uuid(), kind: z.enum(['memory_store', 'schedule_reminder']),
+const approvalSchema = z.object({ id: z.uuid(), runId: z.uuid(), kind: z.enum(['memory_store', 'schedule_reminder', 'calendar_create']),
   status: z.enum(['pending', 'executed', 'rejected', 'expired', 'failed', 'cancelled']), payload: approvalPayloadSchema.nullable(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/), resultId: z.uuid().nullable(), errorCode: z.string().nullable(),
   createdAt: z.string(), expiresAt: z.string(), decidedAt: z.string().nullable() });
@@ -63,7 +64,7 @@ const discoveryHistorySchema = z.object({ items: z.array(jobPostingSchema).max(5
 export type JobPosting = z.infer<typeof jobPostingSchema>;
 export type JobDiscoveryResult = z.infer<typeof discoveryResultSchema>;
 export type JobDiscoveryStatus = z.infer<typeof discoveryStatusSchema>;
-const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean() });
+const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), writeAvailable: z.boolean().optional(), writeAccess: z.boolean().optional() });
 const calendarEventSchema = z.object({ id: z.string(), title: z.string().max(200), start: z.string(), end: z.string(), allDay: z.boolean() });
 const calendarPageSchema = z.object({ items: z.array(calendarEventSchema).max(10), nextPageToken: z.string().nullable() });
 export type CalendarEvent = z.infer<typeof calendarEventSchema>;
@@ -282,7 +283,7 @@ export class BuddyApi {
   }
   listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
   decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject') {
-    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true });
+    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true }, 30000);
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
   searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }
@@ -334,11 +335,11 @@ export class BuddyApi {
     if (!result.ok) throw statusError(result.status);
   }
   calendarStatus() { return this.get(calendarStatusSchema, '/api/integrations/calendar/status'); }
-  async calendarStart() {
-    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/calendar/start', 'POST', { consent: true });
+  async calendarStart(writeAccess = false) {
+    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/calendar/start', 'POST', { consent: true, ...(writeAccess ? { writeAccess: true } : {}) });
     const url = googleAuthorizationUrl(result.authorizationUrl);
     const params = new URL(url).searchParams;
-    if (params.get('scope') !== 'https://www.googleapis.com/auth/calendar.events.owned.readonly') throw new ApiError(0, 'Unexpected Calendar permissions.');
+    if (params.get('scope') !== 'https://www.googleapis.com/auth/calendar.events.owned' + (writeAccess ? '' : '.readonly')) throw new ApiError(0, 'Unexpected Calendar permissions.');
     return url;
   }
   calendarComplete(proof: string) { return this.get(z.object({ connected: z.boolean() }), '/api/integrations/calendar/complete', 'POST', { proof }); }

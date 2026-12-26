@@ -5,7 +5,12 @@ import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type Approval, type BuddyApi } from './api';
 
-const name = (kind: Approval['kind']) => kind === 'memory_store' ? 'Save memory' : 'Schedule generic reminder';
+const name = (kind: Approval['kind']) => kind === 'memory_store' ? 'Save memory' : kind === 'calendar_create' ? 'Create Calendar event' : 'Schedule generic reminder';
+function calendarDetail(payload: Extract<NonNullable<Approval['payload']>, { kind: 'calendar_create' }>) {
+  const format = (time: string) => new Date(time).toLocaleString('en-GB', { timeZone: payload.timezone });
+  return payload.title + '\n' + format(payload.start) + ' – ' + format(payload.end) + ' (' + payload.timezone + ')\n' +
+    'Google Calendar reminder: ' + payload.reminderMinutes + ' minutes before.';
+}
 export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
   const [items, setItems] = useState<Approval[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -23,7 +28,7 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
   const decide = (item: Approval, decision: 'approve' | 'reject') => {
     const payload = item.payload;
     if (!payload || payload.kind !== item.kind || item.status !== 'pending') return;
-    const detail = payload.kind === 'memory_store' ? payload.title + '\n' + payload.content : payload.scheduledAt;
+    const detail = payload.kind === 'memory_store' ? payload.title + '\n' + payload.content : payload.kind === 'calendar_create' ? calendarDetail(payload) : payload.scheduledAt;
     Alert.alert(decision === 'approve' ? 'Approve this exact action?' : 'Reject this action?',
       name(item.kind) + '\n' + detail, [
         { text: 'Cancel', style: 'cancel' },
@@ -50,6 +55,7 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
         <Text selectable>{item.payload.scheduledAt}</Text>
         <Text>{new Date(item.payload.scheduledAt).toLocaleString()} (device time)</Text>
       </>}
+      {item.payload?.kind === 'calendar_create' && <Text selectable>{calendarDetail(item.payload)}</Text>}
       {item.status === 'pending' && item.payload && <>
         <Text>Expires: {new Date(item.expiresAt).toLocaleString()}</Text>
         <View style={styles.row}>
@@ -57,8 +63,8 @@ export default function ApprovalsScreen({ api }: { api: BuddyApi }) {
           <Button tone="primary" title="Approve" disabled={busy} onPress={() => decide(item, 'approve')} />
         </View>
       </>}
-      {item.status === 'executed' && <Text>{item.kind === 'memory_store' ? 'Memory saved.' : 'Reminder scheduled; not yet delivered.'}</Text>}
-      {item.status === 'failed' && <Text>The action was not completed. No retry is performed.</Text>}
+      {item.status === 'executed' && <Text>{item.kind === 'memory_store' ? 'Memory saved.' : item.kind === 'calendar_create' ? 'Calendar event created with reminder. Delivery is managed by Google Calendar.' : 'Reminder scheduled; not yet delivered.'}</Text>}
+      {item.status === 'failed' && <Text>{item.errorCode === 'calendar_outcome_unknown' ? 'Calendar outcome not confirmed. Refresh, then check Google Calendar before making another proposal. No automatic retry.' : 'The action was not completed. No retry is performed.'}</Text>}
     </View>)}
   </ScrollView>;
 }

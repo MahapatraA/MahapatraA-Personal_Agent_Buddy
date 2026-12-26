@@ -6,9 +6,10 @@ import { createApp } from '../../src/app';
 import { ChatService } from '../../src/services/chat.service';
 import type { AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { approvals, backgroundJobs, users, refreshTokens } from '../../src/db/schema';
+import { approvals, backgroundJobs, users, refreshTokens, calendarConnections } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
 import { MemoryRepository } from '../../src/memory/repository';
+import { CalendarService } from '../../src/integrations/calendar/service';
 import { ApprovalRepository } from '../../src/approvals/repository';
 import { beginRun, createConversation, finishRun } from '../../src/repositories/conversation.repository';
 
@@ -118,4 +119,47 @@ describe('M13 transactional approvals', () => {
     await repo.prune(new Date(Date.now() + 31 * 86400000));
     expect((await repo.list(a.userId)).find(r => r.id === id)).toBeUndefined();
   });
+  it('creates Calendar only after exact owner approval, consumes dispatch once, and binds connection', async () => {
+    const a = await account(), b = await account(), service = new CalendarService();
+    const create = vi.spyOn(service, 'createApproved').mockImplementation(async (_tx, _user, id) => id);
+    const repo = new ApprovalRepository(getDatabase, () => true, service, () => true);
+    const connectionId = randomUUID();
+    await getDatabase().insert(calendarConnections).values({ userId: a.userId, connectionId, writeAccess: true, refreshToken: 'test' });
+    const event = { title: 'OA', start: new Date(Date.now() + 3600000).toISOString(), end: new Date(Date.now() + 5400000).toISOString(), timezone: 'Asia/Kolkata', reminderMinutes: 15, connectionId };
+    const first = await run(a.userId);
+    const id = await repo.propose(a.userId, first.runId, 'calendar-event', 'calendar_create', event);
+    const row = await repo.get(a.userId, id);
+    expect(row.payload).toMatchObject(event);
+    expect(create).not.toHaveBeenCalled();
+    await expect(repo.decide(a.userId, id, row.fingerprint, 'approve')).rejects.toMatchObject({ status: 409 });
+    await first.finish();
+    await expect(repo.decide(b.userId, id, row.fingerprint, 'approve')).rejects.toMatchObject({ status: 404 });
+    await expect(repo.decide(a.userId, id, '0'.repeat(64), 'approve')).rejects.toMatchObject({ status: 409 });
+    const results = await Promise.all([repo.decide(a.userId, id, row.fingerprint, 'approve'), repo.decide(a.userId, id, row.fingerprint, 'approve')]);
+    expect(results.some(r => r.status === 'executed')).toBe(true);
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.anything(), a.userId, id, event, expect.any(Date));
+    expect(await repo.get(a.userId, id)).toMatchObject({ status: 'executed', resultId: id, payload: null });
+    expect((await repo.decide(a.userId, id, row.fingerprint, 'approve')).status).toBe('executed');
+    const second = await run(a.userId);
+    const other = await repo.propose(a.userId, second.runId, 'calendar-event', 'calendar_create', event);
+    await second.finish(); const pending = await repo.get(a.userId, other);
+    await getDatabase().update(calendarConnections).set({ connectionId: randomUUID() }).where(eq(calendarConnections.userId, a.userId));
+    expect(await repo.decide(a.userId, other, pending.fingerprint, 'approve')).toMatchObject({ status: 'failed', errorCode: 'action_failed' });
+    expect(create).toHaveBeenCalledOnce();
+  });
+  it('does not redispatch after an ambiguous Calendar provider failure', async () => {
+    const a = await account(), service = new CalendarService();
+    const create = vi.spyOn(service, 'createApproved').mockRejectedValue(Error('provider timeout'));
+    const repo = new ApprovalRepository(getDatabase, () => true, service, () => true);
+    const connectionId = randomUUID();
+    await getDatabase().insert(calendarConnections).values({ userId: a.userId, connectionId, writeAccess: true, refreshToken: 'test' });
+    const first = await run(a.userId);
+    const id = await repo.propose(a.userId, first.runId, 'calendar-event', 'calendar_create', {
+      title: 'Interview', start: new Date(Date.now() + 3600000).toISOString(), end: new Date(Date.now() + 5400000).toISOString(), timezone: 'UTC', reminderMinutes: 0, connectionId
+    });
+    await first.finish(); const row = await repo.get(a.userId, id);
+    for (let i = 0; i < 2; i++) expect(await repo.decide(a.userId, id, row.fingerprint, 'approve')).toMatchObject({ status: 'failed', errorCode: 'calendar_outcome_unknown', payload: null });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
 });

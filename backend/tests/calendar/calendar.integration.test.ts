@@ -5,7 +5,7 @@ import { closeDatabase, getDatabase } from '../../src/db/client';
 import { calendarConnections, calendarOAuthAttempts, googleConnections, users, backgroundJobs } from '../../src/db/schema';
 import { CalendarService } from '../../src/integrations/calendar/service';
 import { CalendarClient } from '../../src/integrations/calendar/client';
-import { CALENDAR_SCOPE } from '../../src/integrations/calendar/config';
+import { CALENDAR_SCOPE, CALENDAR_WRITE_SCOPE } from '../../src/integrations/calendar/config';
 import { BriefingRepository } from '../../src/briefings/repository';
 import { JobRepository } from '../../src/jobs/repository';
 const cfg = { clientId: 'calendar', clientSecret: 'secret', redirectUri: 'https://example.org/api/integrations/calendar/callback', key: Buffer.alloc(32, 19) };
@@ -51,7 +51,7 @@ describe('Calendar OAuth and briefing persistence', () => {
     expect(await service.disconnect(a)).toEqual({ disconnected: true, revoked: true });
     expect(revoke).toHaveBeenCalledWith('rotated-calendar');
     expect((await getDatabase().select().from(googleConnections).where(eq(googleConnections.userId, a)))[0].refreshToken).toBe('gmail-token-test');
-    expect(await service.status(a)).toEqual({ configured: true, connected: false });
+    expect(await service.status(a)).toMatchObject({ configured: true, connected: false, writeAccess: false });
   });
   it('rejects expired, superseded and failed one-time Calendar authorization attempts', async () => {
     const a = await account(), { service, exchange } = setup();
@@ -84,4 +84,34 @@ describe('Calendar OAuth and briefing persistence', () => {
     await service.disconnect(a);
     expect(await repo.settings(a)).toMatchObject({ enabled: true, includeGmail: true, includeCalendar: false });
   });
+  it('persists separately consented write mode and prevents stale-generation or disabled writes', async () => {
+    const user = await account(); let enabled = false;
+    const read = new CalendarClient(cfg), write = new CalendarClient(cfg, fetch, true);
+    vi.spyOn(write, 'exchange').mockResolvedValue({ access: 'access', refresh: 'refresh-calendar' });
+    const refresh = vi.spyOn(write, 'refresh').mockResolvedValue({ access: 'new-access', refresh: undefined });
+    const create = vi.spyOn(write, 'create').mockImplementation(async (_token, id) => id);
+    vi.spyOn(read, 'revoke').mockResolvedValue(true);
+    const service = new CalendarService(getDatabase, () => cfg, (_cfg, access) => access ? write : read, () => true, () => enabled);
+    await expect(service.start(user, true)).rejects.toMatchObject({ status: 403 });
+    enabled = true;
+    const url = new URL((await service.start(user, true)).authorizationUrl);
+    expect(url.searchParams.get('scope')).toBe(CALENDAR_WRITE_SCOPE);
+    const proof = await service.callback(url.searchParams.get('state')!, 'code');
+    await service.complete(user, proof);
+    expect(await service.status(user)).toMatchObject({ connected: true, writeAvailable: true, writeAccess: true });
+    const [connection] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, user));
+    expect(connection.writeAccess).toBe(true);
+    const id = randomUUID();
+    const event = { title: 'OA', start: new Date(Date.now() + 3600000).toISOString(), end: new Date(Date.now() + 5400000).toISOString(), timezone: 'UTC', reminderMinutes: 15, connectionId: connection.connectionId };
+    await expect(getDatabase().transaction(tx => service.createApproved(tx, user, id, { ...event, connectionId: randomUUID() }, new Date()))).rejects.toMatchObject({ status: 409 });
+    enabled = false;
+    await expect(getDatabase().transaction(tx => service.createApproved(tx, user, id, event, new Date()))).rejects.toMatchObject({ status: 403 });
+    expect(refresh).not.toHaveBeenCalled(); expect(create).not.toHaveBeenCalled();
+    enabled = true;
+    expect(await getDatabase().transaction(tx => service.createApproved(tx, user, id, event, new Date()))).toBe(id);
+    expect(create).toHaveBeenCalledExactlyOnceWith('new-access', id, event, expect.any(Date), expect.any(AbortSignal));
+    await service.disconnect(user);
+    expect(await service.status(user)).toMatchObject({ connected: false, writeAccess: false });
+  });
+
 });

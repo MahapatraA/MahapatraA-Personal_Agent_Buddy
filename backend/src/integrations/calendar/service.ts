@@ -4,8 +4,9 @@ import { getDatabase, type Database, type Transaction } from '../../db/client';
 import { calendarConnections, calendarOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
-import { calendarConfig, requireCalendarConfig } from './config';
+import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
 import { CalendarClient, validateWindow } from './client';
+import { validateEvent, type EventInput } from './event';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Calendar connection attempt. Start again.');
@@ -19,14 +20,16 @@ async function lockUser(tx: Transaction, userId: string) {
 export class CalendarService {
   constructor(private readonly database: () => Database = getDatabase,
     private readonly configuration: () => GoogleConfig = requireCalendarConfig,
-    private readonly clientFactory: (cfg: GoogleConfig) => CalendarClient = cfg => new CalendarClient(cfg),
-    private readonly enabled: () => boolean = () => calendarConfig() !== null) {}
-  async status(userId: string) {
+    private readonly clientFactory: (cfg: GoogleConfig, writeAccess?: boolean) => CalendarClient = (cfg, writeAccess) => new CalendarClient(cfg, fetch, writeAccess),
+    private readonly enabled: () => boolean = () => calendarConfig() !== null,
+    private readonly writesEnabled: () => boolean = calendarWritesEnabled) {}
+  async status(userId: string): Promise<{ configured: boolean; connected: boolean; writeAvailable?: boolean; writeAccess?: boolean }> {
     if (!this.enabled()) return { configured: false, connected: false };
-    const [connection] = await this.database().select({ id: calendarConnections.userId }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
-    return { configured: true, connected: !!connection };
+    const [connection] = await this.database().select({ id: calendarConnections.userId, writeAccess: calendarConnections.writeAccess }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
+    return { configured: true, connected: !!connection, writeAvailable: this.writesEnabled(), writeAccess: this.writesEnabled() && !!connection?.writeAccess };
   }
-  async start(userId: string) {
+  async start(userId: string, writeAccess = false) {
+    if (writeAccess && !this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
     const cfg = this.configuration();
     const state = secret(), verifier = secret();
     await this.database().transaction(async tx => {
@@ -34,10 +37,10 @@ export class CalendarService {
       const [connected] = await tx.select({ id: calendarConnections.userId }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
       if (connected) throw new HttpError(409, 'Disconnect the existing Calendar account first.');
       await tx.delete(calendarOAuthAttempts).where(lte(calendarOAuthAttempts.expiresAt, new Date()));
-      const values = { userId, stateHash: hash(state), verifier: encrypt(cfg.key, verifier, context(userId, 'verifier')), expiresAt: expiry(), code: null, proofHash: null };
+      const values = { userId, writeAccess, stateHash: hash(state), verifier: encrypt(cfg.key, verifier, context(userId, 'verifier')), expiresAt: expiry(), code: null, proofHash: null };
       await tx.insert(calendarOAuthAttempts).values(values).onConflictDoUpdate({ target: calendarOAuthAttempts.userId, set: values });
     });
-    return { authorizationUrl: this.clientFactory(cfg).authorizationUrl(state, verifier) };
+    return { authorizationUrl: this.clientFactory(cfg, writeAccess).authorizationUrl(state, verifier) };
   }
   async callback(state: string, code: string) {
     const cfg = this.configuration(), db = this.database();
@@ -53,17 +56,19 @@ export class CalendarService {
     return proof;
   }
   async complete(userId: string, proof: string) {
-    const cfg = this.configuration(), client = this.clientFactory(cfg);
+    const cfg = this.configuration();
     const result = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       const [attempt] = await tx.delete(calendarOAuthAttempts).where(and(eq(calendarOAuthAttempts.userId, userId),
         eq(calendarOAuthAttempts.proofHash, hash(proof)), gt(calendarOAuthAttempts.expiresAt, new Date()))).returning();
       if (!attempt?.code) return invalid();
+      if (attempt.writeAccess && !this.writesEnabled()) return new HttpError(403, 'Calendar writing is disabled.');
+      const client = this.clientFactory(cfg, attempt.writeAccess);
       let refresh: string | undefined;
       try {
         const pair = await client.exchange(decrypt(cfg.key, attempt.code, context(userId, 'code')), decrypt(cfg.key, attempt.verifier, context(userId, 'verifier')));
         refresh = pair.refresh;
-        await tx.insert(calendarConnections).values({ userId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh')) });
+        await tx.insert(calendarConnections).values({ userId, writeAccess: attempt.writeAccess, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh')) });
         return { connected: true };
       } catch (e) {
         if (refresh) await client.revoke(refresh);
@@ -89,16 +94,31 @@ export class CalendarService {
     });
   }
   private async access(userId: string, signal?: AbortSignal) {
-    const cfg = this.configuration(), client = this.clientFactory(cfg);
-    const token = await this.database().transaction(async tx => {
+    const cfg = this.configuration();
+    const result = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
       if (!connection) throw notConnected();
+      const client = this.clientFactory(cfg, connection.writeAccess);
       const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
       if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
-      return pair.access;
+      return { client, token: pair.access };
     });
-    return { client, token };
+    return result;
+  }
+  // Only called from the approval repository while holding the owner lock. Disconnect/reconnect
+  // cannot race insertion; the preview is bound to the exact authorized connection.
+  async createApproved(tx: Transaction, userId: string, approvalId: string, event: EventInput, now: Date) {
+    if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
+    validateEvent(event, now);
+    const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
+    if (!connection?.writeAccess || connection.connectionId !== event.connectionId) throw notConnected();
+    const cfg = this.configuration(), client = this.clientFactory(cfg, true);
+    const signal = AbortSignal.timeout(15000);
+    const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
+    if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
+    // Persist a rotated refresh token even if insertion times out or its response is invalid.
+    try { return await client.create(pair.access, approvalId, event, new Date(), signal); } catch { return null; }
   }
   async list(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);
