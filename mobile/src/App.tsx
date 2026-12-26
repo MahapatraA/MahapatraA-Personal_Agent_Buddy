@@ -258,7 +258,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const speakAndSend = () => {
     if (!focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
-    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved; action proposals still require review. Use Dictate instead to review your transcript first.', [
+    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved; direct Gmail summary requests read connected inbox subjects and snippets locally. Action proposals still require review. Use Dictate instead to review your transcript first.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Speak and send', onPress: () => {
         if (!focused.current || lock.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current || voice.snapshot().phase !== 'idle') return;

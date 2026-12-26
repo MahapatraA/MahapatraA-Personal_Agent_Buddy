@@ -40,3 +40,14 @@ export function nextRun(time: string, zone: string, after: Date): Date {
   }
   throw new Error('No next briefing time found.');
 }
+
+// Find the first instant of today's local date (including short/long DST days).
+export function localDayStart(zone: string, now: Date): Date {
+  const f = formatter(zone), today = parts(f, now).date;
+  let lo = now.getTime() - 48 * 3600000, hi = now.getTime();
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (parts(f, new Date(mid)).date < today) lo = mid; else hi = mid;
+  }
+  return new Date(hi);
+}

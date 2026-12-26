@@ -82,7 +82,7 @@ describe('Calendar read-only integration', () => {
   });
   it('requires separate briefing source consent and handles calendar-only briefing without Gmail calls', async () => {
     const repo = new BriefingRepository(), settings = { enabled: true, time: '08:00', timezone: 'UTC', push: false, includeGmail: false, includeCalendar: true };
-    const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, nextRunAt: from });
+    const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, includeGmailDigest: false, nextRunAt: from });
     const google = { status: vi.fn() }, calendarStatus = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
     const app = express(); app.use(express.json()); app.use('/briefings', createBriefingsRouter(repo, () => true, google, calendarStatus)); app.use(errorHandler);
     const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
@@ -91,7 +91,7 @@ describe('Calendar read-only integration', () => {
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({ ...settings, consent: true })).status).toBe(200);
     expect(configure).toHaveBeenCalledWith(userId, settings);
     expect(google.status).not.toHaveBeenCalled();
-    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: false, includeGmail: false, includeCalendar: true });
+    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: false, includeGmail: false, includeGmailDigest: false, includeCalendar: true });
     const store = vi.spyOn(repo, 'store').mockResolvedValue(true), gmail = { search: vi.fn() }, notify = { sendUpdate: vi.fn() };
     const calendar = { list: vi.fn().mockResolvedValue({ items: [{ ...event, description: 'not saved' }], nextPageToken: 'next' }) };
     const job: BackgroundJob = { id: randomUUID(), userId, requestId: null, scheduleKey: 'test', kind: 'briefing', status: 'running', scheduledAt: from,
@@ -103,7 +103,7 @@ describe('Calendar read-only integration', () => {
   });
   it('preserves Calendar data when Gmail fails and aborts when consent changes mid-run', async () => {
     const repo = new BriefingRepository();
-    const settings = { day: '2031-01-02', revision: randomUUID(), push: false, includeGmail: true, includeCalendar: true };
+    const settings = { day: '2031-01-02', revision: randomUUID(), push: false, includeGmail: true, includeGmailDigest: false, includeCalendar: true };
     const active = vi.spyOn(repo, 'active').mockResolvedValue(settings);
     const store = vi.spyOn(repo, 'store').mockResolvedValue(true);
     const gmail = { search: vi.fn().mockRejectedValue(new Error('Gmail unavailable')) };

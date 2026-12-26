@@ -46,7 +46,7 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
   });
   const header = <>
     <Text style={styles.heading}>Gmail</Text>
-    <Text style={styles.muted}>Read-only. Email analysis is optional and separate from chat. Buddy cannot draft or send messages yet.</Text>
+    <Text style={styles.muted}>Read-only. Say “summarise my recent emails” in chat for a private local inbox digest. Optional individual AI email analysis requires its own reviewed preview. Buddy cannot draft or send messages yet.</Text>
     <Notice text={error} />
     <Busy visible={busy} label="Loading Gmail…" />
     <Button title="Refresh connection status" disabled={busy} onPress={() => void perform(refresh)} />

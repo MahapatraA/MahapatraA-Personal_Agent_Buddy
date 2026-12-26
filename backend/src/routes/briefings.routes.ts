@@ -16,9 +16,11 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
     rateLimit({ max: 30, windowMs: 60000, key: req => req.user!.id }));
   router.get('/settings', async (req, res) => res.json({ available: enabled(), ...await repository.settings(userId(req)) }));
   router.put('/settings', async (req, res) => {
-    const { consent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), consent: z.boolean() }), req.body);
+    const { consent, digestConsent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), includeGmailDigest: z.boolean().optional(), consent: z.boolean(), digestConsent: z.boolean().optional() }), req.body);
+    if (settings.includeGmailDigest && !settings.includeGmail) throw new HttpError(400, 'Select Gmail to enable its digest.');
     if (settings.enabled) {
+      if (settings.includeGmailDigest && digestConsent !== true) throw new HttpError(400, 'Explicit daily Gmail digest consent is required.');
       if (!consent) throw new HttpError(400, 'Explicit briefing consent is required.');
       if (!enabled()) throw new HttpError(503, 'Background jobs are disabled.');
       if (!settings.includeGmail && !settings.includeCalendar) throw new HttpError(400, 'Select at least one briefing source.');

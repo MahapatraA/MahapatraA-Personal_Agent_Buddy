@@ -1,3 +1,6 @@
+import { GmailDigestService } from '../integrations/gmail-digest/service';
+import { classifyDigestMessage, formatDigest } from '../integrations/gmail-digest/digest';
+import { localDayStart } from '../briefings/schedule';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { DiscoveryService } from '../discovery/service';
@@ -6,7 +9,7 @@ import { searchSchema } from '../discovery/source';
 import { withAbort } from './abort';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing';
-export type LocalCommand = { kind: Exclude<LocalCommandKind, 'jobs'> } |
+export type LocalCommand = { kind: 'calendar' | 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string } | { kind: 'jobs'; query: null };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -16,7 +19,11 @@ const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim(
 export function classifyCommand(message: string): LocalCommand | null {
   if (message.length > 350) return null;
   const text = clean(message).replace(/^\s*(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[?!.,]+$/, '').trim();
-  if (/^(?:please )?(?:open|check|show|read|summari[sz]e|brief me on) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) )?(?:gmail|emails?|mail)(?: today)?$/i.test(text))
+  if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) ){0,2}(?:gmail|emails?|mail|inbox)(?: (?:from )?today)?$/i.test(text)) {
+    const today = /\btoday(?:'s)?\b/i.test(text), unread = /\bunread\b/i.test(text);
+    return { kind: 'gmail', scope: today ? (unread ? 'unreadToday' : 'today') : unread ? 'unread' : 'recent' };
+  }
+  if (/^(?:please )?(?:open|check|show|read) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) )?(?:gmail|emails?|mail)(?: today)?$/i.test(text))
     return { kind: 'gmail' };
   if (/^(?:please )?(?:(?:open|check|show|read|list) (?:my )?(?:upcoming )?(?:calendar|schedule|events|appointments)|what(?:'s| is) on my calendar|what are my upcoming events)$/i.test(text))
     return { kind: 'calendar' };
@@ -40,7 +47,8 @@ type Dependencies = {
   gmail: Pick<GoogleService, 'status'>;
   calendar: Pick<CalendarService, 'status' | 'list'>;
   jobs: Pick<DiscoveryService, 'status' | 'preview'>;
-  briefings: Pick<BriefingRepository, 'list'>;
+  briefings: Pick<BriefingRepository, 'list' | 'settings'>;
+  digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
 };
 
@@ -49,20 +57,29 @@ export class CommandRouter {
   private readonly dependencies: Dependencies;
   constructor(dependencies: Partial<Dependencies> = {}) {
     this.dependencies = { gmail: new GoogleService(), calendar: new CalendarService(), jobs: new DiscoveryService(),
-      briefings: new BriefingRepository(), now: () => new Date(), ...dependencies };
+      briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal): Promise<string> {
     const timeout = AbortSignal.timeout(15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
       return await withAbort(signal, async () => {
-        const { gmail, calendar, jobs, briefings, now } = this.dependencies;
+        const { gmail, calendar, jobs, briefings, digest, now } = this.dependencies;
         switch (command.kind) {
           case 'gmail': {
             const status = await gmail.status(userId);
             if (!status.configured) return 'Gmail is not configured on the backend. Open Gmail in Tools to check setup.';
             if (!status.connected) return 'Connect your chosen Gmail account in Tools first. No emails were accessed.';
-            return 'Gmail is connected. Open Gmail to review email previews, or Daily briefing to review saved briefings. Chat email summarization requires the upcoming consent-based integration. No email contents were accessed or shared.';
+            if (!command.scope) return 'Gmail is connected. Say “summarise my recent emails” to request a private inbox digest, or open Gmail. No email contents were accessed or shared.';
+            const to = now();
+            const today = command.scope === 'today' || command.scope === 'unreadToday';
+            const unread = command.scope === 'unread' || command.scope === 'unreadToday';
+            const timezone = today ? (await briefings.settings(userId)).timezone : 'UTC';
+            const from = today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
+            signal.throwIfAborted();
+            const summary = await digest.summarize(userId, { from, to, unreadOnly: unread }, signal);
+            const label = today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' : unread ? 'Unread inbox, last 24 hours' : 'Inbox, last 24 hours';
+            return label + '\n' + formatDigest(summary);
           }
           case 'calendar': {
             const status = await calendar.status(userId);
@@ -94,7 +111,17 @@ export class CommandRouter {
           case 'briefing': {
             const [latest] = await briefings.list(userId);
             if (!latest) return 'No saved daily briefing yet. Open Daily briefing in Tools to configure or review scheduling.';
-            return 'Latest saved briefing: ' + latest.localDate + '. Gmail status: ' + latest.sourceStatus + '. Calendar status: ' + latest.calendarStatus + '. Open Daily briefing for the stored details. No new briefing was generated.';
+            return [
+              'Latest saved briefing: ' + latest.localDate + '.',
+              latest.gmailDigest ? formatDigest(latest.gmailDigest) : 'Gmail status: ' + latest.sourceStatus + '.',
+              ...(!latest.gmailDigest && latest.sourceStatus === 'available' ? [
+                'Selected saved headers only (not a full inbox digest):', ...latest.emails.map(email => '- ' + classifyDigestMessage({ id: email.id, subject: email.subject, snippet: '' }).subject)
+              ] : []),
+              'Calendar status: ' + latest.calendarStatus + '.',
+              ...(latest.calendarStatus === 'available' ? (latest.events ?? []).map(event => '- ' + (clean(event.title) || 'Untitled event') + ' — ' + event.start) : []),
+              ...(latest.calendarTruncated ? ['More events may be available.'] : []),
+              'Open Daily briefing for the stored details. No new briefing was generated.'
+            ].join('\n');
           }
         }
       });

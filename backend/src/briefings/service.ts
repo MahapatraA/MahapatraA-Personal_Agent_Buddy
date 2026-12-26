@@ -1,3 +1,4 @@
+import { GmailDigestService } from '../integrations/gmail-digest/service';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { NotificationService } from '../integrations/notifications/service';
@@ -9,7 +10,8 @@ export class BriefingService {
     private readonly gmail: Pick<GoogleService, 'search'> = new GoogleService(),
     private readonly notifications: Pick<NotificationService, 'sendUpdate'> = new NotificationService(),
     private readonly now = () => new Date(),
-    private readonly calendar: Pick<CalendarService, 'list'> = new CalendarService()) {}
+    private readonly calendar: Pick<CalendarService, 'list'> = new CalendarService(),
+    private readonly digest: Pick<GmailDigestService, 'summarize'> = new GmailDigestService()) {}
   async run(job: BackgroundJob): Promise<'completed' | 'failed' | 'delivery_unconfirmed'> {
     if (!job.userId || this.now().getTime() - job.scheduledAt.getTime() >= 6 * 3600000) return 'failed';
     const settings = await this.repository.active(job);
@@ -20,11 +22,19 @@ export class BriefingService {
     };
     if (settings.includeGmail) {
       try {
-        const until = Math.floor(job.scheduledAt.getTime() / 1000);
-        const result = await this.gmail.search(job.userId, 'in:inbox {is:important is:unread} after:' + (until - 86400) + ' before:' + until, undefined, AbortSignal.timeout(25000));
-        data.sourceStatus = 'available';
-        data.emails = result.items.slice(0, 5).map(({ id, from, subject, date }) => ({ id, from, subject, date }));
-        data.truncated = !!result.nextPageToken;
+        if (settings.includeGmailDigest) {
+          const summary = await this.digest.summarize(job.userId, { from: new Date(job.scheduledAt.getTime() - 86400000), to: job.scheduledAt },
+            AbortSignal.timeout(25000), async () => !!await this.repository.active(job));
+          data.gmailDigest = summary;
+          data.sourceStatus = 'available';
+          data.truncated = !summary.complete;
+        } else {
+          const until = Math.floor(job.scheduledAt.getTime() / 1000);
+          const result = await this.gmail.search(job.userId, 'in:inbox {is:important is:unread} after:' + (until - 86400) + ' before:' + until, undefined, AbortSignal.timeout(25000));
+          data.sourceStatus = 'available';
+          data.emails = result.items.slice(0, 5).map(({ id, from, subject, date }) => ({ id, from, subject, date }));
+          data.truncated = !!result.nextPageToken;
+        }
       } catch { /* unavailable is distinct from an empty mailbox */ }
     }
     if (settings.includeCalendar) {
