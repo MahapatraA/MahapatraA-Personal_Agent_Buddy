@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
-import { DefaultTheme, NavigationContainer, useFocusEffect } from '@react-navigation/native';
+import { DefaultTheme, NavigationContainer, createNavigationContainerRef, useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
@@ -23,8 +23,9 @@ import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } fro
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette } from './ux';
 
-type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
+type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
+const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
 
 function Auth({ api, onLogin, initialError }: { api: BuddyApi; onLogin: (user: Account) => void; initialError: string }) {
@@ -178,7 +179,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [sending, setSending] = useState(false);
   const followEnd = useRef(true);
   const [next, setNext] = useState<number | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(route.params.initialDraft ?? '');
   const [allowActions, setAllowActions] = useState(false);
   const [useMemory, setUseMemory] = useState(false);
   const [pending, setPending] = useState<ChatInput | null>(null);
@@ -364,7 +365,15 @@ export default function App() {
   }, [api]);
   useEffect(() => {
     if (!api || !user) { setPush(null); return; }
-    const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, () => Alert.alert('Buddy', 'You have a Buddy notification.'));
+    const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, event => {
+      if (event?.kind !== 'briefing_voice') { Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
+      const open = () => {
+        if (pushRef.current !== manager || !nav.isReady() || AppState.currentState !== 'active') return;
+        nav.navigate('Briefings', { invite: Crypto.randomUUID() });
+      };
+      if (event.opened && nav.isReady() && AppState.currentState === 'active') open();
+      else Alert.alert('Buddy briefing ready', 'Open Buddy to answer and listen.', [{ text: 'Dismiss', style: 'cancel' }, { text: 'Open briefing', onPress: open }]);
+    });
     pushRef.current = manager; setPush(manager);
     void manager.sync().catch(() => undefined);
     const subscription = AppState.addEventListener('change', state => {
@@ -389,7 +398,7 @@ export default function App() {
     {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
      !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
      !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
-      <NavigationContainer theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
+      <NavigationContainer ref={nav} theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
@@ -397,7 +406,10 @@ export default function App() {
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{() => <BriefingsScreen api={api} />}</Stack.Screen>
+          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} invite={route.params?.invite} openChat={async question => {
+            const item = await api.createConversation();
+            if (navigation.isFocused() && AppState.currentState === 'active') navigation.navigate('Chat', { id: item.id, title: item.title, initialDraft: question });
+          }} />}</Stack.Screen>
           <Stack.Screen name="JobMonitoring" options={{ title: "Job monitoring" }}>{({ navigation }) => <JobMonitoringScreen api={api} openHistory={() => navigation.navigate('JobDiscovery')} />}</Stack.Screen>
           <Stack.Screen name="JobDiscovery" options={{ title: "Job discovery" }}>{({ navigation }) => <JobDiscoveryScreen api={api} prepare={(jobKey, jobTitle) => navigation.navigate('Applications', { jobKey, jobTitle })} />}</Stack.Screen>
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>

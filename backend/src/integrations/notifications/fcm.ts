@@ -4,9 +4,10 @@ import { withAbort } from '../../agents/abort';
 import type { FcmConfig } from './config';
 
 export type DeliveryResult = 'accepted' | 'unregistered' | 'failed';
-export type NotificationKind = 'test' | 'update';
+export type NotificationKind = 'test' | 'update' | 'briefing_voice';
 const templates: Record<NotificationKind, { title: string; body: string }> = {
   test: { title: 'Buddy', body: 'Test notification. Your device is connected.' },
+  briefing_voice: { title: 'Buddy briefing ready', body: 'Open Buddy to answer and listen to your briefing.' },
   update: { title: 'Buddy', body: 'You have a new update. Open Buddy to view it.' }
 };
 
@@ -27,7 +28,7 @@ export class FcmClient {
       const response = await this.fetcher('https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(this.cfg.projectId) + '/messages:send', {
         method: 'POST', redirect: 'error', signal,
         headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: { token, notification: templates[kind], android: { ttl: '300s' },
+        body: JSON.stringify({ message: { token, notification: templates[kind], ...(kind === 'briefing_voice' ? { data: { kind: 'briefing_voice' } } : {}), android: { ttl: '300s' },
           apns: { headers: { 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300) }, payload: { aps: { sound: 'default' } } } } })
       });
       if (!response.body) return 'failed';

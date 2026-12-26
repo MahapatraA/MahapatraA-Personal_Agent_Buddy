@@ -167,7 +167,7 @@ export class CommandRouter {
             const [latest] = await briefings.list(userId);
             if (!latest) return 'No saved daily briefing yet. Open Daily briefing in Tools to configure or review scheduling.';
             return [
-              'Latest saved briefing: ' + latest.localDate + '.',
+              'Latest saved briefing: ' + latest.localDate + (latest.slot && latest.slot !== 'legacy' ? ' at ' + latest.slot : '') + '.',
               latest.gmailDigest ? formatDigest(latest.gmailDigest) : 'Gmail status: ' + latest.sourceStatus + '.',
               ...(!latest.gmailDigest && latest.sourceStatus === 'available' ? [
                 'Selected saved headers only (not a full inbox digest):', ...latest.emails.map(email => '- ' + classifyDigestMessage({ id: email.id, subject: email.subject, snippet: '' }).subject)
@@ -175,6 +175,7 @@ export class CommandRouter {
               'Calendar status: ' + latest.calendarStatus + '.',
               ...(latest.calendarStatus === 'available' ? (latest.events ?? []).map(event => '- ' + (clean(event.title) || 'Untitled event') + ' — ' + event.start) : []),
               ...(latest.calendarTruncated ? ['More events may be available.'] : []),
+              ...(latest.jobsStatus === 'available' ? ['Recently saved jobs (not verified open):', ...(latest.jobs ?? []).map(job => '- ' + clean(job.title) + ' at ' + clean(job.company))] : latest.jobsStatus === 'unavailable' ? ['Saved jobs unavailable.'] : []),
               'Open Daily briefing for the stored details. No new briefing was generated.'
             ].join('\n');
           }

@@ -6,7 +6,7 @@ import { parse, userId } from '../controllers/conversation.controller';
 import { jobsConfig } from '../jobs/config';
 import { HttpError } from '../errors/http-error';
 import { BriefingRepository } from '../briefings/repository';
-import { validTimezone } from '../briefings/schedule';
+import { validTimezone, validTime, MAX_BRIEFING_TIMES } from '../briefings/schedule';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 
@@ -17,13 +17,15 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
   router.get('/settings', async (req, res) => res.json({ available: enabled(), ...await repository.settings(userId(req)) }));
   router.put('/settings', async (req, res) => {
     const { consent, digestConsent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), includeGmailDigest: z.boolean().optional(), consent: z.boolean(), digestConsent: z.boolean().optional() }), req.body);
+      times: z.array(z.string().refine(validTime)).min(1).max(MAX_BRIEFING_TIMES).refine(v => new Set(v).size === v.length).optional(), voiceCall: z.boolean().optional(),
+      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), includeJobs: z.boolean().optional(), includeGmailDigest: z.boolean().optional(), consent: z.boolean(), digestConsent: z.boolean().optional() }), req.body);
+    if (settings.voiceCall && !settings.push) throw new HttpError(400, 'Voice briefing invitations require push notifications.');
     if (settings.includeGmailDigest && !settings.includeGmail) throw new HttpError(400, 'Select Gmail to enable its digest.');
     if (settings.enabled) {
       if (settings.includeGmailDigest && digestConsent !== true) throw new HttpError(400, 'Explicit daily Gmail digest consent is required.');
       if (!consent) throw new HttpError(400, 'Explicit briefing consent is required.');
       if (!enabled()) throw new HttpError(503, 'Background jobs are disabled.');
-      if (!settings.includeGmail && !settings.includeCalendar) throw new HttpError(400, 'Select at least one briefing source.');
+      if (!settings.includeGmail && !settings.includeCalendar && !settings.includeJobs) throw new HttpError(400, 'Select at least one briefing source.');
       if (settings.includeGmail && !(await google.status(userId(req))).connected) throw new HttpError(409, 'Connect Gmail first.');
       if (settings.includeCalendar && !(await calendar.status(userId(req))).connected) throw new HttpError(409, 'Connect Calendar first.');
     }

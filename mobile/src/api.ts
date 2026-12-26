@@ -85,11 +85,11 @@ const gmailDigestSchema = z.object({
   counts: z.object({ career: digestCount, action: digestCount, security: digestCount, finance: digestCount, updates: digestCount, other: digestCount }),
   highlights: z.array(z.object({ category: digestCategory, subject: z.string().max(320), excerpt: z.string().max(440), actionCue: z.boolean() })).max(10)
 });
-const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeGmailDigest: z.boolean().default(false), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
-const briefingSchema = z.object({ localDate: z.string(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),
-  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), gmailDigest: gmailDigestSchema.nullable().default(null), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false) });
+const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(6).optional(), voiceCall: z.boolean().optional(), includeJobs: z.boolean().optional(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeGmailDigest: z.boolean().default(false), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
+const briefingSchema = z.object({ localDate: z.string(), slot: z.string().regex(/^(legacy|([01]\d|2[0-3]):[0-5]\d)$/).optional(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),
+  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), gmailDigest: gmailDigestSchema.nullable().default(null), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false), jobsStatus: z.enum(['available', 'unavailable', 'not_requested']).optional(), jobs: z.array(z.object({ title: z.string().max(300), company: z.string().max(100), location: z.string().max(300) })).max(5).optional(), jobsTruncated: z.boolean().optional() });
 export type Briefing = z.infer<typeof briefingSchema>;
-export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'> & { includeGmailDigest?: boolean };
+export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'> & { includeGmailDigest?: boolean; times?: string[]; voiceCall?: boolean; includeJobs?: boolean };
 const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
 const emailPreviewSchema = z.object({
@@ -305,7 +305,7 @@ export class BuddyApi {
   }
   briefingSettings() { return this.get(briefingSettingsSchema.extend({ available: z.boolean() }), '/api/briefings/settings'); }
   configureBriefing(settings: BriefingSettings, consent: boolean, digestConsent = false) { return this.get(briefingSettingsSchema, '/api/briefings/settings', 'PUT', { ...settings, consent, ...(settings.includeGmailDigest ? { digestConsent } : {}) }); }
-  listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(30) }), '/api/briefings'); }
+  listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(180) }), '/api/briefings'); }
   async clearBriefings() {
     const result = await this.authorized('/api/briefings', 'DELETE');
     if (!result.ok) throw statusError(result.status);

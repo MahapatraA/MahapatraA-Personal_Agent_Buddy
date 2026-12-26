@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getDatabase, closeDatabase } from '../../src/db/client';
-import { backgroundJobs, googleConnections, users } from '../../src/db/schema';
+import { backgroundJobs, discoveredJobs, googleConnections, users } from '../../src/db/schema';
 import { BriefingRepository } from '../../src/briefings/repository';
 import { JobRepository } from '../../src/jobs/repository';
 const repo = new BriefingRepository(), jobs = new JobRepository();
@@ -38,6 +38,28 @@ describe('briefing persistence', () => {
     expect(await repo.active(job)).toBeNull();
     expect(await repo.list(user)).toEqual([]);
     expect((await repo.settings(user)).enabled).toBe(false);
+  });
+  it('persists separate same-day slots, prevents concurrent duplication, isolates saved jobs and invalidates queued slots', async () => {
+    const user = await account(), other = await account();
+    const midday = new Date('2031-01-02T12:00:00Z'), evening = new Date('2031-01-02T18:00:00Z');
+    await getDatabase().insert(discoveredJobs).values([user,other].map((userId,i)=>({userId,key:'greenhouse:example:123',provider:'greenhouse' as const,board:'example',company:'Example',title:i?'Private other role':'Engineer',location:'Remote',url:'https://job-boards.greenhouse.io/example/jobs/123',observedAt:before,discoveredAt:before})));
+    expect(await repo.recentJobs(user,due)).toEqual({jobs:[{title:'Engineer',company:'Example',location:'Remote'}],truncated:false});
+    await repo.configure(user,{...config,includeGmail:false,includeJobs:true,times:['08:00','12:00','18:00']},before);
+    for (const at of [due,midday]) {
+      await Promise.all([repo.schedule(at),repo.schedule(at)]);
+      const row = (await scheduled(user)).find(j => +j.scheduledAt === +at)!;
+      const job = (await jobs.claim({id:row.id,attempt:1},at))!;
+      const setting = (await repo.active(job))!;
+      const data = {sourceStatus:'not_requested' as const,emails:[],truncated:false,jobsStatus:'available' as const,jobs:[{title:'Engineer',company:'Example',location:'Remote'}]};
+      expect(await repo.store(job,setting,data,at)).toBe(true);
+      expect(await repo.store(job,setting,data,at)).toBe(false);
+    }
+    expect((await repo.list(user)).map(b=>b.slot)).toEqual(['12:00','08:00']);
+    expect(await repo.list(other)).toEqual([]);
+    expect((await repo.settings(user)).nextRunAt).toEqual(evening);
+    await repo.schedule(evening); const pending = (await scheduled(user)).find(j=>+j.scheduledAt===+evening)!;
+    await repo.clear(user); expect(await repo.active(pending)).toBeNull();
+    expect(await repo.list(user)).toEqual([]);
   });
   it('defaults to metadata-only and isolates opted-in digest snapshots, clearing consent with history', async () => {
     const user = await account(), other = await account();

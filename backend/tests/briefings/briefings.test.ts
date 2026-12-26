@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { nextRun, validTimezone } from '../../src/briefings/schedule';
+import { nextRun, validTimezone, normalizeTimes, nextOccurrence } from '../../src/briefings/schedule';
 import { BriefingService } from '../../src/briefings/service';
 import { BriefingRepository } from '../../src/briefings/repository';
 import { createBriefingsRouter } from '../../src/routes/briefings.routes';
@@ -23,6 +23,28 @@ describe('briefing scheduling', () => {
     expect(nextRun('02:30', 'America/New_York', new Date('2026-03-08T00:00:00Z')).toISOString()).toBe('2026-03-08T07:00:00.000Z');
     expect(nextRun('01:30', 'America/New_York', new Date('2026-11-01T00:00:00Z')).toISOString()).toBe('2026-11-01T05:30:00.000Z');
     expect(nextRun('01:30', 'America/New_York', new Date('2026-11-01T05:31:00Z')).toISOString()).toBe('2026-11-02T06:30:00.000Z');
+  });
+  it('selects successive daily slots, bounds input, and coalesces DST gap collisions', () => {
+    const slots = normalizeTimes('08:00', ['18:00','08:00','12:30']);
+    expect(slots).toEqual(['08:00','12:30','18:00']);
+    expect(nextOccurrence(slots,'Asia/Kolkata',new Date('2031-01-02T02:30:00Z'))).toEqual({slot:'12:30',at:new Date('2031-01-02T07:00:00Z')});
+    expect(nextOccurrence(slots,'Asia/Kolkata',new Date('2031-01-02T12:30:00Z'))).toEqual({slot:'08:00',at:new Date('2031-01-03T02:30:00Z')});
+    expect(nextOccurrence(['02:30','03:00'],'America/New_York',new Date('2026-03-08T00:00:00Z'))).toEqual({slot:'02:30',at:new Date('2026-03-08T07:00:00Z')});
+    expect(() => normalizeTimes('08:00',['08:00','08:00'])).toThrow();
+    expect(() => normalizeTimes('08:00',['24:00'])).toThrow();
+    expect(() => normalizeTimes('08:00',['01:00','02:00','03:00','04:00','05:00','06:00','07:00'])).toThrow();
+  });
+  it('summarizes only saved job history and sends an opt-in voice invitation after persistence', async () => {
+    const repo = new BriefingRepository();
+    vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',slot:'08:00',revision:randomUUID(),push:true,voiceCall:true,includeGmail:false,includeGmailDigest:false,includeCalendar:false,includeJobs:true});
+    const recent = vi.spyOn(repo,'recentJobs').mockResolvedValue({jobs:[{title:'Engineer',company:'Example',location:'Remote'}],truncated:false});
+    const store = vi.spyOn(repo,'store').mockResolvedValue(true);
+    const gmail = {search:vi.fn()}, calendar = {list:vi.fn()}, notifications = {sendUpdate:vi.fn().mockResolvedValue({attempted:1,accepted:1})};
+    expect(await new BriefingService(repo,gmail,notifications,()=>now,calendar).run(job)).toBe('completed');
+    expect(recent).toHaveBeenCalledExactlyOnceWith(userId,now);
+    expect(store.mock.calls[0][2]).toMatchObject({jobsStatus:'available',jobs:[{title:'Engineer',company:'Example',location:'Remote'}]});
+    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing_voice');
+    expect(gmail.search).not.toHaveBeenCalled(); expect(calendar.list).not.toHaveBeenCalled();
   });
   it('uses only selected headers and sends a fixed update only after persistence', async () => {
     const repo = new BriefingRepository();
@@ -86,5 +108,10 @@ describe('briefing scheduling', () => {
     expect((await request(app).put('/briefings/settings').set('Authorization', auth).send({ ...settings, consent: true, includeGmailDigest: true })).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization', auth).send({ ...settings, consent: true, includeGmailDigest: true, digestConsent: true })).status).toBe(200);
     expect(configure).toHaveBeenLastCalledWith(userId, { ...settings, includeGmailDigest: true });
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,times:['08:00','08:00']})).status).toBe(400);
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,voiceCall:true})).status).toBe(400);
+    const multi = {...settings,push:true,voiceCall:true,times:['08:00','18:00'],includeJobs:true};
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...multi,consent:true})).status).toBe(200);
+    expect(configure).toHaveBeenLastCalledWith(userId,multi);
   });
 });

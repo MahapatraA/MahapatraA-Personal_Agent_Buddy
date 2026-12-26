@@ -3,15 +3,20 @@ import type { GmailDigest } from '../../integrations/gmail-digest/digest';
 import type { CalendarEvent } from '../../integrations/calendar/client';
 import { users } from './users';
 
+export type BriefingJob = { title: string; company: string; location: string };
 export type BriefingEmail = { id: string; from: string; subject: string; date: string };
 export const briefingPreferences = pgTable('briefing_preferences', {
   userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   enabled: boolean('enabled').notNull(),
   time: text('time').notNull(),
+  times: jsonb('times').$type<string[]>().notNull().default([]),
+  nextSlot: text('next_slot'),
+  voiceCall: boolean('voice_call').notNull().default(false),
   timezone: text('timezone').notNull(),
   push: boolean('push').notNull(),
   includeGmail: boolean('include_gmail').notNull().default(true),
   includeGmailDigest: boolean('include_gmail_digest').notNull().default(false),
+  includeJobs: boolean('include_jobs').notNull().default(false),
   includeCalendar: boolean('include_calendar').notNull().default(false),
   revision: uuid('revision').notNull().defaultRandom(),
   nextRunAt: timestamp('next_run_at', { withTimezone: true }),
@@ -20,6 +25,7 @@ export const briefingPreferences = pgTable('briefing_preferences', {
 export const dailyBriefings = pgTable('daily_briefings', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   localDate: date('local_date').notNull(),
+  slot: text('slot').notNull().default('legacy'),
   generatedAt: timestamp('generated_at', { withTimezone: true }).notNull(),
   sourceStatus: text('source_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull(),
   emails: jsonb('emails').$type<BriefingEmail[]>().notNull(),
@@ -27,5 +33,8 @@ export const dailyBriefings = pgTable('daily_briefings', {
   gmailDigest: jsonb('gmail_digest').$type<GmailDigest>(),
   calendarStatus: text('calendar_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   events: jsonb('events').$type<CalendarEvent[]>().notNull().default([]),
+  jobsStatus: text('jobs_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
+  jobs: jsonb('jobs').$type<BriefingJob[]>().notNull().default([]),
+  jobsTruncated: boolean('jobs_truncated').notNull().default(false),
   calendarTruncated: boolean('calendar_truncated').notNull().default(false)
-}, t => [primaryKey({ columns: [t.userId, t.localDate] }), index('daily_briefings_retention_idx').on(t.generatedAt)]);
+}, t => [primaryKey({ columns: [t.userId, t.localDate, t.slot] }), index('daily_briefings_retention_idx').on(t.generatedAt)]);

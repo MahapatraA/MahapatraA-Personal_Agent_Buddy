@@ -11,13 +11,14 @@ export interface PushStorage {
   owner(): Promise<string | null>;
   setOwner(owner: string | null): Promise<void>;
 }
+export type PushEvent = { kind: 'briefing_voice' | 'update'; opened: boolean };
 export interface PushNative {
   available(): boolean;
   platform: PlatformName;
   permission(prompt: boolean): Promise<boolean>;
   token(): Promise<string>;
   stop(): Promise<void>;
-  subscribe(refresh: () => void, message: () => void): () => void;
+  subscribe(refresh: () => void, message: (event?: PushEvent) => void): () => void;
 }
 
 export class PushManager {
@@ -25,7 +26,7 @@ export class PushManager {
   private unsubscribe?: () => void;
   private closed = false;
   constructor(private readonly api: PushApi, private readonly storage: PushStorage, private readonly native: PushNative,
-    private readonly userId: string, private readonly message: () => void) {}
+    private readonly userId: string, private readonly message: (event?: PushEvent) => void) {}
 
   private queue<T>(work: () => Promise<T>): Promise<T> {
     const run = this.tail.then(work, work);
@@ -34,8 +35,8 @@ export class PushManager {
   }
   private watch() {
     if (this.unsubscribe || this.closed) return;
-    this.unsubscribe = this.native.subscribe(() => { void this.sync().catch(() => undefined); }, () => {
-      if (!this.closed) this.message();
+    this.unsubscribe = this.native.subscribe(() => { void this.sync().catch(() => undefined); }, event => {
+      if (!this.closed) this.message(event);
     });
   }
   async status() {
