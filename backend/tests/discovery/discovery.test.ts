@@ -108,4 +108,16 @@ describe('public job discovery', () => {
     expect(response.status).toBe(200); expect(response.headers['cache-control']).toBe('no-store');
     expect(search).toHaveBeenCalledExactlyOnceWith(user, query);
   });
+  it('requires owner authentication and rejects arbitrary verification URLs or identities', async () => {
+    const service = new DiscoveryService(), verify = vi.spyOn(service, 'verify').mockResolvedValue({ status: 'observed', observedAt: now.toISOString() });
+    const app = express(); app.use(express.json()); app.use('/discovery', createDiscoveryRouter(service)); app.use(errorHandler);
+    const auth = 'Bearer ' + signAccessToken(user, randomUUID());
+    expect((await request(app).post('/discovery/verify').send({ key: posting.key })).status).toBe(401);
+    expect((await request(app).post('/discovery/verify').set('Authorization', auth).send({ key: posting.key, url: 'https://evil.example' })).status).toBe(400);
+    expect((await request(app).post('/discovery/verify').set('Authorization', auth).send({ key: posting.key, userId: randomUUID() })).status).toBe(400);
+    const response = await request(app).post('/discovery/verify').set('Authorization', auth).send({ key: posting.key });
+    expect(response.status).toBe(200); expect(response.headers['cache-control']).toBe('no-store');
+    expect(verify).toHaveBeenCalledExactlyOnceWith(user, posting.key);
+  });
+
 });

@@ -881,3 +881,19 @@ Set the IANA time zone in Daily briefing (default UTC). In chat Options, enable 
 Use today, tomorrow or YYYY-MM-DD, AM/PM or HH:MM, and a reminder in minutes (0–10080). If date is omitted, today is used; duration defaults to 30 minutes. Past reminders, ambiguous/missing DST times, invalid dates and unsupported formats are rejected. Review title, start/end, time zone and reminder in Approvals, then approve the exact proposal within ten minutes. No event is created by the LLM or before approval; read-only OAuth cannot write. This creates only a single primary-calendar event, without invitees, description, recurrence, edits, deletion or email. Google's owned-events scope technically permits broader operations, but Buddy does not implement them. Reminders are Google Calendar popup notifications, not Buddy FCM; delivery depends on Google Calendar/device settings.
 
 A durable single-dispatch claim prevents automatic duplicate sends. If the outcome is unknown, check Google Calendar before making a new proposal. Existing read-only users need not reconnect unless they want write access. Disable the feature or disconnect at any time; Google events already created remain in Calendar. Live Google consent, event insertion, reminder delivery and native device testing remain required before release.
+
+### M27.5 — Ranked discovery, official-board checks, voice monitoring
+
+Configure up to five permitted Greenhouse/Lever boards via `JOB_DISCOVERY_SOURCES` (see M16 for the JSON shape); no search API key is required. For daily monitoring, enable the existing Redis/BullMQ worker with `JOBS_ENABLED=true`. Apply migration `0018_job_monitor_approval` before deployment. **Existing monitors need fresh authorization** because the source fingerprint now binds the matching-rule version too. Rebuild the mobile APK for new approval and verification controls.
+
+Try typed or spoken commands:
+- `Find SDE-1 jobs in Bengaluru`
+- `Find new remote backend developer jobs in India`
+- Enable Actions in chat Options: `Monitor backend engineer jobs in Bengaluru daily at 8 am and notify me`
+- `Show my job monitoring status`
+
+Searches match whole normalized title/company/location tokens, use bounded common role/city aliases, prioritize titles and respect explicit junior/intern or senior criteria based on title evidence. These are deterministic relevance heuristics, not resume-fit scores or verified experience requirements. “New/latest/recent” chat commands filter out jobs in your retained saved discovery history, **not actual posting dates**; preview does not save or mark them seen. Open Discover jobs to save matches. Scheduled searches rank results and save up to 50 new distinct source IDs per run, refreshing existing matches independently. History retains at most 500 jobs for 30 days since last observation. First-time matches can be older listings; cross-board duplicates may remain.
+
+Use **Check official board** on a saved result to check its configured source feed: observed, not returned by a complete feed, or unknown if unavailable/partial/source removed. Requests reuse the bounded process-local public feed cache (up to five minutes); no arbitrary URLs or personal filters are sent. Not listed is not proof a vacancy closed; check the employer page before applying.
+
+Monitoring proposals use the Daily briefing IANA zone (UTC default), explicit daily time, exact role/location, board set and optional generic push. Review the schedule in Approvals; approval replaces the existing schedule, never auto-submits an application, and can be revoked in Job monitoring. Clearing history, disabling or manually replacing settings invalidates outstanding monitoring proposals. Schedule, storage and notification remain revision/lease-fenced. No new dependencies, provider keys, scraping or model calls. Live board, worker, push and native device checks remain release gates.

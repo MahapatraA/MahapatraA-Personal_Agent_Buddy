@@ -9,12 +9,14 @@ const runSchema = z.object({ id: z.uuid(), status: z.enum(['running', 'completed
 const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(), replayed: z.boolean() });
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
+const jobSourceSchema = z.object({ provider: z.enum(['greenhouse', 'lever']), board: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/), company: z.string().min(1).max(100) });
 const approvalPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
   z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() }),
-  z.object({ kind: z.literal('calendar_create'), title: z.string(), start: z.iso.datetime(), end: z.iso.datetime(), timezone: z.string().refine(zone => { try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; } }), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() })
+  z.object({ kind: z.literal('calendar_create'), title: z.string(), start: z.iso.datetime(), end: z.iso.datetime(), timezone: z.string().refine(zone => { try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; } }), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() }),
+  z.object({ kind: z.literal('job_monitor_configure'), query: z.string().max(100), location: z.string().max(100), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), timezone: z.string(), push: z.boolean(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/), sources: z.array(jobSourceSchema).min(1).max(5) })
 ]);
-const approvalSchema = z.object({ id: z.uuid(), runId: z.uuid(), kind: z.enum(['memory_store', 'schedule_reminder', 'calendar_create']),
+const approvalSchema = z.object({ id: z.uuid(), runId: z.uuid(), kind: z.enum(['memory_store', 'schedule_reminder', 'calendar_create', 'job_monitor_configure']),
   status: z.enum(['pending', 'executed', 'rejected', 'expired', 'failed', 'cancelled']), payload: approvalPayloadSchema.nullable(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/), resultId: z.uuid().nullable(), errorCode: z.string().nullable(),
   createdAt: z.string(), expiresAt: z.string(), decidedAt: z.string().nullable() });
@@ -23,7 +25,6 @@ const memorySchema = z.object({ id: z.uuid(), title: z.string().min(1).max(80), 
 const memoryListSchema = z.object({ items: z.array(memorySchema).max(100) });
 export type Memory = z.infer<typeof memorySchema>;
 export type MemoryInput = { title: string; content: string };
-const jobSourceSchema = z.object({ provider: z.enum(['greenhouse', 'lever']), board: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/), company: z.string().min(1).max(100) });
 export const jobPostingSchema = jobSourceSchema.extend({ key: z.string().max(150), title: z.string().min(1).max(300),
   location: z.string().max(300), url: z.string().max(2048), observedAt: z.iso.datetime({ offset: true }) }).refine(posting => {
   try {
@@ -62,6 +63,8 @@ const discoveryResultSchema = z.object({ items: z.array(jobPostingSchema).max(50
   notification: z.enum(['not_requested', 'no_new_jobs', 'accepted', 'unconfirmed']) });
 const discoveryHistorySchema = z.object({ items: z.array(jobPostingSchema).max(50), nextOffset: z.number().int().min(0).max(500).nullable() });
 export type JobPosting = z.infer<typeof jobPostingSchema>;
+const jobVerificationSchema = z.discriminatedUnion('status', [z.object({ status: z.literal('observed'), observedAt: z.iso.datetime({ offset: true }) }), z.object({ status: z.literal('not_listed'), observedAt: z.null() }), z.object({ status: z.literal('unknown'), observedAt: z.null() })]);
+export type JobVerification = z.infer<typeof jobVerificationSchema>;
 export type JobDiscoveryResult = z.infer<typeof discoveryResultSchema>;
 export type JobDiscoveryStatus = z.infer<typeof discoveryStatusSchema>;
 const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), writeAvailable: z.boolean().optional(), writeAccess: z.boolean().optional() });
@@ -329,6 +332,7 @@ export class BuddyApi {
   }
   discoveryStatus() { return this.get(discoveryStatusSchema, '/api/job-discovery/status'); }
   discoverJobs(query: string, location: string, notify: boolean) { return this.get(discoveryResultSchema, '/api/job-discovery/search', 'POST', { query, location, notify, consent: true }, 30000); }
+  verifyJob(key: string) { return this.get(jobVerificationSchema, '/api/job-discovery/verify', 'POST', { key }, 20000); }
   discoveredJobs(offset = 0) { return this.get(discoveryHistorySchema, '/api/job-discovery?offset=' + offset); }
   async clearDiscoveredJobs() {
     const result = await this.authorized('/api/job-discovery', 'DELETE');

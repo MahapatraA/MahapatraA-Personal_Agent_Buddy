@@ -8,7 +8,7 @@ function fixture() {
   const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, email: 'private@example.test' }) };
   const calendar = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }),
     list: vi.fn().mockResolvedValue({ items: [{ id: 'secret-id', title: 'Private appointment', start: '2031-01-01T12:00:00+05:30', end: '2031-01-01T13:00:00+05:30', allDay: false }], nextPageToken: 'private-page' }) };
-  const jobs = { status: vi.fn().mockReturnValue({ configured: true, sources: [source] }),
+  const jobs = { previewNew: vi.fn(), status: vi.fn().mockReturnValue({ configured: true, sources: [source] }),
     preview: vi.fn().mockResolvedValue({ items: [{ ...source, key: 'greenhouse:example:123', title: 'Backend Engineer', location: 'Bengaluru', url: 'https://job-boards.greenhouse.io/example/jobs/123', observedAt: now }],
       sources: [{ ...source, status: 'partial' }], truncated: false }) };
   const briefings = { settings: vi.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }), list: vi.fn().mockResolvedValue([{ localDate: '2031-01-01', sourceStatus: 'available', calendarStatus: 'not_requested', emails: [{ id: 'saved-id', subject: 'Saved header', from: 'secret-sender', text: 'secret-body' }] }]) };
@@ -23,7 +23,7 @@ describe('explicit local commands', () => {
     expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail', scope: 'recent' });
     expect(classifyCommand("Can you summerise my today's Gmail?")).toEqual({ kind: 'gmail', scope: 'today' });
     expect(classifyCommand('Summarise my unread emails today')).toEqual({ kind: 'gmail', scope: 'unreadToday' });
-    expect(classifyCommand('Search newly listed jobs for Backend Engineer')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: '' });
+    expect(classifyCommand('Search newly listed jobs for Backend Engineer')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: '', newOnly: true });
     expect(classifyCommand("Buddy what's on my calendar?")).toEqual({ kind: 'calendar' });
     expect(classifyCommand('Find software engineer jobs in Bengaluru')).toEqual({ kind: 'jobs', query: 'software engineer', location: 'Bengaluru' });
     expect(classifyCommand('Search jobs for Backend Engineer in India')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: 'India' });

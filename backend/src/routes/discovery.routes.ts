@@ -12,6 +12,11 @@ export function createDiscoveryRouter(service = new DiscoveryService()) {
   router.get('/status', (_req, res) => res.json(service.status()));
   router.post('/search', rateLimit({ max: 5, windowMs: 60000, key: req => req.user!.id }),
     rateLimit({ max: 120, windowMs: 60000, key: () => 'job-search-global' }), async (req, res) => res.json(await service.search(userId(req), parse(searchSchema, req.body))));
+  router.post('/verify', rateLimit({ max: 10, windowMs: 60000, key: req => req.user!.id }),
+    rateLimit({ max: 120, windowMs: 60000, key: () => 'job-verify-global' }), async (req, res) => {
+      const { key } = parse(z.strictObject({ key: z.string().min(1).max(150) }), req.body);
+      res.json(await service.verify(userId(req), key));
+    });
   router.get('/', async (req, res) => {
     const { offset } = parse(z.strictObject({ offset: z.string().regex(/^\d{1,3}$/).transform(Number).pipe(z.number().int().min(0).max(500)).optional().default(0) }), req.query);
     res.json(await service.list(userId(req), offset));

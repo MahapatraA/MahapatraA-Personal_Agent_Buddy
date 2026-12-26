@@ -35,6 +35,16 @@ export class DiscoveryRepository {
       return { inserted, storageFull };
     });
   }
+  async knownKeys(userId: string, now = new Date()) {
+    const rows = await this.database().select({ key: discoveredJobs.key }).from(discoveredJobs)
+      .where(and(eq(discoveredJobs.userId, userId), gt(discoveredJobs.observedAt, new Date(now.getTime() - RETENTION_MS)))).limit(MAX_SAVED_JOBS);
+    return new Set(rows.map(row => row.key));
+  }
+  async findSaved(userId: string, key: string, now = new Date()): Promise<(Posting & { discoveredAt: Date }) | null> {
+    const [row] = await this.database().select(fields).from(discoveredJobs).where(and(eq(discoveredJobs.userId, userId), eq(discoveredJobs.key, key),
+      gt(discoveredJobs.observedAt, new Date(now.getTime() - RETENTION_MS))));
+    return row ?? null;
+  }
   async list(userId: string, offset = 0, now = new Date()) {
     const rows = await this.database().select(fields).from(discoveredJobs).where(and(eq(discoveredJobs.userId, userId), gt(discoveredJobs.observedAt, new Date(now.getTime() - RETENTION_MS))))
       .orderBy(desc(discoveredJobs.observedAt), discoveredJobs.key).limit(51).offset(offset);

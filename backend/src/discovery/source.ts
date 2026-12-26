@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { HttpError } from '../errors/http-error';
+import { matchScore } from './ranking';
 
 const board = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const clean = (value: string) => !/[\u0000-\u001f\u007f]/.test(value);
@@ -94,10 +95,10 @@ export class JobSourceClient {
     } catch { return { source, status: 'unavailable', items: [] }; }
   }
 }
+// Share bounded public feeds across chat, discovery and verification within each process.
+export const sharedJobSourceClient = new JobSourceClient();
 export const searchSchema = z.strictObject({ query: z.string().trim().min(1).max(100), location: z.string().trim().max(100).default(''), notify: z.boolean().default(false), consent: z.literal(true) });
 export type Search = z.infer<typeof searchSchema>;
 export function matches(posting: Posting, input: Pick<Search, 'query' | 'location'>) {
-  const haystack = (posting.title + ' ' + posting.company).normalize('NFKC').toLowerCase();
-  return input.query.normalize('NFKC').toLowerCase().split(/\s+/).every(word => haystack.includes(word)) &&
-    posting.location.normalize('NFKC').toLowerCase().includes(input.location.normalize('NFKC').toLowerCase());
+  return matchScore(posting, input) !== null;
 }

@@ -6,7 +6,7 @@ import { localDate, nextRun } from '../briefings/schedule';
 import { storePostingsInTransaction } from '../discovery/repository';
 import type { Posting, Source, SourceResult } from '../discovery/source';
 import type { BackgroundJob } from '../jobs/repository';
-import { cancelQueuedMonitoring, disableMonitoring, lockDiscoveryUser } from './controls';
+import { cancelMonitorProposals, cancelQueuedMonitoring, disableMonitoring, lockDiscoveryUser } from './controls';
 import type { MonitorInput, MonitorSummary } from './types';
 
 const defaults = { enabled: false, query: '', location: '', time: '08:00', timezone: 'UTC', push: false, sourceFingerprint: '', nextRunAt: null, lastRun: null };
@@ -27,6 +27,18 @@ async function liveClaim(tx: Transaction, job: BackgroundJob, now: Date) {
     eq(backgroundJobs.attempts, job.attempts), gt(backgroundJobs.leaseExpiresAt, now))).for('update');
   return !!claim;
 }
+// Requires owner lock, including when invoked from the approval transaction.
+export async function configureMonitoringInTransaction(tx: Transaction, userId: string, input: MonitorInput, now: Date, approvalId?: string) {
+  const [existing] = await tx.select().from(jobMonitoring).where(eq(jobMonitoring.userId, userId));
+  await cancelMonitorProposals(tx, userId, now, approvalId);
+  if (existing?.enabled && existing.query === input.query && existing.location === input.location &&
+      existing.time === input.time && existing.timezone === input.timezone && existing.push === input.push &&
+      existing.sourceFingerprint === input.sourceFingerprint) return existing;
+  const values = { ...input, enabled: true, revision: randomUUID(), nextRunAt: nextRun(input.time, input.timezone, now), lastRunId: null, lastRun: null };
+  const [row] = await tx.insert(jobMonitoring).values({ userId, ...values }).onConflictDoUpdate({ target: jobMonitoring.userId, set: values }).returning();
+  await cancelQueuedMonitoring(tx, userId, now);
+  return row;
+}
 export class MonitoringRepository {
   constructor(private database: () => Database = getDatabase) {}
   async settings(userId: string) {
@@ -36,14 +48,7 @@ export class MonitoringRepository {
   async configure(userId: string, input: MonitorInput, now = new Date()) {
     return this.database().transaction(async tx => {
       await lockDiscoveryUser(tx, userId);
-      const [existing] = await tx.select().from(jobMonitoring).where(eq(jobMonitoring.userId, userId));
-      if (existing?.enabled && existing.query === input.query && existing.location === input.location &&
-        existing.time === input.time && existing.timezone === input.timezone && existing.push === input.push &&
-        existing.sourceFingerprint === input.sourceFingerprint) return settings(existing);
-      const values = { ...input, enabled: true, revision: randomUUID(), nextRunAt: nextRun(input.time, input.timezone, now), lastRunId: null, lastRun: null };
-      const [row] = await tx.insert(jobMonitoring).values({ userId, ...values }).onConflictDoUpdate({ target: jobMonitoring.userId, set: values }).returning();
-      await cancelQueuedMonitoring(tx, userId, now);
-      return settings(row);
+      return settings(await configureMonitoringInTransaction(tx, userId, input, now));
     });
   }
   async disable(userId: string, now = new Date()) {

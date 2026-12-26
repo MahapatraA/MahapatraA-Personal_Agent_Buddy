@@ -9,6 +9,9 @@ import { closeDatabase, getDatabase } from '../../src/db/client';
 import { approvals, backgroundJobs, users, refreshTokens, calendarConnections } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
 import { MemoryRepository } from '../../src/memory/repository';
+import { MonitoringRepository } from '../../src/monitoring/repository';
+import { sourceFingerprint } from '../../src/monitoring/types';
+import type { Source } from '../../src/discovery/source';
 import { CalendarService } from '../../src/integrations/calendar/service';
 import { ApprovalRepository } from '../../src/approvals/repository';
 import { beginRun, createConversation, finishRun } from '../../src/repositories/conversation.repository';
@@ -160,6 +163,37 @@ describe('M13 transactional approvals', () => {
     await first.finish(); const row = await repo.get(a.userId, id);
     for (let i = 0; i < 2; i++) expect(await repo.decide(a.userId, id, row.fingerprint, 'approve')).toMatchObject({ status: 'failed', errorCode: 'calendar_outcome_unknown', payload: null });
     expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('authorizes a monitoring schedule exactly once and fences stale approvals on config change or disable', async () => {
+    const a = await account(), b = await account();
+    const source: Source = { provider: 'greenhouse', board: 'example', company: 'Example' };
+    let sources = [source];
+    const repo = new ApprovalRepository(getDatabase, () => true, new CalendarService(), () => false, () => sources);
+    const monitoring = new MonitoringRepository();
+    const input = { query: 'backend engineer', location: 'Bengaluru', time: '08:00', timezone: 'Asia/Kolkata', push: true, sourceFingerprint: sourceFingerprint(sources), sources };
+    const first = await run(a.userId);
+    const id = await repo.propose(a.userId, first.runId, 'monitor', 'job_monitor_configure', input);
+    expect((await monitoring.settings(a.userId)).enabled).toBe(false);
+    const row = await repo.get(a.userId, id);
+    await first.finish();
+    await expect(repo.decide(b.userId, id, row.fingerprint, 'approve')).rejects.toMatchObject({ status: 404 });
+    const [one, two] = await Promise.all([repo.decide(a.userId, id, row.fingerprint, 'approve'), repo.decide(a.userId, id, row.fingerprint, 'approve')]);
+    expect(one.status).toBe('executed'); expect(two.resultId).toBe(one.resultId);
+    expect(await monitoring.settings(a.userId)).toMatchObject({ enabled: true, query: input.query, time: input.time, push: true });
+    expect((await monitoring.settings(b.userId)).enabled).toBe(false);
+    const second = await run(a.userId);
+    const pending = await repo.propose(a.userId, second.runId, 'monitor', 'job_monitor_configure', { ...input, time: '09:00' });
+    await second.finish(); const pendingRow = await repo.get(a.userId, pending);
+    await monitoring.disable(a.userId);
+    expect((await repo.decide(a.userId, pending, pendingRow.fingerprint, 'approve')).status).toBe('cancelled');
+    expect((await monitoring.settings(a.userId)).enabled).toBe(false);
+    const third = await run(a.userId);
+    const stale = await repo.propose(a.userId, third.runId, 'monitor', 'job_monitor_configure', input);
+    await third.finish(); const staleRow = await repo.get(a.userId, stale);
+    sources = [{ ...source, board: 'different' }];
+    expect((await repo.decide(a.userId, stale, staleRow.fingerprint, 'approve')).status).toBe('failed');
+    expect((await monitoring.settings(a.userId)).enabled).toBe(false);
   });
 
 });

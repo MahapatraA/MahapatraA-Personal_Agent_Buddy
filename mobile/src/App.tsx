@@ -318,7 +318,8 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           else if (commandTool === 'jobs') navigation.navigate('JobDiscovery');
           else navigation.navigate('Briefings');
         }} />}
-      {commandTool === 'calendar' && <Button title="Review Calendar approvals" disabled={busy || voiceBusy} onPress={() => navigation.navigate('Approvals')} />}
+      {commandTool === 'jobs' && <Button title="Open job monitoring" disabled={busy || voiceBusy} onPress={() => navigation.navigate('JobMonitoring')} />}
+      {(commandTool === 'calendar' || commandTool === 'jobs') && <Button title="Review approvals" disabled={busy || voiceBusy} onPress={() => navigation.navigate('Approvals')} />}
       {!voiceBusy && <Button title="Speak to Buddy" accessibilityLabel="Speak and send a voice command" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={speakAndSend} />}
       {voiceBusy && <Text accessibilityLiveRegion="polite">{voiceState.phase === 'permission' ? 'Waiting for microphone permission…' : voiceState.phase === 'listening' ? 'Listening on device…' : voiceState.phase === 'finishing' ? 'Finishing dictation…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Stopping voice…'}</Text>}
       <View style={styles.row}>

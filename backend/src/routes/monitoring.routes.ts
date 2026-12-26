@@ -19,7 +19,7 @@ export function createMonitoringRouter(repository = new MonitoringRepository(), 
     const { consent: _consent, ...input } = parse(monitoringSettingsSchema, req.body);
     const sources = config();
     if (!jobsEnabled() || !sources.length) throw new HttpError(503, 'Job monitoring is unavailable.');
-    if (input.sourceFingerprint !== sourceFingerprint(sources)) throw new HttpError(409, 'Job sources changed. Review the current boards.');
+    if (input.sourceFingerprint !== sourceFingerprint(sources)) throw new HttpError(409, 'Job sources or matching rules changed. Review and authorize the current boards.');
     res.json(await repository.configure(userId(req), input));
   });
   router.delete('/settings', async (req, res) => { await repository.disable(userId(req)); res.status(204).end(); });

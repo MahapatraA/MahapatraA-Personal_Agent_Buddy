@@ -127,6 +127,13 @@
       "when": 1798299697415,
       "tag": "0017_calendar_event_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798300503672,
+      "tag": "0018_job_monitor_approval",
+      "breakpoints": true
     }
   ]
 }
