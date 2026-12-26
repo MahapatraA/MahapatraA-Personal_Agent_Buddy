@@ -4,7 +4,9 @@
 
 ## Frozen scope
 
-See [CHANGELOG.md](CHANGELOG.md). Google Gmail and Calendar remain read-only. Gmail writing/sending, calendar mutation, automated job submission, autonomous browsing, automatic memory extraction and unrestricted agent tools are out of scope. The user manually submits job applications. External integrations are optional and take separate consent/configuration; keep them disabled until verified.
+See [CHANGELOG.md](CHANGELOG.md). The frozen candidate includes private Gmail digests, local voice/typed command routing, multi-slot briefings, explicit Calendar event creation with reminders, public-board job discovery/monitoring, and fact-grounded application drafting. Calendar creation and the supported employer-authorized submission path remain separately gated and approval-controlled. The latter is deliberately disabled until authorized sandbox verification; manual browser handoff remains available. Gmail writing/sending, unrestricted Calendar mutations, arbitrary browser automation, unsolicited application submission, automatic memory extraction and unrestricted agent tools are out of scope. Keep optional integrations disabled until their applicable gates pass.
+
+**M27.8:** verify the updated candidate, not the original M24 build. Follow the [final integration checklist](LIVE_TESTING.md#m278--final-integration-and-single-rebuild). A valid configuration, passing mock tests or a successful bundle is not live-provider/device evidence.
 
 ## Repository and CI gates
 

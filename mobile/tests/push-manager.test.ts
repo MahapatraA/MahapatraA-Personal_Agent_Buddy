@@ -68,3 +68,48 @@ describe('notification opt-in', () => {
     await f.manager.sync(); expect(f.api.registerNotification).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('notification session transition reliability', () => {
+  it('does not acquire or register an FCM token if sign-out interrupts the permission prompt', async () => {
+    const f = fixture();
+    let release!: (allowed: boolean) => void;
+    vi.mocked(f.native.permission).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const enabling = f.manager.enable();
+    const failure = expect(enabling).rejects.toThrow('Session closed');
+    await vi.waitFor(() => expect(f.native.permission).toHaveBeenCalled());
+    const logout = f.manager.signOut();
+    release(true);
+    await failure; await logout;
+    expect(f.native.token).not.toHaveBeenCalled();
+    expect(f.api.registerNotification).not.toHaveBeenCalled();
+    expect(f.owner()).toBeNull();
+  });
+  it('serializes old-account cleanup before next-account opt-in and ignores stale disable calls', async () => {
+    const f = fixture();
+    await f.manager.enable();
+    let release!: () => void;
+    vi.mocked(f.native.stop).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const logout = f.manager.signOut();
+    await vi.waitFor(() => expect(f.native.stop).toHaveBeenCalledOnce());
+    const other = new PushManager(f.api, f.storage, f.native, 'user-b', vi.fn());
+    const enabling = other.enable();
+    expect(f.api.registerNotification).toHaveBeenCalledTimes(1);
+    release();
+    await logout; await enabling;
+    expect(f.owner()).toBe('user-b');
+    await f.manager.disable();
+    expect(f.owner()).toBe('user-b');
+    expect(f.native.stop).toHaveBeenCalledTimes(1);
+    expect(f.api.registerNotification).toHaveBeenCalledTimes(2);
+    await other.signOut();
+  });
+  it('does not report a false registration or test acceptance as success', async () => {
+    const f = fixture();
+    vi.mocked(f.api.registerNotification).mockResolvedValueOnce({ registered: false });
+    await expect(f.manager.enable()).rejects.toThrow('registration was not confirmed');
+    expect(f.owner()).toBeNull();
+    await f.manager.enable();
+    vi.mocked(f.api.testNotification).mockResolvedValueOnce({ accepted: false });
+    await expect(f.manager.test()).rejects.toThrow('did not confirm acceptance');
+  });
+});

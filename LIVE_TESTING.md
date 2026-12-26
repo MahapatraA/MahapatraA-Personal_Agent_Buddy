@@ -72,3 +72,43 @@ See [RELEASE.md](RELEASE.md) for other launch gates. Public repository source pu
 - Configure two or more near-future separate HH:MM slots in the device time zone. Verify each stores a separate snapshot, one notification per completed slot, and refresh/worker restart does not duplicate it. Verify disable, edits, source disconnect, duplicate time rejection and clearing history.
 - Select jobs-only, Gmail-only and Calendar-only; verify only selected sources appear, saved jobs are labeled historical, and incomplete/unavailable responses remain distinguishable.
 - On a native Firebase build, test ordinary notification, voice invitation foreground receipt, background tap and cold-start tap. Answer, repeat, ask separate Gmail, Calendar and jobs questions, then end; dismiss must never speak or request microphone permission. Test disabled settings, expired notification, app background during playback/dictation, denied mic, no offline recognizer, sign-out and account switch. Other spoken requests must enter chat only after explicit choice and stay unsent until confirmed. No notification should reveal private briefing content or use full-screen call permissions.
+
+### M27.8 — Final integration and single rebuild
+
+**Do not publish a stable tag yet.** Record the reviewed green commit and distinguish the evidence below. Configuration validation is not delivery, and a JavaScript bundle is not a signed APK.
+
+#### Before rebuilding on Windows
+
+- Update both the backend checkout and the short-path mobile checkout to the same reviewed commit. Use `git status`, `git fetch origin`, `git pull --ff-only` on main in each. If local tracked changes block updating, review them; do not discard signing material, environment files or any user changes. Generated native directories are ignored.
+- Keep the root backend `.env`, mobile `.env`, Firebase Android client JSON and backend service account key private/local. Use a secondary mailbox and dedicated fixture data. Verify that the two Firebase JSON files refer to the same project without printing credentials. Example (substitute your external paths):
+  ```powershell
+  $client = Get-Content "D:\buddy-config\google-services.json" -Raw | ConvertFrom-Json
+  $server = Get-Content "D:\buddy-config\fcm-service-account.json" -Raw | ConvertFrom-Json
+  if ($client.project_info.project_id -ne $server.project_id) { throw "Firebase project mismatch" }
+  if (-not ($client.client.client_info.android_client_info.package_name -contains "com.mahapatraa.buddy")) { throw "Android package mismatch" }
+  "Firebase project and package match"
+  ```
+  The token encryption key must stay stable across restarts. Never copy the service account JSON into mobile, expose it through public Expo variables, or commit it. Use a narrowly scoped FCM service account.
+- Back up the existing database; from the original backend repository root run `docker compose --env-file .env -f docker/docker-compose.yml -f docker/compose.dev.yml up --build -d --wait`. Verify migration exit success, API readiness and worker health. No volume deletion. Check both API and worker have valid FCM configuration using the following command (repeat with `worker` instead of `api`):
+  ```powershell
+  docker compose --env-file .env -f docker/docker-compose.yml -f docker/compose.dev.yml exec -T api node -e "console.log(require('./dist/integrations/notifications/config.js').fcmConfig() ? 'FCM configuration valid' : 'FCM disabled')"
+  ```
+- Keep the private HTTPS test proxy reachable on the phone; keep the backend loopback-bound, do not expose a public tunnel. In the mobile checkout, set the ignored `.env` to the HTTPS origin and Android client config path (as documented in README). Use `npm ci`, `npx expo-doctor`, then `npx expo config --type public`. The app config rejects missing/malformed Android client JSON, package mismatch and accidental service-account credentials before prebuild.
+- Preserve any custom Android signing configuration outside the generated project. For the generated development/test project: `npx expo prebuild --platform android --clean`, then from `android/` run `.\gradlew.bat :app:assembleRelease --max-workers=2 --console=plain`. Verify the APK signature and install privately on an authorized device. This test APK is not public distribution signing; never distribute a debug-key-signed or private-URL build as a production release. Do not disable TLS or system permission controls.
+
+#### Acceptance matrix (record real results, not assumptions)
+
+| Check | Evidence required |
+|---|---|
+| Automated | Backend, Mobile, Deployment CI green on reviewed head; new local-agent smoke verifies no LLM calls, titles, no unconsented proposals, exactly one replayed proposal and explicit rejection |
+| Chat and UX | Login/refresh, old/new conversations, first-message title, retry without duplicate request; Samsung keyboard composer/Send visible, large font and navigation |
+| FCM | Enable in Buddy, OS permission acceptance, test notification actually received; foreground/background, deny/disable/sign-out, switch account and re-enable; no private data in notifications |
+| Voice | Dictation review, explicit speak-and-send, read aloud, cancel/background, no stale send; call-style briefing answer/dismiss |
+| Gmail | Secondary test mailbox, connected read-only, local recent digest, no model sharing; disconnect and consent revocation |
+| Calendar | Read events, optionally enable separate write consent, propose/reject then approve synthetic event, verify reminder in Google Calendar |
+| Jobs | Approved public boards, fresh/new-to-history labels, exact official links, monitor results/notifications; resume tailoring uses only supplied facts |
+| Scheduled workflows | Two near-future briefing slots, local generic reminder with approval, worker completion and at-most-once push; disable after test |
+| Optional submission | Disabled unless authorized sandbox, exact proof/consent, acceptance, replay and unknown-outcome check |
+| Release | Clean source and history checks, license decision, green PR, backup, sanitized evidence and outstanding limitations |
+
+Optional staging smoke: `node scripts/verify-staging.mjs --local-agent` after configuring the disposable test account environment described above. This creates and deletes a fresh conversation, checks two local reminder turns (Actions off/on), replays the same request, rejects the exact pending proposal, and checks persisted title/provenance. It does not schedule a reminder, call the LLM or send a push. Deployment CI exercises it on disposable Compose. Run live flags and physical tests separately. No stable tag, public visibility change or license selection is performed by M27.8.

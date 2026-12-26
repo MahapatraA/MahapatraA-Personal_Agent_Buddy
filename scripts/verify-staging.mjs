@@ -98,6 +98,51 @@ export async function verifyStaging({ origin, email, password, allowLoopback = f
     check((await call('refreshed profile', '/api/auth/me', 200)).user?.id === owner, 'Refreshed profile owner mismatch.');
     passed.push('session refresh and rotation');
 
+    if (live.localAgent) {
+      check(capabilities.jobs, 'Enable background scheduling before the local agent smoke.');
+      const created = await call('create local agent fixture', '/api/conversations', 201, { method: 'POST', body: {} });
+      check(uuid(created.id), 'Invalid local agent conversation identifier.');
+      conversation = created.id;
+      const message = 'Remind me in 30 minutes';
+      const input = { conversationId: conversation, requestId: randomUUID(), message, useMemory: false, allowActions: false };
+      const local = async (label, body) => {
+        const result = await call(label, '/api/chat', 200, { method: 'POST', body });
+        check(uuid(result.run?.id) && result.run.status === 'completed' && result.run.localCommand === 'reminder' &&
+          result.run.providerCalls === 0 && result.run.inputTokens === 0 && result.run.outputTokens === 0 &&
+          result.message?.role === 'assistant', label + ': expected a completed zero-provider local reminder.');
+        return result;
+      };
+      const declined = await local('local reminder with actions off', input);
+      const approvals = async () => {
+        const result = await call('fixture approvals', '/api/approvals', 200);
+        check(Array.isArray(result.items), 'Invalid approvals list.');
+        return result.items;
+      };
+      check(!(await approvals()).some(a => a.runId === declined.run.id), 'Action proposed without consent.');
+      const proposalInput = { ...input, requestId: randomUUID(), allowActions: true };
+      const proposed = await local('local reminder proposal', proposalInput);
+      const replay = await local('local proposal replay', proposalInput);
+      check(replay.replayed === true && replay.run.id === proposed.run.id, 'Local proposal replay failed.');
+      const matches = (await approvals()).filter(a => a.runId === proposed.run.id);
+      const approval = matches[0];
+      check(matches.length === 1 && uuid(approval.id) && approval.kind === 'schedule_reminder' && approval.status === 'pending' &&
+        /^[a-f0-9]{64}$/.test(approval.fingerprint) && approval.payload?.kind === 'schedule_reminder' &&
+        Date.parse(approval.payload.scheduledAt) > Date.now(), 'Expected exactly one pending future reminder.');
+      const rejected = await call('reject fixture reminder', '/api/approvals/' + approval.id + '/reject', 200, {
+        method: 'POST', body: { fingerprint: approval.fingerprint, consent: true }
+      });
+      check(rejected.status === 'rejected' && !rejected.resultId, 'Fixture reminder was not safely rejected.');
+      const title = await call('automatic title', '/api/conversations/' + conversation, 200);
+      check(title.title === message, 'Automatic conversation title mismatch.');
+      const history = await call('local command history', '/api/conversations/' + conversation + '/messages', 200);
+      check(Array.isArray(history.items) && history.items.length === 4 &&
+        history.items.every((m, i) => m.role === (i % 2 ? 'assistant' : 'user') && (i % 2 ? m.localCommand === 'reminder' : !m.localCommand)),
+        'Local command history or provenance mismatch.');
+      await call('delete local agent fixture', '/api/conversations/' + conversation, 204, { method: 'DELETE' });
+      conversation = undefined;
+      passed.push('local agent, zero provider use, title, action consent, replay and rejection');
+    }
+
     if (live.gmail) {
       check(capabilities.gmailConnected, 'Gmail fixture account must be connected.');
       const page = await call('Gmail read-only fixture search', '/api/integrations/google/messages?q=' + encodeURIComponent('subject:"' + marker + '"'), 200, { timeout: 25000 });
@@ -150,15 +195,15 @@ export async function verifyStaging({ origin, email, password, allowLoopback = f
   }
   if (cleanupFailed) throw new Error('Fixture cleanup or logout could not be confirmed; review staging privately.');
   if (error) throw error;
-  return { passed, capabilities, pending: ['native device, OAuth consent/revocation, email analysis consent, FCM device delivery, worker scheduling', ...['gmail','calendar','chat','jobs'].filter(name => !live[name]).map(name => 'live ' + name)] };
+  return { passed, capabilities, pending: ['native device, OAuth consent/revocation, email analysis consent, FCM device delivery, worker scheduling', ...(!live.localAgent ? ['local agent approval smoke'] : []), ...['gmail','calendar','chat','jobs'].filter(name => !live[name]).map(name => 'live ' + name)] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const flags = process.argv.slice(2);
-    check(flags.every(f => ['--live-gmail','--live-calendar','--live-chat','--live-jobs'].includes(f)), 'Unknown smoke flag.');
+    check(flags.every(f => ['--live-gmail','--live-calendar','--live-chat','--live-jobs','--local-agent'].includes(f)), 'Unknown smoke flag.');
     check(process.env.BUDDY_STAGING_ACK === 'disposable-test-account', 'Set BUDDY_STAGING_ACK=disposable-test-account after verifying the staging target.');
-    const live = Object.fromEntries(['gmail','calendar','chat','jobs'].map(name => [name, flags.includes('--live-' + name)]));
+    const live = { ...Object.fromEntries(['gmail','calendar','chat','jobs'].map(name => [name, flags.includes('--live-' + name)])), localAgent: flags.includes('--local-agent') };
     const result = await verifyStaging({ origin: process.env.BUDDY_STAGING_ORIGIN, email: process.env.BUDDY_STAGING_EMAIL, password: process.env.BUDDY_STAGING_PASSWORD,
       allowLoopback: process.env.BUDDY_STAGING_ALLOW_LOOPBACK === '1', live, jobQuery: process.env.BUDDY_STAGING_JOB_QUERY });
     console.log(JSON.stringify(result, null, 2));
