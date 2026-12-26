@@ -34,4 +34,8 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 - M27.7: custom multi-slot daily briefings, consented in-app voice invitations and interactive follow-ups, compact unified conversation controls and local generic reminder proposals.
 - M27.8: Android Firebase client configuration preflight, cross-account notification lifecycle fencing, local-agent Compose/staging smoke (no model call or external action), updated release scope and final acceptance procedure.
 
+### M28.1 follow-up
+
+- Android device-only exact contact lookup, typed/dictated contact commands, explicit number selection and system dialer handoff; no direct calls or call log permissions. Native rebuild and physical validation required.
+
 Version remains RC.1 until the required acceptance checks and maintainer release decision.

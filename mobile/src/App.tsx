@@ -17,13 +17,15 @@ import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
+import ContactsScreen from './ContactsScreen';
+import { parseContactCommand } from './telephony';
 import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks } from './ux';
 
-type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
+type Routes = { Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -148,6 +150,7 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
     <NavRow title="Daily briefing" detail="Review scheduled summaries" onPress={() => navigation.navigate('Briefings')} />
     <NavRow title="Gmail" detail="Search and analyze approved email previews" onPress={() => navigation.navigate('Gmail')} />
     <NavRow title="Calendar" detail="View events and manage optional creation access" onPress={() => navigation.navigate('Calendar')} />
+    {Platform.OS === 'android' && <NavRow title="Call contacts" detail="Find a number on this device and open the phone app" onPress={() => navigation.navigate('Contacts')} />}
     <Text style={styles.subheading} accessibilityRole="header">Job search</Text>
     <NavRow title="Discover jobs" detail="Explore permitted public job boards" onPress={() => navigation.navigate('JobDiscovery')} />
     <NavRow title="Job monitoring" detail="Configure scheduled discovery" onPress={() => navigation.navigate('JobMonitoring')} />
@@ -252,6 +255,18 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return;
     if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return;
+    // Only a fresh user-authored draft can route to device contacts. Backend
+    // replies, notifications, and retries can never trigger phone operations.
+    if (!pending) {
+      const command = parseContactCommand(messageDraft);
+      if (command.kind !== 'chat') {
+        if (!focused.current || AppState.currentState !== 'active') return;
+        if (command.kind === 'invalid') { setError('Use a saved contact name, for example: Buddy, call Mom.'); return; }
+        setError(''); setDraft(''); setPanel(null); setAllowActions(false); setUseMemory(false);
+        navigation.navigate('Contacts', { initialName: command.name });
+        return;
+      }
+    }
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory, allowActions };
@@ -282,7 +297,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const speakAndSend = () => {
     if (!focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
-    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved; direct Gmail summary requests read connected inbox subjects and snippets locally. Action proposals still require review. Use Dictate instead to review your transcript first.', [
+    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved except local contact commands, which open the contact picker. Direct Gmail summary requests read connected inbox subjects and snippets locally. Action proposals still require review. Use Dictate instead to review your transcript first.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Speak and send', onPress: () => {
         if (!focused.current || lock.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current || voice.snapshot().phase !== 'idle') return;
@@ -376,6 +391,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         <Text accessibilityRole="header" style={styles.heading}>{panel === 'tools' ? 'Commands & connections' : panel === 'voice' ? 'Voice' : 'Message options'}</Text>
         {panel === 'tools' && <>
           <Text>Choose an editable command. Nothing runs until you send it. Action proposals require opt-in in Options and approval.</Text>
+          {Platform.OS === 'android' && <Button title="Call a contact" onPress={() => chooseCommand('Buddy, call ')} />}
           {chatCommands.map(command => <Button key={command.label} title={command.label} onPress={() => chooseCommand(command.draft)} />)}
           <Text accessibilityRole="header" style={styles.subheading}>Connections</Text>
           {([{ label: 'Gmail', screen: 'Gmail' }, { label: 'Calendar', screen: 'Calendar' }, { label: 'Job sources', screen: 'JobDiscovery' }, { label: 'Daily briefing', screen: 'Briefings' }, { label: 'Push notifications', screen: 'Notifications' }] as const).map((item, i) =>
@@ -471,6 +487,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
+          <Stack.Screen name="Contacts" options={{ title: "Call contacts" }}>{({ route }) => <ContactsScreen initialName={route.params?.initialName} />}</Stack.Screen>
           <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
