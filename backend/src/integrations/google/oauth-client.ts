@@ -52,7 +52,7 @@ export class GoogleOAuthClient {
   }
   async exchange(code: string, verifier: string) {
     const result = await this.token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: this.cfg.redirectUri });
-    if (!result.refresh_token || result.scope !== this.scope) throw new HttpError(409, 'Google did not grant offline read-only access.');
+    if (!result.refresh_token || result.scope !== this.scope) throw new HttpError(409, 'Google did not grant the requested offline access.');
     return { access: result.access_token, refresh: result.refresh_token };
   }
   async refresh(refresh: string, signal?: AbortSignal) {

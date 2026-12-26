@@ -7,9 +7,14 @@ import { DiscoveryService } from '../discovery/service';
 import { BriefingRepository } from '../briefings/repository';
 import { searchSchema } from '../discovery/source';
 import { withAbort } from './abort';
+import { eventRequest, parseEventRequest } from '../integrations/calendar/event';
+import { ApprovalRepository } from '../approvals/repository';
+import { getDatabase } from '../db/client';
+import { calendarConnections } from '../db/schema';
+import { eq } from 'drizzle-orm';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing';
-export type LocalCommand = { kind: 'calendar' | 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
+export type LocalCommand = { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string } | { kind: 'jobs'; query: null };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -25,6 +30,7 @@ export function classifyCommand(message: string): LocalCommand | null {
   }
   if (/^(?:please )?(?:open|check|show|read) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) )?(?:gmail|emails?|mail)(?: today)?$/i.test(text))
     return { kind: 'gmail' };
+  if (eventRequest.test(text) && (/\bat\s+\d/i.test(text) || /\b(?:calendar|event)\b/i.test(text)) && !/^(?:please )?schedule (?:a |an )?(?:generic )?reminder\b/i.test(text)) return { kind: 'calendar', eventRequest: text };
   if (/^(?:please )?(?:(?:open|check|show|read|list) (?:my )?(?:upcoming )?(?:calendar|schedule|events|appointments)|what(?:'s| is) on my calendar|what are my upcoming events)$/i.test(text))
     return { kind: 'calendar' };
   if (/^(?:please )?(?:(?:show|read|give me|open|check) (?:my )?(?:latest |daily )?briefing|brief me(?: on my day)?)$/i.test(text))
@@ -50,6 +56,8 @@ type Dependencies = {
   briefings: Pick<BriefingRepository, 'list' | 'settings'>;
   digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
+  connection: (userId: string) => Promise<string | null>;
+  approvals: Pick<ApprovalRepository, 'propose'>;
 };
 
 const unavailable = (name: string) => name + ' is unavailable right now. Check the connection or configuration in Tools and try again.';
@@ -57,9 +65,10 @@ export class CommandRouter {
   private readonly dependencies: Dependencies;
   constructor(dependencies: Partial<Dependencies> = {}) {
     this.dependencies = { gmail: new GoogleService(), calendar: new CalendarService(), jobs: new DiscoveryService(),
-      briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), ...dependencies };
+      briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), approvals: new ApprovalRepository(),
+      connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
-  async execute(command: LocalCommand, userId: string, parent?: AbortSignal): Promise<string> {
+  async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean }): Promise<string> {
     const timeout = AbortSignal.timeout(15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
@@ -84,6 +93,19 @@ export class CommandRouter {
           case 'calendar': {
             const status = await calendar.status(userId);
             if (!status.configured || !status.connected) return 'Calendar is not connected or configured. Open Calendar in Tools to connect your account.';
+            if (command.eventRequest) {
+              if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No event was created.';
+              if (!status.writeAccess) return 'Calendar writing requires separate authorization. Open Calendar in Tools to check write access. No event was created.';
+              const connectionId = await this.dependencies.connection(userId);
+              if (!connectionId) return 'Reconnect Calendar with event creation permission.';
+              const zone = (await briefings.settings(userId)).timezone;
+              const event = parseEventRequest(command.eventRequest, now(), zone, connectionId);
+              if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (set in Daily briefing). No event was created.';
+              signal.throwIfAborted();
+              await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
+              return 'Calendar proposal ready: ' + event.title + '\nStart: ' + event.start + '\nEnd: ' + event.end + '\nTime zone: ' + zone +
+                '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals. No event has been created.';
+            }
             signal.throwIfAborted();
             const from = now();
             const page = await calendar.list(userId, from, new Date(from.getTime() + 7 * 86400000), undefined, signal);

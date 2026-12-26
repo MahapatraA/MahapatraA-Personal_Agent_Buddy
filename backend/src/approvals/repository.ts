@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, lte, ne } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
-import { approvals, agentRuns, conversations, users } from '../db/schema';
+import { approvals, agentRuns, conversations, users, calendarConnections } from '../db/schema';
 import { HttpError } from '../errors/http-error';
 import { createMemoryInTransaction } from '../memory/repository';
 import { createReminderInTransaction } from '../jobs/repository';
 import { jobsConfig } from '../jobs/config';
+import { CalendarService } from '../integrations/calendar/service';
+import { calendarWritesEnabled } from '../integrations/calendar/config';
+import { validateEvent } from '../integrations/calendar/event';
 import { actionFingerprint, actionSchema, parseAction, type ApprovalAction } from './actions';
 
 type Row = typeof approvals.$inferSelect;
@@ -38,7 +41,8 @@ function validateSchedule(action: ApprovalAction, now: Date, enabled: () => bool
   if (!Number.isFinite(ms) || ms < 5000 || ms > 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
 }
 export class ApprovalRepository {
-  constructor(private readonly database: () => Database = getDatabase, private readonly jobsEnabled = () => !!jobsConfig()) {}
+  constructor(private readonly database: () => Database = getDatabase, private readonly jobsEnabled = () => !!jobsConfig(),
+    private readonly calendar = new CalendarService(database), private readonly writesEnabled = calendarWritesEnabled) {}
   async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date()) {
     const action = parseAction(name, input);
     validateSchedule(action, now, this.jobsEnabled);
@@ -46,6 +50,11 @@ export class ApprovalRepository {
       await lockUser(tx, userId);
       const run = await runFor(tx, userId, runId);
       if (!run?.allowActions || run.status !== 'running' || run.leaseExpiresAt <= now) throw conflict();
+      if (action.kind === 'calendar_create') {
+        validateEvent(action, now);
+        const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
+        if (!this.writesEnabled() || !connection?.writeAccess || connection.connectionId !== action.connectionId) throw conflict();
+      }
       await expire(tx, now, userId);
       const [existing] = await tx.select().from(approvals).where(and(eq(approvals.runId, runId), eq(approvals.callId, callId)));
       if (existing) {
@@ -74,7 +83,7 @@ export class ApprovalRepository {
     return view(row);
   }
   async decide(userId: string, id: string, fingerprint: string, decision: 'approve' | 'reject', at?: Date) {
-    return this.database().transaction(async tx => {
+    const outcome = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       // Lock run before approval to keep ordering consistent with chat completion.
       const [candidate] = await tx.select({ runId: approvals.runId }).from(approvals).where(and(eq(approvals.id, id), eq(approvals.userId, userId)));
@@ -99,6 +108,15 @@ export class ApprovalRepository {
       const parsed = actionSchema.safeParse(row.payload);
       if (!parsed.success || parsed.data.kind !== row.kind || actionFingerprint(id, userId, row.runId, parsed.data) !== row.fingerprint) return finish('failed', null, 'invalid_preview');
       const action = parsed.data;
+      if (action.kind === 'calendar_create') {
+        // Durable at-most-once dispatch claim. A process crash or uncertain network response
+        // leaves an honest unknown outcome; neither client retries nor workers resend.
+        const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
+        try { validateEvent(action, now); } catch { return finish('failed', null, 'action_failed'); }
+        if (!this.writesEnabled() || !connection?.writeAccess || connection.connectionId !== action.connectionId) return finish('failed', null, 'action_failed');
+        const claimed = await finish('failed', null, 'calendar_outcome_unknown');
+        return { claimed, action };
+      }
       try {
         // Only trusted, local transactional actions. No model invocation, network calls or arbitrary tool execution.
         // Savepoint rolls back any partial action before recording a sanitized failure.
@@ -112,6 +130,26 @@ export class ApprovalRepository {
         return finish('failed', null, 'action_failed');
       }
     });
+    if (!('claimed' in outcome)) return outcome;
+    // An already-claimed approval is terminal to all other callers. Recheck the
+    // original connection and time under the owner lock before sending anything.
+    try {
+      return await this.database().transaction(async tx => {
+        await lockUser(tx, userId);
+        const run = await runFor(tx, userId, outcome.claimed.runId);
+        const [row] = await tx.select().from(approvals).where(and(eq(approvals.userId, userId), eq(approvals.id, id))).for('update');
+        if (!row || run?.status !== 'completed' || row.errorCode !== 'calendar_outcome_unknown' || row.fingerprint !== fingerprint) return outcome.claimed;
+        const { kind: _kind, ...event } = outcome.action;
+        const resultId = await this.calendar.createApproved(tx, userId, id, event, new Date());
+        if (!resultId) return outcome.claimed;
+        const [updated] = await tx.update(approvals).set({ status: 'executed', resultId, errorCode: null }).where(eq(approvals.id, id)).returning();
+        return view(updated);
+      });
+    } catch {
+      // The provider may have accepted the request before a timeout; never claim failure
+      // means no event exists. User must inspect Calendar before making another request.
+      return outcome.claimed;
+    }
   }
   async prune(now: Date) {
     await expire(this.database(), now);

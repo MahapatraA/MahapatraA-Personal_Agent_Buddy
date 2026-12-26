@@ -3,6 +3,8 @@ import type { GoogleConfig } from '../google/config';
 
 // Only events on calendars owned by the signed-in Google account.
 export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned.readonly';
+export const CALENDAR_WRITE_SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned';
+export const calendarWritesEnabled = () => process.env.CALENDAR_WRITE_ENABLED === 'true';
 export function calendarConfig(source: NodeJS.ProcessEnv = process.env): GoogleConfig | null {
   const { CALENDAR_CLIENT_ID: clientId, CALENDAR_CLIENT_SECRET: clientSecret, CALENDAR_REDIRECT_URI: redirectUri, CALENDAR_TOKEN_KEY: rawKey } = source;
   if (![clientId, clientSecret, redirectUri, rawKey].some(Boolean)) return null;

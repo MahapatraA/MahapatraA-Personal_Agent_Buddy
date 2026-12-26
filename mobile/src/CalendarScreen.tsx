@@ -40,18 +40,23 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
   ]);
   return <ScrollView contentContainerStyle={styles.content}>
     <Text style={styles.heading}>Google Calendar</Text>
-    <Text>Read-only access to your primary calendar. No event changes, invitations, descriptions or AI sharing.</Text>
+    <Text>Primary calendar access. Read-only by default. With optional write permission, Buddy can propose a new event with a custom reminder; you must approve it separately. No invitations, edits, deletion or AI sharing.</Text>
     <Busy visible={busy} /><Notice text={error} />
     <Button title="Refresh" disabled={busy} onPress={() => void action(refresh)} />
     {status && !status.configured && <Text>Calendar OAuth is not configured on the backend.</Text>}
     {status?.configured && !status.connected && <>
       <Button tone="primary" title="Connect Calendar" disabled={busy} onPress={() => void action(async () => { setProof(''); await Linking.openURL(await api.calendarStart()); })} />
-      <Text>Choose your Google account, grant read-only event access, then paste the one-time code from the callback page.</Text>
+      {status.writeAvailable && <Button title="Connect with event creation permission" disabled={busy} onPress={() => Alert.alert('Allow event proposals?', 'Google grants access to manage owned calendar events. Buddy uses it only to read events and create the exact event you approve, with a Calendar reminder. Select your test account.', [
+        { text: 'Cancel', style: 'cancel' }, { text: 'Continue', onPress: () => void action(async () => { setProof(''); await Linking.openURL(await api.calendarStart(true)); }) }
+      ])} />}
+      <Text>Choose your Google account, grant the requested event permission, then paste the one-time code from the callback page.</Text>
       <TextInput style={styles.input} accessibilityLabel="Calendar connection code" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={60} value={proof} editable={!busy} onChangeText={setProof} />
       <Button tone="primary" title="Confirm connection" disabled={busy || !/^[A-Za-z0-9_-]{43}$/.test(proof.trim())} onPress={() => void action(async () => { const code = proof.trim(); setProof(''); await api.calendarComplete(code); await refresh(); })} />
     </>}
     {status?.connected && <>
       <Button tone="danger" title="Disconnect Calendar" disabled={busy} onPress={disconnect} />
+      <Text>{status.writeAccess ? 'Event creation authorized. In chat, enable Actions and say “Schedule OA tomorrow at 6 pm remind me 15 minutes before.” Review in Approvals.' : status.writeAvailable ? 'Read-only. Disconnect and reconnect with event creation permission to enable proposals.' : 'Read-only mode.'}</Text>
+      <Text>Reminders are delivered by Google Calendar; enable its event notifications on your device.</Text>
       <Text style={styles.heading}>Upcoming seven days</Text>
       {!items.length && !busy && !error && <Text>No events in this page.</Text>}
       {items.map(event => <View key={event.id} style={styles.card}>
