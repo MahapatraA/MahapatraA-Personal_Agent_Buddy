@@ -59,3 +59,10 @@ Record candidate commit, platform/version, device class, test date, result and s
 | Cleanup | Disconnect test OAuth, disable schedules/push, revoke sessions, remove fixture data and dispose of staging credentials/database | Pending live |
 
 See [RELEASE.md](RELEASE.md) for other launch gates. Public repository source publication and live service/native distribution are separate decisions.
+
+### M27.6 — Application workflow (native + authorized sandbox)
+
+- With submission disabled, create a saved-job draft, check fact ranking and selectable resume text, edit the cover note, and verify browser handoff remains manual.
+- Use a dedicated employer-authorized Greenhouse test board and synthetic applicant details only. Check that the preview shows exactly the recipient, contact, resume and optional cover note; cancel, edit, background the app, or expire the proof and confirm no API submission occurs.
+- Verify unsupported/changed forms and disabled credentials fail closed. Approve one supported sandbox application, verify API acceptance independently, then replay or recreate the draft and confirm no duplicate request. Simulate a lost response in an isolated test transport and confirm unknown status and no retry.
+- Verify account isolation, deletion/retention behavior and no private payload in logs, Redis or notification text. Do not use production employer boards for destructive or duplicate tests.

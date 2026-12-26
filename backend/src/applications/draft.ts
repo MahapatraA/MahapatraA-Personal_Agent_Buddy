@@ -32,9 +32,19 @@ export function compareRequirements(requirements: string, facts: string) {
     return { requirement, evidence: overlap && overlap.hits > 0 ? overlap.evidence : null, status: overlap && overlap.hits > 0 ? 'possible_overlap' as const : 'review_needed' as const };
   });
 }
-export function draftCoverNote(job: JobSnapshot, facts: string) {
+export function tailorResume(requirements: string, facts: string) {
+  const requested = lines(requirements).slice(0, 20).map(tokens);
+  const ranked = lines(facts).slice(0, 20).map((fact, index) => {
+    const evidence = tokens(fact);
+    const score = requested.reduce((sum, req) => sum + [...evidence].filter(term => req.has(term)).length, 0);
+    return { fact, index, score };
+  }).sort((a, b) => b.score - a.score || a.index - b.index);
+  // Preserve every verified fact verbatim (apart from surrounding whitespace). No inferred claims.
+  return ranked.map(x => '- ' + x.fact).join('\n');
+}
+export function draftCoverNote(job: JobSnapshot, facts: string, requirements?: string) {
   return ['Dear hiring team,', '', 'I am interested in the ' + job.title + ' role at ' + job.company + '.', '',
-    'Relevant experience and skills:', ...lines(facts).map(line => '- ' + line), '', 'I would welcome the opportunity to discuss how my experience relates to this role.', '', 'Thank you for your consideration.'].join('\n');
+    'Relevant experience and skills:', ...(requirements ? tailorResume(requirements, facts).split('\n') : lines(facts).map(line => '- ' + line)), '', 'I would welcome the opportunity to discuss how my experience relates to this role.', '', 'Thank you for your consideration.'].join('\n');
 }
 export function reviewToken() { return randomBytes(32).toString('base64url'); }
 export function tokenHash(token: string, binding = '') { return createHash('sha256').update(JSON.stringify(['buddy-application-review-v1', token, binding])).digest('hex'); }

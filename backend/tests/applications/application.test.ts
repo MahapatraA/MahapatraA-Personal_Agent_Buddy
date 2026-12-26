@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { compareRequirements, createDraftSchema, draftCoverNote, reviewToken, tokenHash, tokenMatches, validJobSnapshot } from '../../src/applications/draft';
+import { compareRequirements, tailorResume, createDraftSchema, draftCoverNote, reviewToken, tokenHash, tokenMatches, validJobSnapshot } from '../../src/applications/draft';
 import { ApplicationRepository } from '../../src/applications/repository';
 import { createApplicationsRouter } from '../../src/routes/applications.routes';
 import { errorHandler } from '../../src/middleware/error.middleware';
@@ -13,7 +13,7 @@ const job = { key: 'greenhouse:example:123', provider: 'greenhouse' as const, bo
 const input = { jobKey: job.key, requirements: 'TypeScript\nKubernetes', facts: 'Built a TypeScript API', consent: true as const };
 const id = randomUUID(), revision = randomUUID(), user = randomUUID(), now = new Date(job.observedAt);
 const draft = { id, revision, job, requirements: input.requirements, facts: input.facts, coverNote: draftCoverNote(job, input.facts), status: 'draft' as const,
-  comparison: compareRequirements(input.requirements, input.facts), createdAt: now, updatedAt: now, approvedAt: null, submittedAt: null };
+  tailoredResume: tailorResume(input.requirements, input.facts), submissionAvailable: false, comparison: compareRequirements(input.requirements, input.facts), createdAt: now, updatedAt: now, approvedAt: null, submittedAt: null };
 
 describe('application preparation', () => {
   it('uses only user facts and distinguishes lexical overlap from unverified requirements', () => {
@@ -38,6 +38,25 @@ describe('application preparation', () => {
     expect(tokenMatches(tokenHash(token), token)).toBe(true);
     expect(tokenMatches(tokenHash(token), reviewToken())).toBe(false);
     expect(tokenMatches('bad', token)).toBe(false); expect(tokenMatches(null, token)).toBe(false);
+  });
+  it('requires separate submission approval and rejects external URL or missing prior-submission confirmation', async () => {
+    const repo = new ApplicationRepository();
+    const contact = { firstName: 'A', lastName: 'Tester', email: 'test@example.org', phone: '' };
+    const preview = vi.spyOn(repo, 'submissionReview').mockResolvedValue({ draft, token: reviewToken(), expiresAt: now,
+      payload: { first_name: 'A', last_name: 'Tester', email: contact.email, resume_text: draft.tailoredResume } });
+    const submit = vi.spyOn(repo, 'submit').mockResolvedValue({ ...draft, status: 'submission_accepted' });
+    const app = express(); app.use(express.json()); app.use('/applications', createApplicationsRouter(repo)); app.use(errorHandler);
+    const auth = 'Bearer ' + signAccessToken(user, randomUUID());
+    const base = '/applications/' + id;
+    const r = await request(app).post(base + '/submission-review').set('Authorization', auth).send({ revision, contact, consent: true });
+    expect(r.status).toBe(200);
+    expect(preview).toHaveBeenCalledExactlyOnceWith(user,id,revision,contact);
+    const body = { revision, contact, token: r.body.token, consent: true, notPreviouslySubmitted: true };
+    expect((await request(app).post(base + '/submit').set('Authorization',auth).send({...body,notPreviouslySubmitted:false})).status).toBe(400);
+    expect((await request(app).post(base + '/submit').set('Authorization',auth).send({...body,url:job.url})).status).toBe(400);
+    expect(submit).not.toHaveBeenCalled();
+    expect((await request(app).post(base + '/submit').set('Authorization',auth).send(body)).status).toBe(200);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(user,id,revision,body.token,contact);
   });
   it('authenticates routes, requires confirmation, rejects caller supplied URL and account identity', async () => {
     const repo = new ApplicationRepository();

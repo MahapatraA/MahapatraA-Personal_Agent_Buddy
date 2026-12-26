@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { discoveredJobs, jobApplications, users } from '../../src/db/schema';
+import { discoveredJobs, jobApplications, applicationDispatches, users } from '../../src/db/schema';
 import { ApplicationRepository, APPLICATION_RETENTION, MAX_APPLICATIONS } from '../../src/applications/repository';
+import { GreenhouseSubmission } from '../../src/applications/submission';
 import { reviewToken } from '../../src/applications/draft';
 
 const ids: string[] = [], now = new Date('2031-01-01T00:00:00Z');
@@ -87,6 +88,33 @@ describe('M17 persistent application assistant', () => {
     clock = now; await repo.create(user, input);
     await getDatabase().delete(users).where(eq(users.id, user));
     expect(await getDatabase().select().from(jobApplications).where(eq(jobApplications.userId, user))).toEqual([]);
+  });
+  it.each([true, false])('claims exactly once, binds contact and mode, retains duplicate guard (accepted=%s)', async accepted => {
+    const user = await account(), other = await account(), draft = await create(user);
+    const adapter = new GreenhouseSubmission();
+    vi.spyOn(adapter, 'available').mockReturnValue(true);
+    vi.spyOn(adapter, 'prepare').mockImplementation(async (job, contact, resume) => ({
+      job, payload: { first_name: contact.firstName, last_name: contact.lastName, email: contact.email, resume_text: resume },
+      binding: JSON.stringify([job, contact, resume]), credentialHash: 'fixture'
+    }));
+    const send = vi.spyOn(adapter, 'send').mockResolvedValue(accepted);
+    const guarded = new ApplicationRepository(getDatabase, () => clock, adapter);
+    const contact = { firstName: 'A', lastName: 'Tester', email: 'test@example.org', phone: '' };
+    const manual = await guarded.review(user, draft.id, draft.revision);
+    await expect(guarded.submit(user, draft.id, draft.revision, manual.token, contact)).rejects.toMatchObject({ status:409 });
+    await expect(guarded.submissionReview(other, draft.id, draft.revision, contact)).rejects.toMatchObject({ status:404 });
+    const proof = await guarded.submissionReview(user, draft.id, draft.revision, contact);
+    expect(send).not.toHaveBeenCalled();
+    await expect(guarded.submit(user, draft.id, draft.revision, proof.token, {...contact,email:'wrong@example.org'})).rejects.toMatchObject({status:409});
+    await Promise.all([guarded.submit(user, draft.id, draft.revision, proof.token, contact), guarded.submit(user, draft.id, draft.revision, proof.token, contact)]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await guarded.list(user))[0].status).toBe(accepted ? 'submission_accepted' : 'submission_unknown');
+    const ledger = await getDatabase().select().from(applicationDispatches).where(eq(applicationDispatches.userId,user));
+    expect(ledger).toEqual([{userId:user,jobKey:draft.job.key,claimedAt:now,status:accepted?'accepted':'unknown'}]);
+    await guarded.remove(user, draft.id);
+    const again = await guarded.create(user,input);
+    await expect(guarded.submissionReview(user,again.id,again.revision,contact)).rejects.toMatchObject({status:409});
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it('enforces per-user cap under concurrent creation', async () => {
     const user = await account(); const first = await create(user);
