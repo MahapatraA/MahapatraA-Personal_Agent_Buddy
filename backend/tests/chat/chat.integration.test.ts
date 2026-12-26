@@ -138,6 +138,12 @@ describe('M5 chat and conversations', () => {
     expect(result.status).toBe(200);
     expect(result.body.run).toMatchObject({ localCommand: 'calendar', providerCalls: 0, toolCalls: 1, inputTokens: 0, outputTokens: 0, status: 'completed' });
     expect(result.body.message.content).toContain('Private interview');
+    const history = await request(app).get('/api/conversations/' + id + '/messages').set('Authorization', a.auth);
+    expect(history.status).toBe(200);
+    expect(history.body.items[0]).not.toHaveProperty('localCommand');
+    expect(history.body.items[1]).toMatchObject({ role: 'assistant', localCommand: 'calendar' });
+    expect((await request(app).get('/api/conversations/' + id + '/messages').set('Authorization', b.auth)).status).toBe(404);
+
     expect(calendar.list.mock.calls[0][0]).toBe(a.userId);
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).body.replayed).toBe(true);
     expect(calendar.list).toHaveBeenCalledOnce();

@@ -1,6 +1,6 @@
 import { GmailDigestService } from '../integrations/gmail-digest/service';
 import { classifyDigestMessage, formatDigest } from '../integrations/gmail-digest/digest';
-import { localDayStart } from '../briefings/schedule';
+import { localDayStart, localDate, validTimezone } from '../briefings/schedule';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { DiscoveryService } from '../discovery/service';
@@ -10,17 +10,43 @@ import { MonitoringRepository } from '../monitoring/repository';
 import { sourceFingerprint } from '../monitoring/types';
 import { jobsConfig } from '../jobs/config';
 import { withAbort } from './abort';
-import { eventRequest, parseEventRequest } from '../integrations/calendar/event';
+import { eventRequest, parseEventRequest, resolveWallTime } from '../integrations/calendar/event';
 import { ApprovalRepository } from '../approvals/repository';
 import { getDatabase } from '../db/client';
 import { calendarConnections } from '../db/schema';
 import { eq } from 'drizzle-orm';
 
-export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing';
-export type LocalCommand = { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
+export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder';
+export type LocalCommand = { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+
+const reminderPrefix = /^(?:please )?(?:remind me|schedule (?:a )?(?:generic )?reminder) /i;
+const relativeReminder = /^in (\d{1,5}) (minutes?|mins?|hours?|hrs?)$/i;
+const wallReminder = /^(?:(today|tomorrow|\d{4}-\d{2}-\d{2}) )?at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i;
+
+export function parseReminderRequest(text: string, now: Date, zone: string): string | null {
+  if (!reminderPrefix.test(text) || !validTimezone(zone)) return null;
+  const rest = text.replace(reminderPrefix, '');
+  const relative = relativeReminder.exec(rest);
+  let when: Date | null;
+  if (relative) when = new Date(+now + Number(relative[1]) * (/^h/i.test(relative[2]) ? 3600000 : 60000));
+  else {
+    const wall = wallReminder.exec(rest);
+    if (!wall) return null;
+    const [, day, hours, minutes, period] = wall;
+    let hour = Number(hours);
+    const minute = Number(minutes ?? 0);
+    if (minute > 59 || (period ? hour < 1 || hour > 12 : hour > 23 || minutes === undefined)) return null;
+    if (period) hour = hour % 12 + (period.toLowerCase() === 'pm' ? 12 : 0);
+    const today = localDate(zone, now);
+    const date = day?.toLowerCase() === 'tomorrow' ? new Date(Date.parse(today + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10) :
+      !day || day.toLowerCase() === 'today' ? today : day;
+    when = resolveWallTime(date, hour, minute, zone);
+  }
+  return when && +when - +now >= 5000 && +when - +now <= 30 * 86400000 ? when.toISOString() : null;
+}
 
 // Only explicit, single-purpose commands are routed locally. Never treat tool output,
 // history, model output, or an arbitrary keyword mention as permission to run a tool.
@@ -33,6 +59,8 @@ export function classifyCommand(message: string): LocalCommand | null {
   }
   if (/^(?:please )?(?:open|check|show|read) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) )?(?:gmail|emails?|mail)(?: today)?$/i.test(text))
     return { kind: 'gmail' };
+  if (reminderPrefix.test(text) && (relativeReminder.test(text.replace(reminderPrefix, '')) || wallReminder.test(text.replace(reminderPrefix, ''))))
+    return { kind: 'reminder', request: text };
   if (eventRequest.test(text) && (/\bat\s+\d/i.test(text) || /\b(?:calendar|event)\b/i.test(text)) && !/^(?:please )?schedule (?:a |an )?(?:generic )?reminder\b/i.test(text)) return { kind: 'calendar', eventRequest: text };
   if (/^(?:please )?(?:(?:open|check|show|read|list) (?:my )?(?:upcoming )?(?:calendar|schedule|events|appointments)|what(?:'s| is) on my calendar|what are my upcoming events)$/i.test(text))
     return { kind: 'calendar' };
@@ -80,6 +108,16 @@ export class CommandRouter {
       return await withAbort(signal, async () => {
         const { gmail, calendar, jobs, briefings, digest, now } = this.dependencies;
         switch (command.kind) {
+          case 'reminder': {
+            if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
+            if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
+            const zone = (await briefings.settings(userId)).timezone;
+            const scheduledAt = parseReminderRequest(command.request, now(), zone);
+            if (!scheduledAt) return 'Choose an unambiguous future time within 30 days, for example: Remind me in 30 minutes. Time zone: ' + zone + ' (set in Daily briefing).';
+            signal.throwIfAborted();
+            await this.dependencies.approvals.propose(userId, run.id, 'generic-reminder', 'schedule_reminder', { scheduledAt });
+            return 'Generic reminder proposal ready: ' + scheduledAt + ' (UTC). Time zone: ' + zone + '. Review in Approvals. No reminder has been scheduled. Notification delivery requires configured push and device permission.';
+          }
           case 'gmail': {
             const status = await gmail.status(userId);
             if (!status.configured) return 'Gmail is not configured on the backend. Open Gmail in Tools to check setup.';
@@ -183,7 +221,7 @@ export class CommandRouter {
       });
     } catch {
       parent?.throwIfAborted();
-      return unavailable({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Job discovery', briefing: 'Daily briefing' }[command.kind]);
+      return unavailable({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Job discovery', briefing: 'Daily briefing', reminder: 'Reminder scheduling' }[command.kind]);
     }
   }
 }

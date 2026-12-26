@@ -107,3 +107,26 @@ describe('explicit local commands', () => {
     expect(f.gmail.status).not.toHaveBeenCalled();
   });
 });
+
+import { parseReminderRequest } from '../../src/agents/commands';
+
+describe('local generic reminder', () => {
+  it('resolves relative and local wall times, rejects ambiguous, missing and distant times', () => {
+    expect(classifyCommand('Buddy remind me in 30 minutes')).toEqual({ kind: 'reminder', request: 'remind me in 30 minutes' });
+    expect(classifyCommand('Remind me in 30 minutes and send email')).toBeNull();
+    expect(parseReminderRequest('Remind me in 30 minutes', now, 'Asia/Kolkata')).toBe('2031-01-01T00:30:00.000Z');
+    expect(parseReminderRequest('Remind me tomorrow at 6 pm', now, 'Asia/Kolkata')).toBe('2031-01-02T12:30:00.000Z');
+    for (const text of ['Remind me at 6', 'Remind me in 0 minutes', 'Remind me in 721 hours', 'Remind me at 00:00', 'Remind me at 25:00'])
+      expect(parseReminderRequest(text, now, 'UTC')).toBeNull();
+    expect(parseReminderRequest('Remind me 2031-11-02 at 1:30 am', new Date('2031-11-01T00:00:00Z'), 'America/New_York')).toBeNull();
+  });
+  it('only proposes a generic push reminder after explicit action opt-in', async () => {
+    const propose = vi.fn();
+    const router = new CommandRouter({ now: () => now, jobsEnabled: () => true, briefings: fixture().briefings, approvals: { propose } });
+    const command = classifyCommand('Remind me in 30 minutes')!;
+    expect(await router.execute(command, userId, undefined, { id: 'run', allowActions: false })).toContain('No reminder was scheduled');
+    expect(propose).not.toHaveBeenCalled();
+    expect(await router.execute(command, userId, undefined, { id: 'run', allowActions: true })).toContain('Review in Approvals');
+    expect(propose).toHaveBeenCalledExactlyOnceWith(userId, 'run', 'generic-reminder', 'schedule_reminder', { scheduledAt: '2031-01-01T00:30:00.000Z' });
+  });
+});

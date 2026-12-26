@@ -35,3 +35,26 @@ describe('chat message UX', () => {
     }
   });
 });
+
+import { keyboardOverlap, chatCommands, officialJobLinks } from '../src/ux';
+
+describe('unified conversation controls', () => {
+  it('compensates only for remaining keyboard overlap, not a native resize', () => {
+    expect(keyboardOverlap(100, 700, 500)).toBe(300);
+    expect(keyboardOverlap(100, 400, 500)).toBe(0);
+    expect(keyboardOverlap(100, 700, null)).toBe(0);
+    expect(keyboardOverlap(100, 700, 0)).toBe(700);
+    expect(keyboardOverlap(NaN, 700, 500)).toBe(0);
+  });
+  it('offers editable examples without any action authorization', () => {
+    expect(chatCommands.length).toBe(7);
+    expect(chatCommands.every(command => Object.keys(command).sort().join(',') === 'draft,label')).toBe(true);
+  });
+  it('allows canonical links only from local job results, deduplicates, rejects lookalikes and queries', () => {
+    const good = 'https://boards.greenhouse.io/example/jobs/123';
+    const lever = 'https://jobs.lever.co/example/00000000-0000-4000-8000-000000000001';
+    expect(officialJobLinks([good, lever, good, good + '?x=1', good + '#frag', good.replace('https:', 'http:'), good.replace('boards.greenhouse.io', 'boards.greenhouse.io.evil.test'), good.replace('https://', 'https://bad@'), good.replace('/jobs/', '/other/'), 'See ' + good].join('\n'), 'jobs')).toEqual([good, lever]);
+    expect(officialJobLinks(good, 'gmail')).toEqual([]);
+    expect(officialJobLinks(good)).toEqual([]);
+  });
+});

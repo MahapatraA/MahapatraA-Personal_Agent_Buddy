@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
 import { DefaultTheme, NavigationContainer, createNavigationContainerRef, useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -21,7 +21,7 @@ import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
-import { canSendMessage, consentSummary, palette } from './ux';
+import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks } from './ux';
 
 type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
@@ -122,8 +122,11 @@ function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScree
       ListEmptyComponent={loaded && !busy && !error ? <Text style={styles.muted}>No conversations yet. Start one above.</Text> : undefined}
       renderItem={({ item }) => <View style={styles.listItem}>
         <Text accessibilityRole="button" accessibilityState={{ disabled: busy }} onPress={busy ? undefined : () => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}{'\n'}<Text style={styles.date}>{new Date(item.updatedAt).toLocaleString()}</Text></Text>
-        <Button title="Rename" accessibilityLabel={'Rename ' + item.title} onPress={() => { setRenaming(item); setTitleDraft(item.title === 'New conversation' ? '' : item.title); setRenameError(''); }} disabled={busy} />
-        <Button tone="danger" title="Delete" accessibilityLabel={'Delete ' + item.title} onPress={() => remove(item)} disabled={busy} />
+        <Button title="Manage" accessibilityLabel={'Manage ' + item.title} disabled={busy} onPress={() => Alert.alert(item.title, 'Manage conversation', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Rename', onPress: () => { setRenaming(item); setTitleDraft(item.title === 'New conversation' ? '' : item.title); setRenameError(''); } },
+          { text: 'Delete', style: 'destructive', onPress: () => remove(item) }
+        ])} />
       </View>}
       ListFooterComponent={next !== null ? <Button title="Load more" disabled={busy} onPress={() => void load(next)} /> : undefined}
     />
@@ -144,7 +147,7 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
     <Text style={styles.subheading} accessibilityRole="header">Your day</Text>
     <NavRow title="Daily briefing" detail="Review scheduled summaries" onPress={() => navigation.navigate('Briefings')} />
     <NavRow title="Gmail" detail="Search and analyze approved email previews" onPress={() => navigation.navigate('Gmail')} />
-    <NavRow title="Calendar" detail="View upcoming events, read-only" onPress={() => navigation.navigate('Calendar')} />
+    <NavRow title="Calendar" detail="View events and manage optional creation access" onPress={() => navigation.navigate('Calendar')} />
     <Text style={styles.subheading} accessibilityRole="header">Job search</Text>
     <NavRow title="Discover jobs" detail="Explore permitted public job boards" onPress={() => navigation.navigate('JobDiscovery')} />
     <NavRow title="Job monitoring" detail="Configure scheduled discovery" onPress={() => navigation.navigate('JobMonitoring')} />
@@ -163,7 +166,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
     <NavRow title="Saved memory" detail="Search, edit or delete your memories" onPress={() => navigation.navigate('Memory')} />
     <NavRow title="Approvals" detail="Review and control proposed actions" onPress={() => navigation.navigate('Approvals')} />
     <NavRow title="Gmail connection" detail="Manage read-only Google access" onPress={() => navigation.navigate('Gmail')} />
-    <NavRow title="Calendar connection" detail="Manage read-only Calendar access" onPress={() => navigation.navigate('Calendar')} />
+    <NavRow title="Calendar connection" detail="Manage Calendar access" onPress={() => navigation.navigate('Calendar')} />
     <Button tone="danger" title="Sign out" onPress={() => Alert.alert('Sign out?', 'This clears the local session and requests server revocation.', [
       { text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => void logout() }
     ])} />
@@ -175,7 +178,18 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [messages, setMessages] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [showOptions, setShowOptions] = useState(false);
+  const [overlap, setOverlap] = useState(0);
+  const host = useRef<React.ComponentRef<typeof View>>(null);
+  const keyboardTop = useRef<number | null>(null);
+  const measureEpoch = useRef(0);
+  const [panel, setPanel] = useState<'options' | 'voice' | 'tools' | null>(null);
+  const [connections, setConnections] = useState<string[]>([]);
+  const measure = useCallback(() => {
+    const epoch = ++measureEpoch.current;
+    host.current?.measureInWindow((_x, y, _width, height) => {
+      if (epoch === measureEpoch.current) setOverlap(keyboardOverlap(y, height, keyboardTop.current));
+    });
+  }, []);
   const [sending, setSending] = useState(false);
   const followEnd = useRef(true);
   const [next, setNext] = useState<number | null>(null);
@@ -186,13 +200,18 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
-  const [commandTool, setCommandTool] = useState<'gmail' | 'calendar' | 'jobs' | 'briefing' | null>(null);
   const voiceGeneration = useRef(0);
   const focused = useRef(false);
   useFocusEffect(useCallback(() => {
     focused.current = true;
-    const keyboardShow = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
-    const keyboardHide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    const updateKeyboard = (top: number | null) => {
+      keyboardTop.current = top; setKeyboardOpen(top !== null);
+      if (top === null) { measureEpoch.current++; setOverlap(0); }
+      else measure();
+    };
+    updateKeyboard(Keyboard.metrics()?.screenY ?? null);
+    const keyboardShow = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidShow', event => updateKeyboard(event.endCoordinates.screenY));
+    const keyboardHide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => updateKeyboard(null));
     const unsubscribe = voice.subscribe(setVoiceState);
     const appState = AppState.addEventListener('change', state => {
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
@@ -201,8 +220,13 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; keyboardShow.remove(); keyboardHide.remove(); setKeyboardOpen(false); unsubscribe(); appState.remove(); void voice.cancel(); };
-  }, [id]));
+    return () => { focused.current = false; voiceGeneration.current++; keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); unsubscribe(); appState.remove(); void voice.cancel(); };
+  }, [id, measure]));
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void api.getConversation(id).then(conversation => { if (active) navigation.setParams({ title: conversation.title }); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [api, id, navigation]));
   const voiceBusy = voiceState.phase !== 'idle';
   const latestResponse = messages.filter(message => message.role === 'assistant').at(-1);
   const list = useRef<FlatList<Message>>(null);
@@ -228,14 +252,13 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return;
     if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return;
-    lock.current = true; setBusy(true); setSending(true); setError(''); setCommandTool(null); followEnd.current = true;
+    lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory, allowActions };
-    setPending(input); setUseMemory(false); setAllowActions(false); setShowOptions(false);
+    setPending(input); setUseMemory(false); setAllowActions(false); setPanel(null);
     try {
       const result = await api.chat(input);
       if (result.run.status === 'completed') {
-        setCommandTool(result.run.localCommand ?? null);
         if (spoken && !result.replayed) spokenReply = result.message?.content;
       }
       if (result.run.status === 'running') { setError('Still processing. Retry to check the same request.'); }
@@ -271,81 +294,127 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       } }
     ]);
   };
-  return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
-    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
-      <FlatList style={styles.messageList} ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+  useEffect(() => {
+    if (panel !== 'tools') return;
+    let active = true;
+    setConnections([]);
+    void Promise.allSettled([api.googleStatus(), api.calendarStatus(), api.discoveryStatus(), api.briefingSettings(), api.notificationStatus()] as const).then(([g, c, j, b, n]) => {
+      if (!active) return;
+      const connection = (r: typeof g | typeof c) => r.status === 'rejected' ? 'Unavailable' : !r.value.configured ? 'Not configured' : r.value.connected ? 'Connected' : 'Not connected';
+      setConnections([connection(g), connection(c), j.status === 'fulfilled' ? (j.value.configured ? 'Available' : 'Not configured') : 'Unavailable',
+        b.status === 'fulfilled' ? (!b.value.available ? 'Unavailable' : b.value.enabled ? 'Scheduled' : 'Not scheduled') : 'Unavailable',
+        n.status === 'fulfilled' ? (n.value.enabled ? 'Backend enabled' : 'Not configured') : 'Unavailable']);
+    });
+    return () => { active = false; };
+  }, [api, panel]);
+  const openPanel = (value: 'options' | 'voice' | 'tools') => { Keyboard.dismiss(); setPanel(value); };
+  const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring') => {
+    Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
+  };
+  const chooseCommand = (value: string) => {
+    const apply = () => { if (!focused.current || lock.current || pending) return; setDraft(value); setPanel(null); };
+    if (draft.trim()) Alert.alert('Replace draft?', 'Your unsent text will be replaced by this editable example.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Replace', onPress: apply }]);
+    else apply();
+  };
+  const openListing = (url: string) => Alert.alert('Open career board?', url + '\nListing availability is not verified.', [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Open', onPress: () => {
+      if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the career board.'));
+    } }
+  ]);
+  const discardRetry = () => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { if (lock.current) return; setPending(null); setDraft(''); setHistoryReady(false); void load(); } }
+  ]);
+  return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.chatRoot}>
+    <View ref={host} collapsable={false} onLayout={measure} style={styles.chatRoot}>
+      <View style={[styles.chatBody, { paddingBottom: overlap }]}>
+      <FlatList style={styles.messageList} contentContainerStyle={styles.chatContent} ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         onLayout={() => { if (followEnd.current) list.current?.scrollToEnd({ animated: false }); }}
         onContentSizeChange={() => { if (followEnd.current) list.current?.scrollToEnd({ animated: false }); }}
         onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; followEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={64}
         renderItem={({ item }) => <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.assistant]}>
           <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text>{item.role === 'assistant' ? <MarkdownMessage content={item.content} /> : <Text selectable style={styles.message}>{item.content}</Text>}
+          {item.role === 'assistant' && officialJobLinks(item.content, item.localCommand).map((url, i) =>
+            <Button key={url} title={'Open listing ' + (i + 1)} accessibilityLabel={'Open career listing ' + (i + 1)} onPress={() => openListing(url)} />)}
+          {item.role === 'assistant' && item.localCommand && <View style={styles.row}>
+            {item.localCommand === 'gmail' && <Button title="Gmail" onPress={() => openTool('Gmail')} />}
+            {item.localCommand === 'calendar' && <Button title="Calendar" onPress={() => openTool('Calendar')} />}
+            {item.localCommand === 'jobs' && <Button title="Discover jobs" onPress={() => openTool('JobDiscovery')} />}
+            {item.localCommand === 'briefing' && <Button title="Daily briefing" onPress={() => openTool('Briefings')} />}
+            {['calendar', 'jobs', 'reminder'].includes(item.localCommand) && <Button title="Review approvals" onPress={() => openTool('Approvals')} />}
+          </View>}
         </View>}
-        ListEmptyComponent={!busy && historyReady && !error ? <Text style={styles.muted}>Start a conversation.</Text> : undefined}
-        ListFooterComponent={next !== null ? <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} /> : undefined}
+        ListEmptyComponent={!busy && historyReady && !error ? <View style={styles.chatEmpty}><Text style={styles.heading}>How can I help?</Text><Text style={styles.muted}>Ask Buddy a question, or choose a command below.</Text></View> : undefined}
+        ListFooterComponent={<View style={styles.chatFooter}>
+          {next !== null && <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} />}
+          <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
+          <Notice text={error} /><Notice text={voiceState.error} />
+          {pending && <Button title="Discard retry" disabled={busy} onPress={discardRetry} />}
+          {!historyReady && !busy && <Button title="Refresh messages" onPress={() => void load()} />}
+        </View>}
       />
-      {!keyboardOpen && <>
-      <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
-      <Notice text={error} />
-      {pending && <Button title="Discard retry" disabled={busy} onPress={() => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
-        { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { setPending(null); setDraft(''); setHistoryReady(false); void load(); } }
-      ])} />}
-      <Button title={'Options · ' + consentSummary(pending ? !!pending.useMemory : useMemory, pending ? !!pending.allowActions : allowActions)}
-        onPress={() => setShowOptions(true)} disabled={busy || voiceBusy} />
-      <Modal visible={showOptions} animationType="slide" onRequestClose={() => setShowOptions(false)}>
-        <SafeAreaProvider>
-        <PageScroll allEdges>
-          <Text accessibilityRole="header" style={styles.heading}>Message options</Text>
-          <Text>These permissions apply only to the current message.</Text>
-          <View style={styles.options}>
-      <View style={styles.row}>
-        <Text style={{ flex: 1 }}>Use matching saved memories for this message (shared with the configured AI provider)</Text>
-        <Switch accessibilityLabel="Use saved memories for this message" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} />
+      <View style={styles.composerArea}>
+        {voiceBusy && <View style={styles.row}>
+          <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Voice working…'}</Text>
+          {voiceState.phase === 'listening' && <Button title="Finish" onPress={() => voice.stopDictation()} />}
+          <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} />
+        </View>}
+        {!keyboardOpen && !voiceBusy && <View style={styles.row}>
+          <Button title="Commands" disabled={busy || !!pending} onPress={() => openPanel('tools')} />
+          <Button title="Voice" disabled={busy} onPress={() => openPanel('voice')} />
+          <Button title="Options" disabled={busy} onPress={() => openPanel('options')} />
+        </View>}
+        <Text style={styles.consent} accessibilityLiveRegion="polite">{consentSummary(pending ? !!pending.useMemory : useMemory, pending ? !!pending.allowActions : allowActions)}</Text>
+        <View style={styles.composerRow}>
+          <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
+          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
+        </View>
       </View>
-      <View style={styles.row}>
-        <Text style={{ flex: 1 }}>Allow action proposals for this message (review required)</Text>
-        <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} />
       </View>
-      <Button title="Review approvals" disabled={busy} onPress={() => { setShowOptions(false); navigation.navigate('Approvals'); }} />
-          </View>
-          <Button tone="primary" title="Done" onPress={() => setShowOptions(false)} />
-        </PageScroll>
-        </SafeAreaProvider>
-      </Modal>
-      <Notice text={voiceState.error} />
-      {commandTool && <Button title={'Open ' + ({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Discover jobs', briefing: 'Daily briefing' }[commandTool])}
-        disabled={busy || voiceBusy} onPress={() => {
-          if (commandTool === 'gmail') navigation.navigate('Gmail');
-          else if (commandTool === 'calendar') navigation.navigate('Calendar');
-          else if (commandTool === 'jobs') navigation.navigate('JobDiscovery');
-          else navigation.navigate('Briefings');
-        }} />}
-      {commandTool === 'jobs' && <Button title="Open job monitoring" disabled={busy || voiceBusy} onPress={() => navigation.navigate('JobMonitoring')} />}
-      {(commandTool === 'calendar' || commandTool === 'jobs') && <Button title="Review approvals" disabled={busy || voiceBusy} onPress={() => navigation.navigate('Approvals')} />}
-      {!voiceBusy && <Button title="Speak to Buddy" accessibilityLabel="Speak and send a voice command" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={speakAndSend} />}
-      {voiceBusy && <Text accessibilityLiveRegion="polite">{voiceState.phase === 'permission' ? 'Waiting for microphone permission…' : voiceState.phase === 'listening' ? 'Listening on device…' : voiceState.phase === 'finishing' ? 'Finishing dictation…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Stopping voice…'}</Text>}
-      <View style={styles.row}>
-        {voiceState.phase === 'listening' ?
-          <Button title="Finish dictation" onPress={() => voice.stopDictation()} /> :
-          <Button title="Dictate (English)" disabled={busy || voiceBusy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
+    </View>
+    <Modal visible={panel !== null} animationType="slide" onRequestClose={() => setPanel(null)}>
+      <SafeAreaProvider><PageScroll allEdges>
+        <Text accessibilityRole="header" style={styles.heading}>{panel === 'tools' ? 'Commands & connections' : panel === 'voice' ? 'Voice' : 'Message options'}</Text>
+        {panel === 'tools' && <>
+          <Text>Choose an editable command. Nothing runs until you send it. Action proposals require opt-in in Options and approval.</Text>
+          {chatCommands.map(command => <Button key={command.label} title={command.label} onPress={() => chooseCommand(command.draft)} />)}
+          <Text accessibilityRole="header" style={styles.subheading}>Connections</Text>
+          {([{ label: 'Gmail', screen: 'Gmail' }, { label: 'Calendar', screen: 'Calendar' }, { label: 'Job sources', screen: 'JobDiscovery' }, { label: 'Daily briefing', screen: 'Briefings' }, { label: 'Push notifications', screen: 'Notifications' }] as const).map((item, i) =>
+            <NavRow key={item.screen} title={item.label} detail={connections[i] ?? 'Checking…'} onPress={() => openTool(item.screen)} />)}
+          <Button title="Job monitoring" onPress={() => openTool('JobMonitoring')} />
+          <Button title="Review approvals" onPress={() => openTool('Approvals')} />
+        </>}
+        {panel === 'voice' && <>
+          <Button title="Speak and send" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={() => { setPanel(null); speakAndSend(); }} />
+          <Button title="Dictate (English)" disabled={busy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
             if (!focused.current || lock.current || pending) return;
-            void voice.dictate(text => { if (focused.current) setDraft(old => appendDictation(old, text)); });
-          }} />}
-        {voiceBusy ? <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} /> :
+            const generation = voiceGeneration.current;
+            setPanel(null);
+            void voice.dictate(text => { if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') setDraft(old => appendDictation(old, text)); });
+          }} />
           <Button title="Read latest reply" disabled={busy || !latestResponse || next !== null} onPress={() => {
             if (!latestResponse) return;
+            const generation = voiceGeneration.current;
+            setPanel(null);
             Alert.alert('Read reply aloud?', 'Your device speech engine may use network processing. Private text may be audible to others. Only the first ' + MAX_READ_ALOUD + ' characters (or the device limit) are read.', [
               { text: 'Cancel', style: 'cancel' },
-              { text: 'Read aloud', onPress: () => { if (focused.current && !lock.current) void voice.speak(latestResponse.content); } }
+              { text: 'Read aloud', onPress: () => { if (focused.current && !lock.current && generation === voiceGeneration.current && AppState.currentState === 'active') void voice.speak(latestResponse.content); } }
             ]);
-          }} />}
-      </View>
-      </>}
-      <View style={styles.composerRow}>
-      <TextInput style={[styles.input, styles.composer]} onFocus={() => setKeyboardOpen(true)} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
-      <Button tone="primary" title={pending ? 'Retry same request' : 'Send'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); setKeyboardOpen(false); void send(); }} />
-      </View>
-      {!keyboardOpen && <Button title="Refresh messages" disabled={busy || voiceBusy} onPress={() => void load()} />}
-    </KeyboardAvoidingView>
+          }} />
+        </>}
+        {panel === 'options' && <>
+          <Text>Permissions apply to this message only.</Text>
+          <View style={styles.options}>
+            <View style={styles.row}><Text style={{ flex: 1 }}>Use matching saved memories (shared with the configured AI provider)</Text>
+              <Switch accessibilityLabel="Use saved memories for this message" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} /></View>
+            <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (review required)</Text>
+              <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} /></View>
+          </View>
+          <Button title="Review approvals" onPress={() => openTool('Approvals')} />
+          <Button title="Refresh messages" disabled={busy} onPress={() => { setPanel(null); void load(); }} />
+        </>}
+        <Button tone="primary" title="Done" onPress={() => setPanel(null)} />
+      </PageScroll></SafeAreaProvider>
+    </Modal>
   </SafeAreaView>;
 }
 
@@ -415,7 +484,7 @@ export default function App() {
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
           <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Chat" options={({ route }) => ({ title: route.params.title })}>{props => <Chat {...props} api={api} />}</Stack.Screen>
+          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}
   </SafeAreaProvider>;
@@ -425,7 +494,13 @@ const styles = StyleSheet.create({
   screen: { flex: 1, padding: 16, backgroundColor: palette.background, gap: 12 },
   center: { flex: 1, backgroundColor: palette.background, justifyContent: 'center', padding: 24, gap: 12 },
   auth: { flexGrow: 1, justifyContent: 'center', padding: 24, gap: 12, maxWidth: 560, width: '100%', alignSelf: 'center' },
-  fill: { flex: 1, gap: 8 },
+  chatRoot: { flex: 1, backgroundColor: palette.background },
+  chatBody: { flex: 1, minHeight: 0 },
+  chatContent: { padding: 12, gap: 6, flexGrow: 1 },
+  chatEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  chatFooter: { gap: 8 },
+  composerArea: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, flexShrink: 0, backgroundColor: palette.surface, borderTopWidth: 1, borderColor: palette.border },
+  consent: { fontSize: 12, color: palette.muted, lineHeight: 16 },
   homeHeader: { gap: 12, paddingBottom: 12 },
   listContent: { paddingBottom: 24, gap: 8 },
   flexItem: { flex: 1, minWidth: 100 },
@@ -442,7 +517,7 @@ const styles = StyleSheet.create({
   messageList: { flex: 1, minHeight: 0 },
   composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, flexShrink: 0 },
   listTitle: { flex: 1, minWidth: 120, paddingVertical: 16, color: palette.ink, fontSize: 16, fontWeight: '600' },
-  bubble: { marginVertical: 4, padding: 14, borderRadius: 16, maxWidth: '90%', borderWidth: 1, borderColor: palette.border },
+  bubble: { gap: 6, marginVertical: 4, padding: 14, borderRadius: 16, maxWidth: '90%', borderWidth: 1, borderColor: palette.border },
   user: { backgroundColor: palette.primarySoft, alignSelf: 'flex-end' },
   assistant: { backgroundColor: palette.surface, alignSelf: 'flex-start' },
   role: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4 },
