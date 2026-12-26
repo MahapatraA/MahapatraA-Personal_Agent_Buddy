@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { monitorActionInput } from '../monitoring/types';
 import { eventInput } from '../integrations/calendar/event';
 
 export const memoryActionInput = z.strictObject({
@@ -10,7 +11,8 @@ export const reminderActionInput = z.strictObject({ scheduledAt: z.iso.datetime(
 export const actionSchema = z.discriminatedUnion('kind', [
   memoryActionInput.extend({ kind: z.literal('memory_store') }),
   reminderActionInput.extend({ kind: z.literal('schedule_reminder') }),
-  eventInput.extend({ kind: z.literal('calendar_create') })
+  eventInput.extend({ kind: z.literal('calendar_create') }),
+  monitorActionInput.extend({ kind: z.literal('job_monitor_configure') })
 ]);
 export type ApprovalAction = z.infer<typeof actionSchema>;
 export type ApprovalKind = ApprovalAction['kind'];
@@ -21,10 +23,11 @@ export function parseAction(kind: string, input: unknown): ApprovalAction {
     return { kind, scheduledAt: new Date(scheduledAt).toISOString() };
   }
   if (kind === 'calendar_create') return { kind, ...eventInput.parse(input) };
+  if (kind === 'job_monitor_configure') return { kind, ...monitorActionInput.parse(input) };
   throw new Error('Unsupported approval action.');
 }
 export function actionFingerprint(id: string, userId: string, runId: string, action: ApprovalAction) {
   // Fixed field order survives JSONB key reordering; the random approval ID binds this exact preview.
   return createHash('sha256').update(JSON.stringify(['buddy-approval-v1', id, userId, runId, action.kind,
-    ...(action.kind === 'memory_store' ? [action.title, action.content] : action.kind === 'calendar_create' ? [action.title, action.start, action.end, action.timezone, action.reminderMinutes, action.connectionId] : [action.scheduledAt])])).digest('hex');
+    ...(action.kind === 'memory_store' ? [action.title, action.content] : action.kind === 'calendar_create' ? [action.title, action.start, action.end, action.timezone, action.reminderMinutes, action.connectionId] : action.kind === 'job_monitor_configure' ? [action.query, action.location, action.time, action.timezone, action.push, action.sourceFingerprint, action.sources.map(s => [s.provider, s.board, s.company])] : [action.scheduledAt])])).digest('hex');
 }

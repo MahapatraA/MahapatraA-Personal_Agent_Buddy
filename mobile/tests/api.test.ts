@@ -310,6 +310,19 @@ describe('Google Calendar', () => {
 });
 
 describe('job discovery API', () => {
+  it('checks an owner-scoped saved job without accepting a caller-provided URL', async () => {
+    const key = 'greenhouse:example:123', observedAt = '2031-01-01T00:00:00.000Z';
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/job-discovery/verify');
+      expect(JSON.parse(String(init?.body))).toEqual({ key });
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      return json({ status: 'observed', observedAt });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.verifyJob(key)).toEqual({ status: 'observed', observedAt });
+  });
+
   const posting = { provider: 'greenhouse', board: 'example', company: 'Example', key: 'greenhouse:example:123', title: 'Engineer', location: 'Remote',
     url: 'https://job-boards.greenhouse.io/example/jobs/123', observedAt: '2031-01-01T00:00:00.000Z' };
   const response = { items: [posting], sources: [{ provider: 'greenhouse', board: 'example', company: 'Example', status: 'available' }], truncated: false, newCount: 1, storageFull: false, notification: 'not_requested' };

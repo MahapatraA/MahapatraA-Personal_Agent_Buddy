@@ -37,8 +37,8 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
   ]);
   const last = status?.lastRun;
   return <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-    <Text>Check configured career boards once a day. New matching postings are saved to discovery history; notifications are optional.</Text>
-    {status && <Text>{status.enabled ? status.needsConsent ? 'Paused: source list changed; review and authorize again.' : status.available ? 'Monitoring enabled' : 'Monitoring configured; background service unavailable.' : 'Monitoring disabled'}</Text>}
+    <Text>Check configured career boards once a day using ranked role and location matching. New matching postings are saved to discovery history; notifications are optional.</Text>
+    {status && <Text>{status.enabled ? status.needsConsent ? 'Paused: sources or matching rules changed; review and authorize again.' : status.available ? 'Monitoring enabled' : 'Monitoring configured; background service unavailable.' : 'Monitoring disabled'}</Text>}
     {status && !status.available && <Text>Job sources or background scheduling are unavailable.</Text>}
     {!!status?.sources.length && <Text>Boards: {status.sources.map(s => s.company + ' (' + s.provider + ')').join(', ')}</Text>}
     <TextInput style={styles.input} accessibilityLabel="Job title or company" placeholder="Job title or company" maxLength={100} value={query} onChangeText={setQuery} editable={!busy} />

@@ -5,7 +5,10 @@ import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { DiscoveryService } from '../discovery/service';
 import { BriefingRepository } from '../briefings/repository';
-import { searchSchema } from '../discovery/source';
+import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
+import { MonitoringRepository } from '../monitoring/repository';
+import { sourceFingerprint } from '../monitoring/types';
+import { jobsConfig } from '../jobs/config';
 import { withAbort } from './abort';
 import { eventRequest, parseEventRequest } from '../integrations/calendar/event';
 import { ApprovalRepository } from '../approvals/repository';
@@ -15,7 +18,7 @@ import { eq } from 'drizzle-orm';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing';
 export type LocalCommand = { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
-  { kind: 'jobs'; query: string; location: string } | { kind: 'jobs'; query: null };
+  { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
 
@@ -35,14 +38,14 @@ export function classifyCommand(message: string): LocalCommand | null {
     return { kind: 'calendar' };
   if (/^(?:please )?(?:(?:show|read|give me|open|check) (?:my )?(?:latest |daily )?briefing|brief me(?: on my day)?)$/i.test(text))
     return { kind: 'briefing' };
+  if (/^(?:please )?(?:(?:show|check|read) (?:my )?job monitoring(?: status)?|(?:show|read) (?:my )?latest job alerts)$/i.test(text)) return { kind: 'jobs', query: null, monitorStatus: true };
+  if (/^(?:please )?(?:monitor|track|check for) .+\bjobs?\b/i.test(text)) return { kind: 'jobs', query: null, monitor: text };
   const job = /^(?:please )?(?:search|find|look for|show)(?: me)?(?: for)? (?:newly listed |new listed |new |latest |recent )?(?:jobs? (?:for|of) (.+)|(.+?) jobs?(?: in (.+))?)$/i.exec(text);
   if (job) {
     const role = job[1] ?? job[2];
     const [query, location = ''] = job[1] ? role.split(/\s+in\s+/i, 2) : [role, job[3] ?? ''];
-    // No URLs, multiple instructions, or arbitrary external source parameters.
-    const validField = (s: string) => /^[\p{L}\p{N} .+#&()/,-]{0,100}$/u.test(s) && !/\b(?:and then|then|send|apply|submit|ignore|delete|password)\b/i.test(s);
-    const parsed = searchSchema.safeParse({ query, location, notify: false, consent: true });
-    if (parsed.success && validField(query) && validField(location)) return { kind: 'jobs', query: parsed.data.query, location: parsed.data.location };
+    const fields = parseJobFields(query, location);
+    if (fields) return { kind: 'jobs', ...fields, ...(/^(?:please )?(?:search|find|look for|show)(?: me)?(?: for)? (?:newly listed|new listed|new|latest|recent) /i.test(text) ? { newOnly: true } : {}) };
     return null;
   }
   if (/^(?:please )?(?:search|find|show)(?: me)?(?: for)? (?:newly listed |new listed |new |latest |recent )?jobs?$/i.test(text)) return { kind: 'jobs', query: null };
@@ -52,7 +55,9 @@ export function classifyCommand(message: string): LocalCommand | null {
 type Dependencies = {
   gmail: Pick<GoogleService, 'status'>;
   calendar: Pick<CalendarService, 'status' | 'list'>;
-  jobs: Pick<DiscoveryService, 'status' | 'preview'>;
+  jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
+  monitoring: Pick<MonitoringRepository, 'settings'>;
+  jobsEnabled: () => boolean;
   briefings: Pick<BriefingRepository, 'list' | 'settings'>;
   digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
@@ -65,7 +70,7 @@ export class CommandRouter {
   private readonly dependencies: Dependencies;
   constructor(dependencies: Partial<Dependencies> = {}) {
     this.dependencies = { gmail: new GoogleService(), calendar: new CalendarService(), jobs: new DiscoveryService(),
-      briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), approvals: new ApprovalRepository(),
+      monitoring: new MonitoringRepository(), jobsEnabled: () => !!jobsConfig(), briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), approvals: new ApprovalRepository(),
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean }): Promise<string> {
@@ -116,19 +121,47 @@ export class CommandRouter {
               'Read-only; event data was not sent to the AI provider.'].join('\n');
           }
           case 'jobs': {
+            if (command.query === null && command.monitorStatus) {
+              const settings = await this.dependencies.monitoring.settings(userId);
+              if (!settings.enabled) return 'Job monitoring is disabled. Open Job monitoring in Tools to configure it.';
+              const configured = jobs.status();
+              const active = configured.configured && this.dependencies.jobsEnabled() && settings.sourceFingerprint === sourceFingerprint(configured.sources);
+              return ['Job monitoring: ' + (active ? 'enabled' : 'paused; check configuration or authorize current boards and matching rules again'),
+                'Role: ' + settings.query + ' | Location: ' + (settings.location || 'Any'),
+                'Daily at ' + settings.time + ' (' + settings.timezone + ')',
+                'Notifications: ' + (settings.push ? 'generic push enabled' : 'off'),
+                ...(settings.lastRun ? ['Last search: ' + settings.lastRun.completedAt + ' — ' + settings.lastRun.newCount + ' newly saved.', ...settings.lastRun.sources.map(s => clean(s.company) + ': ' + s.status), 'Notification: ' + settings.lastRun.notification] : ['No completed search yet.']),
+                'Open Job monitoring or Discover jobs for details. No search was started.'].join('\n');
+            }
+            if (command.query === null && command.monitor) {
+              if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No monitoring schedule was changed.';
+              const fields = parseMonitorRequest(command.monitor);
+              if (!fields) return 'Say “Monitor backend engineer jobs in Bengaluru daily at 08:00 and notify me.” Omit “and notify me” to disable notifications. No schedule was changed.';
+              const configured = jobs.status();
+              if (!configured.configured || !this.dependencies.jobsEnabled()) return 'Job sources or background scheduling are unavailable.';
+              const timezone = (await briefings.settings(userId)).timezone;
+              signal.throwIfAborted();
+              await this.dependencies.approvals.propose(userId, run.id, 'job-monitor', 'job_monitor_configure', {
+                ...fields, timezone, sourceFingerprint: sourceFingerprint(configured.sources), sources: configured.sources
+              });
+              return 'Daily monitoring proposal: ' + fields.query + ' | ' + (fields.location || 'Any location') + ' at ' + fields.time + ' (' + timezone + '). ' +
+                (fields.push ? 'Generic push for newly saved matches. ' : 'No push. ') +
+                'Boards: ' + configured.sources.map(s => clean(s.company)).join(', ') + '. Review in Approvals; this replaces the existing schedule only after approval. No schedule was changed.';
+            }
             if (command.query === null) return 'Tell me a role and optional location, for example: Find software engineer jobs in Bengaluru.';
             if (!jobs.status().configured) return 'Job sources are not configured on the backend. Open Discover jobs in Tools.';
             signal.throwIfAborted();
-            const result = await jobs.preview({ query: command.query, location: command.location });
+            const filters = { query: command.query, location: command.location };
+            const result = command.newOnly ? await jobs.previewNew(userId, filters) : await jobs.preview(filters);
             if (result.sources.length && result.sources.every(source => source.status === 'unavailable')) {
               return 'Configured job boards could not be reached. No reliable search results are available. Try again later.';
             }
             const partial = result.truncated || result.sources.some(source => source.status !== 'available');
             const lines = result.items.slice(0, 5).map(job => '- ' + clean(job.title) + ' — ' + clean(job.company) + ' (' + clean(job.location) + ')\n  ' + job.url);
-            return ['Matching public career-board listings (up to five):', ...lines,
+            return [command.newOnly ? 'Matches not in your retained saved history (up to five):' : 'Matching public career-board listings (up to five):', ...lines,
               ...(lines.length ? [] : ['No matches returned from the configured sources.']),
               ...(partial || result.items.length > 5 ? ['Results are limited or some sources were unavailable.'] : []),
-              'Listings were observed through configured boards; publication dates and continued availability are not verified. Open Discover jobs to save matches. No applications or notifications were sent.'].join('\n');
+              'Ranked by local role/location relevance. Listings were observed through configured boards; publication dates and continued availability are not verified. A new-to-history match may be an older posting. Open Discover jobs to save matches. No applications or notifications were sent.'].join('\n');
           }
           case 'briefing': {
             const [latest] = await briefings.list(userId);

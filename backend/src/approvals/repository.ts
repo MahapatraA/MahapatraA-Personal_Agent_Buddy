@@ -5,6 +5,9 @@ import { approvals, agentRuns, conversations, users, calendarConnections } from 
 import { HttpError } from '../errors/http-error';
 import { createMemoryInTransaction } from '../memory/repository';
 import { createReminderInTransaction } from '../jobs/repository';
+import { configureMonitoringInTransaction } from '../monitoring/repository';
+import { sourceFingerprint } from '../monitoring/types';
+import { discoveryConfig } from '../discovery/source';
 import { jobsConfig } from '../jobs/config';
 import { CalendarService } from '../integrations/calendar/service';
 import { calendarWritesEnabled } from '../integrations/calendar/config';
@@ -42,7 +45,13 @@ function validateSchedule(action: ApprovalAction, now: Date, enabled: () => bool
 }
 export class ApprovalRepository {
   constructor(private readonly database: () => Database = getDatabase, private readonly jobsEnabled = () => !!jobsConfig(),
-    private readonly calendar = new CalendarService(database), private readonly writesEnabled = calendarWritesEnabled) {}
+    private readonly calendar = new CalendarService(database), private readonly writesEnabled = calendarWritesEnabled, private readonly jobSources = discoveryConfig) {}
+  private validateMonitor(action: ApprovalAction) {
+    if (action.kind !== 'job_monitor_configure') return;
+    const sources = this.jobSources();
+    if (!this.jobsEnabled() || !sources.length || action.sourceFingerprint !== sourceFingerprint(sources) ||
+        action.sourceFingerprint !== sourceFingerprint(action.sources)) throw conflict();
+  }
   async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date()) {
     const action = parseAction(name, input);
     validateSchedule(action, now, this.jobsEnabled);
@@ -55,6 +64,7 @@ export class ApprovalRepository {
         const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
         if (!this.writesEnabled() || !connection?.writeAccess || connection.connectionId !== action.connectionId) throw conflict();
       }
+      this.validateMonitor(action);
       await expire(tx, now, userId);
       const [existing] = await tx.select().from(approvals).where(and(eq(approvals.runId, runId), eq(approvals.callId, callId)));
       if (existing) {
@@ -123,6 +133,11 @@ export class ApprovalRepository {
         const resultId = await tx.transaction(async actionTx => {
           validateSchedule(action, now, this.jobsEnabled);
           if (action.kind === 'memory_store') return (await createMemoryInTransaction(actionTx, userId, { title: action.title, content: action.content })).id;
+          if (action.kind === 'job_monitor_configure') {
+            this.validateMonitor(action);
+            const { kind: _kind, sources: _sources, ...input } = action;
+            return (await configureMonitoringInTransaction(actionTx, userId, input, now, id)).revision;
+          }
           return (await createReminderInTransaction(actionTx, userId, id, new Date(action.scheduledAt), now)).id;
         });
         return finish('executed', resultId);
