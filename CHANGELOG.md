@@ -6,12 +6,12 @@ First feature-frozen candidate for Buddy.
 
 - Backend: PostgreSQL/Drizzle migrations, session-based JWT authentication, provider-independent bounded agent, persistent conversations and chat lifecycle streaming.
 - Mobile: Expo/React Native authentication, conversations, tools and settings, accessible controls, explicit consent, reviewed voice dictation and read-aloud.
-- Integrations: read-only Google Gmail/Calendar, separately consented email intelligence, optional FCM generic notifications.
+- Integrations: read-only Gmail and Calendar access, separately consented email intelligence, optional approval-controlled Calendar event creation and FCM generic notifications.
 - Automation: durable PostgreSQL job state, Redis/BullMQ workers, daily briefings, job discovery and opt-in monitoring.
 - Safety: controlled memory, explicit approval of supported actions, private application drafts and manual external application handoff.
 - Operations: structured redacted logging, metrics, security hardening, integration/E2E tests, Docker deployment and release verification.
 
-Gmail/calendar writes, auto-submission, autonomous browsing and automatic memory extraction are not in V1. Physical-device, live-provider and public-service deployment checks remain release gates. License and repository visibility remain owner decisions. See [RELEASE.md](RELEASE.md).
+Gmail writing/sending, unrestricted Calendar changes, unrestricted application submission, autonomous browsing and automatic memory extraction are not in V1. The optional supported submission path requires explicit approval and employer authorization; it is disabled pending live sandbox verification. Physical-device, live-provider and public-service deployment checks remain release gates. License and repository visibility remain owner decisions. See [RELEASE.md](RELEASE.md).
 
 ### M25 follow-up
 
@@ -24,3 +24,14 @@ Gmail/calendar writes, auto-submission, autonomous browsing and automatic memory
 - Added staging session/capability verification and opt-in synthetic live provider checks with cleanup.
 - Hardened iOS transport metadata and disabled Android application backup; CI checks generated native metadata.
 - Added device acceptance guide; external provider and physical-device results remain pending.
+
+
+### M27 follow-up
+
+- M27.1–M27.2: first-message conversation titles, keyboard-aware chat, native text Markdown and explicit local typed/voice command routing.
+- M27.3–M27.5: bounded private Gmail digests; Calendar event/reminder proposals; ranked official-board job discovery and opt-in monitoring.
+- M27.6: fact-grounded resume tailoring and separately gated, review-controlled application submission support for an authorized employer endpoint.
+- M27.7: custom multi-slot daily briefings, consented in-app voice invitations and interactive follow-ups, compact unified conversation controls and local generic reminder proposals.
+- M27.8: Android Firebase client configuration preflight, cross-account notification lifecycle fencing, local-agent Compose/staging smoke (no model call or external action), updated release scope and final acceptance procedure.
+
+Version remains RC.1 until the required acceptance checks and maintainer release decision.

@@ -34,6 +34,7 @@ for (let i = 0; i < 40; i++) {
 }
 assert.ok(finished, 'worker did not process the synthetic reminder');
 await call('/api/auth/logout', 200, 'POST', { refreshToken: account.refreshToken });
-const staging = await verifyStaging({ origin: origin.origin, ...fixture, allowLoopback: true });
+const staging = await verifyStaging({ origin: origin.origin, ...fixture, allowLoopback: true, live: { localAgent: true } });
 assert.ok(staging.passed.includes('session logout and revocation'));
+assert.ok(staging.passed.includes('local agent, zero provider use, title, action consent, replay and rejection'));
 console.log('Compose API, database, authentication, Redis worker and staging verifier smoke passed.');

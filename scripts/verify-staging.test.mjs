@@ -67,3 +67,36 @@ test('failed provider call still cleans the fixture conversation and revokes the
   assert.ok(m.calls.some(c => c.method === 'DELETE'));
   assert.equal(m.calls.at(-1).path, '/api/auth/me');
 });
+
+test('local agent smoke tests consent, exact replay, provenance, title and rejection without scheduling', async () => {
+  const m = mock(), calls = [], history = [], approvals = [];
+  const approvalId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const fetcher = async (url, init) => {
+    const path = url.pathname, body = init.body && JSON.parse(init.body);
+    calls.push({ path, method: init.method, body });
+    if (path === '/api/chat') {
+      const replayed = history.some(h => h.requestId === body.requestId);
+      const id = body.allowActions ? run : owner;
+      if (!replayed) {
+        history.push({ requestId: body.requestId, role: 'user' }, { role: 'assistant', localCommand: 'reminder' });
+        if (body.allowActions) approvals.push({ id: approvalId, runId: id, kind: 'schedule_reminder', status: 'pending',
+          fingerprint: 'a'.repeat(64), payload: { kind: 'schedule_reminder', scheduledAt: new Date(Date.now() + 1800000).toISOString() } });
+      }
+      return json({ run: { id, status: 'completed', localCommand: 'reminder', providerCalls: 0, inputTokens: 0, outputTokens: 0 }, message: { role: 'assistant' }, replayed });
+    }
+    if (path === '/api/approvals') return json({ items: approvals });
+    if (path.endsWith('/reject')) {
+      assert.equal(body.fingerprint, 'a'.repeat(64)); assert.equal(body.consent, true);
+      approvals[0].status = 'rejected'; return json(approvals[0]);
+    }
+    if (path === '/api/conversations/' + conversation && init.method === 'GET') return json({ title: 'Remind me in 30 minutes' });
+    if (path.endsWith('/messages') && path.includes('/conversations/')) return json({ items: history });
+    return m.fetcher(url, init);
+  };
+  const result = await verifyStaging({ ...config, live: { localAgent: true } }, fetcher);
+  assert.ok(result.passed.includes('local agent, zero provider use, title, action consent, replay and rejection'));
+  assert.equal(approvals[0].status, 'rejected');
+  assert.ok(!calls.some(c => c.path.endsWith('/approve') || c.path === '/api/jobs' && c.method === 'POST'));
+  assert.equal(calls.filter(c => c.path === '/api/chat').length, 3);
+  assert.ok(calls.some(c => c.method === 'DELETE'));
+});

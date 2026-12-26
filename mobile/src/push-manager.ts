@@ -21,16 +21,17 @@ export interface PushNative {
   subscribe(refresh: () => void, message: (event?: PushEvent) => void): () => void;
 }
 
+// Native Firebase has one token and one owner on the device; serialize across account managers.
+const nativeQueues = new WeakMap<PushNative, Promise<unknown>>();
 export class PushManager {
-  private tail: Promise<unknown> = Promise.resolve();
   private unsubscribe?: () => void;
   private closed = false;
   constructor(private readonly api: PushApi, private readonly storage: PushStorage, private readonly native: PushNative,
     private readonly userId: string, private readonly message: (event?: PushEvent) => void) {}
 
   private queue<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(work, work);
-    this.tail = run.catch(() => undefined);
+    const run = (nativeQueues.get(this.native) ?? Promise.resolve()).then(work, work);
+    nativeQueues.set(this.native, run.catch(() => undefined));
     return run;
   }
   private watch() {
@@ -43,18 +44,29 @@ export class PushManager {
     const enabled = (await this.api.notificationStatus()).enabled;
     const available = this.native.available();
     const optedIn = await this.storage.owner() === this.userId;
-    const registered = enabled && optedIn && (await this.api.notificationRegistration(await this.storage.installationId())).registered;
+    const registered = !this.closed && enabled && available && optedIn && (await this.api.notificationRegistration(await this.storage.installationId())).registered;
     return { enabled, available, optedIn, registered };
   }
   enable() { return this.queue(async () => {
     if (this.closed || !(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('Notifications require a configured native Firebase build and backend.');
+    if (this.closed) throw Error('Session closed.');
     if (!await this.native.permission(true)) throw Error('Notification permission was not granted.');
+    if (this.closed) throw Error('Session closed.');
+    const owner = await this.storage.owner();
+    if (this.closed) throw Error('Session closed.');
+    if (owner !== null && owner !== this.userId) {
+      await this.native.stop();
+      await this.storage.setOwner(null);
+    }
     const id = await this.storage.installationId();
+    if (this.closed) throw Error('Session closed.');
     try {
       const token = await this.native.token();
       if (this.closed) throw Error('Session closed.');
-      await this.api.registerNotification(id, token, this.native.platform);
+      if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
+      if (this.closed) throw Error('Session closed.');
       await this.storage.setOwner(this.userId);
+      if (this.closed) throw Error('Session closed.');
       this.watch();
     } catch (e) {
       await this.disableWork().catch(() => undefined);
@@ -64,17 +76,21 @@ export class PushManager {
   sync() { return this.queue(async () => {
     if (this.closed) return;
     const owner = await this.storage.owner();
+    if (this.closed) return;
     if (owner !== this.userId) {
-      if (owner !== null) { await this.storage.setOwner(null); if (this.native.available()) await this.native.stop(); }
+      if (owner !== null) { if (this.native.available()) await this.native.stop(); await this.storage.setOwner(null); }
       return;
     }
     if (!this.native.available()) return;
     if (!(await this.api.notificationStatus()).enabled || !await this.native.permission(false)) {
       await this.disableWork(); return;
     }
+    if (this.closed) return;
+    const id = await this.storage.installationId();
+    if (this.closed) return;
     const token = await this.native.token();
     if (this.closed) return;
-    await this.api.registerNotification(await this.storage.installationId(), token, this.native.platform);
+    if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
     this.watch();
   }); }
   private async disableWork() {
@@ -86,10 +102,14 @@ export class PushManager {
     try { await this.api.removeNotification(await this.storage.installationId()); } catch { ok = false; }
     if (!ok) throw Error('Notification disable could not be fully confirmed. Retry or disable notifications in device settings.');
   }
-  disable() { return this.queue(() => this.disableWork()); }
+  disable() { return this.queue(async () => { if (!this.closed) await this.disableWork(); }); }
   test() { return this.queue(async () => {
     if (this.closed || await this.storage.owner() !== this.userId) throw Error('Enable notifications first.');
-    return this.api.testNotification(await this.storage.installationId());
+    const id = await this.storage.installationId();
+    if (this.closed) throw Error('Session closed.');
+    const result = await this.api.testNotification(id);
+    if (!result.accepted) throw Error('FCM did not confirm acceptance of the test.');
+    return result;
   }); }
   // Stop future operations immediately; authenticated logout revokes the server-side family.
   async signOut() {
