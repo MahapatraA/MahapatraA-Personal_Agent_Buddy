@@ -112,3 +112,13 @@ export class VoiceController {
     try { this.device.abort(); } catch { /* wait for inactivity check */ }
   }
 }
+
+// One-shot voice playback is authorized by the user at capture, not by model output.
+// Navigation or backgrounding invalidates that authorization even if the app returns.
+export function mayReadVoiceReply(input: {
+  authorizedGeneration: number; currentGeneration: number; focused: boolean; foreground: boolean;
+  completed: boolean; replayed: boolean; voiceIdle: boolean;
+}) {
+  return input.authorizedGeneration === input.currentGeneration && input.focused && input.foreground &&
+    input.completed && !input.replayed && input.voiceIdle;
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "agent_runs" ADD COLUMN "local_command" varchar(32);

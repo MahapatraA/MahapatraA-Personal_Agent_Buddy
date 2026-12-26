@@ -1,3 +1,4 @@
+import { classifyCommand, CommandRouter } from '../agents/commands';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
 import { jobsConfig } from '../jobs/config';
@@ -26,11 +27,12 @@ export function boundedHistory(items: Message[]) {
   return selected.map(({ role, content }) => ({ role, content }));
 }
 export class ChatService {
-  constructor(private readonly providerFactory: () => AIProvider = createAIProvider) {}
+  constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter()) {}
   async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false);
+    const command = classifyCommand(input.message);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, command?.kind ?? null);
     if (started.replayed) return started;
     const runId = started.run.id;
     const timer = startTimer();
@@ -48,22 +50,29 @@ export class ChatService {
     };
     let finish: FinishRun;
     try {
-      const approvals = new ApprovalRepository(() => db);
-      const proposalTools = input.allowActions ? ['memory_store', ...(jobsConfig() ? ['schedule_reminder'] : [])] : [];
-      const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit, (call, payload, ctx) => {
-        ctx.signal.throwIfAborted();
-        return approvals.propose(ctx.userId, ctx.runId, call.id, call.name, payload);
-      });
-      const memory = input.useMemory ? await new MemoryRepository(() => db).recall(input.userId, input.message) : [];
-      const result = await agent.run({ userId: input.userId, message: input.message, runId,
-        history: boundedHistory(started.history), memory, allowedTools: ['current_time', ...proposalTools], proposalTools, signal: input.signal });
-      finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
+      if (command) {
+        // Local tool responses are persisted in a marked run and excluded from all later LLM context.
+        toolCalls++; // One backend command dispatch, regardless of adapter availability.
+        const content = await this.commands.execute(command, input.userId, input.signal);
+        finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
+      } else {
+        const approvals = new ApprovalRepository(() => db);
+        const proposalTools = input.allowActions ? ['memory_store', ...(jobsConfig() ? ['schedule_reminder'] : [])] : [];
+        const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit, (call, payload, ctx) => {
+          ctx.signal.throwIfAborted();
+          return approvals.propose(ctx.userId, ctx.runId, call.id, call.name, payload);
+        });
+        const memory = input.useMemory ? await new MemoryRepository(() => db).recall(input.userId, input.message) : [];
+        const result = await agent.run({ userId: input.userId, message: input.message, runId,
+          history: boundedHistory(started.history), memory, allowedTools: ['current_time', ...proposalTools], proposalTools, signal: input.signal });
+        finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
+      }
     } catch (error) {
-      const code = error instanceof AgentError ? error.code : error instanceof AIProviderError && error.code === 'configuration' ? 'provider_unconfigured' : 'provider_failed';
+      const code = input.signal?.aborted ? 'cancelled' : error instanceof AgentError ? error.code : error instanceof AIProviderError && error.code === 'configuration' ? 'provider_unconfigured' : 'provider_failed';
       finish = { status: code === 'cancelled' ? 'cancelled' : 'failed', errorCode: code };
     }
     const usageKnown = providerCalls > 0 && usageReports === providerCalls;
-    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: usageKnown ? inputTokens : null, outputTokens: usageKnown ? outputTokens : null };
+    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: command ? 0 : usageKnown ? inputTokens : null, outputTokens: command ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
       const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics);

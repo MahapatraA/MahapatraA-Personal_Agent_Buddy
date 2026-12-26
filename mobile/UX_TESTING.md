@@ -39,3 +39,10 @@ Keep the app's light theme consistent with the existing Expo light setting. Nati
 - On Android with Samsung Keyboard, type multiline text; confirm composer and Send stay above the keyboard, history scrolls, and secondary controls return after dismissing it. Repeat with large system font and iOS keyboard.
 - Send the first message, return to Recent, reopen the conversation, and restart the app. Confirm the persisted title and activity timestamp. Rename it and send another message; confirm the rename survives. Verify legacy conversations receive titles after migration.
 - Send a prompt requesting headings, bold text, bullets and code. Confirm formatted, selectable text and that HTML/URLs do not launch anything. Confirm user's own message text remains literal.
+
+### M27.2 voice command regression (physical device pending)
+
+- Tap Speak to Buddy, decline the confirmation: microphone must not start. Confirm and say “Buddy, show my calendar”; verify one saved user turn and one reply, then bounded speech playback.
+- Deny microphone permission, cancel mid-speech, switch apps during recognition or response, and navigate back; no late send or unsolicited speech playback.
+- Dictate still requires manual Send; retry a lost response with the same request ID and verify no repeat tool execution or automatic replay.
+- With integrations disabled, test Gmail, Calendar, jobs and briefing commands: display truthful setup/connection guidance. With a test calendar and configured public job boards, confirm read-only results; no outbound AI receives local results or later local history. Verify relevant tool navigation button.

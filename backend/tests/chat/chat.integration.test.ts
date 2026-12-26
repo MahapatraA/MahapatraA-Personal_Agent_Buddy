@@ -5,6 +5,7 @@ import { inArray, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
+import { CommandRouter } from '../../src/agents/commands';
 import { ChatService } from '../../src/services/chat.service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
@@ -105,9 +106,9 @@ describe('M5 chat and conversations', () => {
     expect(created.body.title).toBe('New conversation');
     const id = created.body.id;
     const url = '/api/conversations/' + id;
-    const data = payload(id, 'Find   software\nengineering jobs');
+    const data = payload(id, 'Discuss   software\nengineering careers');
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).status).toBe(200);
-    expect((await request(app).get(url).set('Authorization', a.auth)).body.title).toBe('Find software engineering jobs');
+    expect((await request(app).get(url).set('Authorization', a.auth)).body.title).toBe('Discuss software engineering careers');
     expect((await request(app).patch(url).send({ title: 'Unauthorized' })).status).toBe(401);
     expect((await request(app).patch(url).set('Authorization', b.auth).send({ title: 'Unauthorized' })).status).toBe(404);
     expect((await request(app).patch(url).set('Authorization', a.auth).send({ title: ' ' })).status).toBe(400);
@@ -119,6 +120,32 @@ describe('M5 chat and conversations', () => {
     const custom = await conversation(app, a.auth);
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(custom))).status).toBe(200);
     expect((await request(app).get('/api/conversations/' + custom).set('Authorization', a.auth)).body.title).toBe('Test conversation');
+  });
+
+  it('persists local command results, replays without tool execution and excludes private turns from model history', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const calendar = {
+      status: vi.fn().mockResolvedValue({ configured: true, connected: true }),
+      list: vi.fn().mockResolvedValue({ items: [{ id: 'secret-id', title: 'Private interview', start: '2031-01-01T12:00:00Z', end: '2031-01-01T13:00:00Z', allDay: false }], nextPageToken: null })
+    };
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ calendar })));
+    const a = await account(app), b = await account(app);
+    const id = await conversation(app, a.auth);
+    const data = payload(id, 'Buddy show my calendar');
+    expect((await request(app).post('/api/chat').set('Authorization', b.auth).send(data)).status).toBe(404);
+    expect(calendar.list).not.toHaveBeenCalled();
+    const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(data);
+    expect(result.status).toBe(200);
+    expect(result.body.run).toMatchObject({ localCommand: 'calendar', providerCalls: 0, toolCalls: 1, inputTokens: 0, outputTokens: 0, status: 'completed' });
+    expect(result.body.message.content).toContain('Private interview');
+    expect(calendar.list.mock.calls[0][0]).toBe(a.userId);
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).body.replayed).toBe(true);
+    expect(calendar.list).toHaveBeenCalledOnce();
+    expect(generate).not.toHaveBeenCalled();
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke'))).status).toBe(200);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Private interview');
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Buddy show my calendar');
   });
 
   it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {
