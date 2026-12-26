@@ -6,6 +6,8 @@
 
 See [CHANGELOG.md](CHANGELOG.md). The frozen candidate includes private Gmail digests, local voice/typed command routing, multi-slot briefings, explicit Calendar event creation with reminders, public-board job discovery/monitoring, and fact-grounded application drafting. Calendar creation and the supported employer-authorized submission path remain separately gated and approval-controlled. The latter is deliberately disabled until authorized sandbox verification; manual browser handoff remains available. Gmail writing/sending, unrestricted Calendar mutations, arbitrary browser automation, unsolicited application submission, automatic memory extraction and unrestricted agent tools are out of scope. Keep optional integrations disabled until their applicable gates pass.
 
+**M28.1:** Android contact dialing is an optional extension to the candidate, requiring a new native build, Contacts permission review and the [device checklist](mobile/UX_TESTING.md#m281-device-contact-dialing). It opens the system dialer, not direct/automatic calls.
+
 **M27.8:** verify the updated candidate, not the original M24 build. Follow the [final integration checklist](LIVE_TESTING.md#m278--final-integration-and-single-rebuild). A valid configuration, passing mock tests or a successful bundle is not live-provider/device evidence.
 
 ## Repository and CI gates
