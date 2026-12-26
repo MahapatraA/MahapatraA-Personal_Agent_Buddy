@@ -365,6 +365,25 @@ describe('application assistant API', () => {
     expect((await f.api.approveApplication(draft.id, draft.revision, token)).url).toBe(job.url);
     expect(f.fetcher.mock.calls.some(([url]) => String(url).endsWith('/submitted'))).toBe(false);
   });
+  it('reviews exact API payload and submits only with explicit approval', async () => {
+    const contact = { firstName: 'A', lastName: 'Tester', email: 'test@example.org', phone: '' };
+    const payload = { first_name: 'A', last_name:'Tester', email:contact.email, resume_text:'Built an API' };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      const body = JSON.parse(String(init?.body));
+      if (path.endsWith('/submission-review')) {
+        expect(body).toEqual({revision:requestId,contact,consent:true});
+        return json({draft,token,expiresAt:job.observedAt,payload});
+      }
+      expect(path).toBe('/api/applications/' + draft.id + '/submit');
+      expect(body).toEqual({revision:requestId,token,contact,consent:true,notPreviouslySubmitted:true});
+      return json({...draft,status:'submission_accepted'});
+    });
+    await f.api.signIn(user.email,'password');
+    expect((await f.api.reviewSubmission(draft.id,draft.revision,contact)).payload).toEqual(payload);
+    expect(f.fetcher.mock.calls.some(([url])=>String(url).endsWith('/submit'))).toBe(false);
+    expect((await f.api.submitApplication(draft.id,draft.revision,token,contact)).status).toBe('submission_accepted');
+  });
   it('rejects altered or untrusted handoff URLs', async () => {
     const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({ draft: { ...draft, status: 'handoff_approved' }, url: 'https://evil.invalid/apply' }));
     await f.api.signIn(user.email, 'password');

@@ -897,3 +897,25 @@ Searches match whole normalized title/company/location tokens, use bounded commo
 Use **Check official board** on a saved result to check its configured source feed: observed, not returned by a complete feed, or unknown if unavailable/partial/source removed. Requests reuse the bounded process-local public feed cache (up to five minutes); no arbitrary URLs or personal filters are sent. Not listed is not proof a vacancy closed; check the employer page before applying.
 
 Monitoring proposals use the Daily briefing IANA zone (UTC default), explicit daily time, exact role/location, board set and optional generic push. Review the schedule in Approvals; approval replaces the existing schedule, never auto-submits an application, and can be revoked in Job monitoring. Clearing history, disabling or manually replacing settings invalidates outstanding monitoring proposals. Schedule, storage and notification remain revision/lease-fenced. No new dependencies, provider keys, scraping or model calls. Live board, worker, push and native device checks remain release gates.
+
+### M27.6 — Fact-grounded resume tailoring and approved submissions
+
+Open a saved job under **Job applications**, enter its requirements and verified experience (one fact per line), and generate a draft. Buddy ranks the original facts by keyword overlap and preserves every fact, with a requirement checklist and editable cover note. Select and copy the tailored plain-text resume; this is not PDF/DOCX import or generation, and overlap is not proof of qualification. Review everything before applying.
+
+Manual employer-page handoff remains the default. Optional single-job API submission requires an **employer-authorized** Greenhouse Job Board API key for that exact configured board (not a public discovery key). See [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html). Ordinary job seekers generally do not have these employer credentials. Configure only a board whose employer explicitly permits this integration:
+
+```dotenv
+APPLICATION_SUBMISSION_ENABLED=false
+APPLICATION_SUBMISSION_BOARDS=[]
+# Authorized staging example only; replace placeholder privately and enable deliberately:
+# APPLICATION_SUBMISSION_BOARDS=[{"board":"example","apiKey":"REPLACE_WITH_EMPLOYER_KEY"}]
+```
+
+The board must also be present in `JOB_DISCOVERY_SOURCES` with provider `greenhouse`. Keep secrets on the backend; never commit them or package them in the APK. Apply migration `0019_application_dispatch_guard` before enabling. Supported forms accept name, email, plain-text resume and optional phone/cover note; incompatible/custom/consent/demographic questions, stale postings, and missing credentials require manual handoff. No browser autofill, CAPTCHA bypass, arbitrary form submission, bulk submission, or automatic schedule.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/applications/:id/submission-review | Review exact payload; revision, contact, consent |
+| POST | /api/applications/:id/submit | Exact reviewed revision, token, contact, consent and notPreviouslySubmitted=true |
+
+Contact is entered for the individual application and not separately retained by Buddy. The preview fetch sends only public posting metadata; the employer receives the reviewed payload only after explicit approval. A 10-minute single-use proof binds the draft, destination, live form, exact payload and credential generation. A durable per-account/job dispatch guard precedes the provider call, limits to five attempts per rolling day and blocks duplicate API dispatch for 30 days even after draft deletion. The guard contains only account, job key, timestamp and outcome; account deletion cascades, and retention cleanup removes it. API acceptance is not proof of employer review; uncertain outcomes are never retried automatically. Check with the employer before taking further action. Rebuild the APK for the new screen. Conduct live testing only against explicitly authorized employer sandbox forms; native device, actual provider and integration CI checks remain release gates.

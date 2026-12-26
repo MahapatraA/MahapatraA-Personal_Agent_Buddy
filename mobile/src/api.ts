@@ -38,12 +38,18 @@ export const jobPostingSchema = jobSourceSchema.extend({ key: z.string().max(150
   } catch { return false; }
 });
 const applicationSchema = z.object({ id: z.uuid(), job: jobPostingSchema, requirements: z.string().min(1).max(2500), facts: z.string().min(1).max(2500),
-  coverNote: z.string().min(1).max(4000), revision: z.uuid(), status: z.enum(['draft', 'handoff_approved', 'submitted_reported']),
+  coverNote: z.string().min(1).max(4000), revision: z.uuid(), status: z.enum(['draft', 'handoff_approved', 'submitted_reported', 'submission_unknown', 'submission_accepted']),
+  tailoredResume: z.string().max(2600).optional(), submissionAvailable: z.boolean().optional(),
   approvedAt: z.iso.datetime({ offset: true }).nullable(), submittedAt: z.iso.datetime({ offset: true }).nullable(),
   createdAt: z.iso.datetime({ offset: true }), updatedAt: z.iso.datetime({ offset: true }),
   comparison: z.array(z.object({ requirement: z.string().max(2500), evidence: z.string().max(2500).nullable(), status: z.enum(['possible_overlap', 'review_needed']) })).max(20) });
 const applicationReviewSchema = z.object({ draft: applicationSchema, token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime({ offset: true }) });
 const applicationHandoffSchema = z.object({ draft: applicationSchema, url: z.string() }).refine(value => value.draft.status === 'handoff_approved' && value.url === value.draft.job.url);
+const submissionPayloadSchema = z.strictObject({ first_name: z.string().min(1).max(100), last_name: z.string().min(1).max(100),
+  email: z.email().max(254), resume_text: z.string().min(1).max(2600), phone: z.string().max(40).optional(), cover_letter_text: z.string().max(4000).optional() });
+const submissionReviewSchema = applicationReviewSchema.extend({ payload: submissionPayloadSchema });
+export type ApplicationSubmissionReview = z.infer<typeof submissionReviewSchema>;
+export type ApplicationContact = { firstName: string; lastName: string; email: string; phone: string };
 export type ApplicationDraft = z.infer<typeof applicationSchema>;
 export type ApplicationReview = z.infer<typeof applicationReviewSchema>;
 const monitoringSummarySchema = z.object({ scheduledAt: z.iso.datetime({ offset: true }), completedAt: z.iso.datetime({ offset: true }),
@@ -316,6 +322,13 @@ export class BuddyApi {
   }
   approveApplication(id: string, revision: string, token: string) {
     return this.get(applicationHandoffSchema, '/api/applications/' + encodeURIComponent(id) + '/approve', 'POST', { revision, token, consent: true });
+  }
+  reviewSubmission(id: string, revision: string, contact: ApplicationContact) {
+    return this.get(submissionReviewSchema, '/api/applications/' + encodeURIComponent(id) + '/submission-review', 'POST', { revision, contact, consent: true }, 20000);
+  }
+  submitApplication(id: string, revision: string, token: string, contact: ApplicationContact) {
+    return this.get(applicationSchema.refine(d => ['submission_unknown', 'submission_accepted'].includes(d.status)),
+      '/api/applications/' + encodeURIComponent(id) + '/submit', 'POST', { revision, token, contact, consent: true, notPreviouslySubmitted: true }, 30000);
   }
   reportApplicationSubmitted(id: string, revision: string) {
     return this.get(applicationSchema, '/api/applications/' + encodeURIComponent(id) + '/submitted', 'POST', { revision, consent: true });
