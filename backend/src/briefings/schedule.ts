@@ -51,3 +51,16 @@ export function localDayStart(zone: string, now: Date): Date {
   }
   return new Date(hi);
 }
+
+export const MAX_BRIEFING_TIMES = 6;
+export const validTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+export function normalizeTimes(time: string, times?: string[]) {
+  const slots = times?.length ? times : [time];
+  if (slots.length > MAX_BRIEFING_TIMES || slots.some(slot => !validTime(slot)) || new Set(slots).size !== slots.length) throw new Error('Invalid briefing times.');
+  return [...slots].sort();
+}
+export function nextOccurrence(times: string[], zone: string, after: Date) {
+  // Equal instants during a DST gap coalesce into the earliest requested slot.
+  return times.map(slot => ({ slot, at: nextRun(slot, zone, after) }))
+    .sort((a, b) => +a.at - +b.at || a.slot.localeCompare(b.slot))[0]!;
+}

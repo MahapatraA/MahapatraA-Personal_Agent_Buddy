@@ -46,11 +46,11 @@ export class NotificationService {
     return { accepted: true };
   }
   /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
-  async sendUpdate(userId: string) {
+  async sendUpdate(userId: string, kind: 'update' | 'briefing_voice' = 'update') {
     const cfg = this.configuration();
     if (!cfg) return { attempted: 0, accepted: 0 }; // Disabled: definitely no delivery attempt.
     const devices = await this.store.active(userId, this.now());
-    const outcomes = await Promise.all(devices.map(d => this.deliver(d, 'update', cfg)));
+    const outcomes = await Promise.all(devices.map(d => this.deliver(d, kind, cfg)));
     return { attempted: outcomes.length, accepted: outcomes.filter(v => v === 'accepted').length };
   }
 }

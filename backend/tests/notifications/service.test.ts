@@ -54,6 +54,16 @@ describe('FCM notifications', () => {
     expect(JSON.parse(String(init?.body)).message).toMatchObject({ token, notification: { title: 'Buddy', body: 'Test notification. Your device is connected.' } });
     expect(JSON.parse(String(init?.body)).message).not.toHaveProperty('data');
   });
+  it('sends a fixed voice invitation without briefing contents or account identifiers', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({name:'projects/buddy-test/messages/test'}));
+    const client = new FcmClient(cfg,async ()=>'access',fetcher);
+    expect(await client.send(token,'briefing_voice')).toBe('accepted');
+    const {message} = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+    expect(message.data).toEqual({kind:'briefing_voice'});
+    expect(message.notification).toEqual({title:'Buddy briefing ready',body:'Open Buddy to answer and listen to your briefing.'});
+    expect(message.android.ttl).toBe('300s');
+    expect(JSON.stringify(message)).not.toContain(session.userId);
+  });
   it('prunes only exact FCM UNREGISTERED errors, not unrelated bad requests or auth failures', async () => {
     const fetcher = vi.fn<typeof fetch>();
     const client = new FcmClient(cfg, async () => 'access', fetcher);

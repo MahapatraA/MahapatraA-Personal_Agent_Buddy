@@ -141,6 +141,20 @@
       "when": 1798301346082,
       "tag": "0019_application_dispatch_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798302635434,
+      "tag": "0020_multi_briefing_slots",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798302806256,
+      "tag": "0021_briefing_saved_jobs",
+      "breakpoints": true
     }
   ]
 }

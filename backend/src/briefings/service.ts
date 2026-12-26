@@ -46,10 +46,18 @@ export class BriefingService {
         data.calendarTruncated = !!result.nextPageToken;
       } catch { /* preserve independent Gmail outcome */ }
     }
+    if (settings.includeJobs) {
+      if (!await this.repository.active(job)) return 'failed';
+      data.jobsStatus = 'unavailable';
+      try {
+        const recent = await this.repository.recentJobs(job.userId, job.scheduledAt);
+        data.jobsStatus = 'available'; data.jobs = recent.jobs; data.jobsTruncated = recent.truncated;
+      } catch { /* distinct from empty history */ }
+    }
     if (!await this.repository.store(job, settings, data, this.now())) return 'failed';
     if (settings.push && await this.repository.active(job)) {
       try {
-        const delivery = await this.notifications.sendUpdate(job.userId);
+        const delivery = settings.voiceCall ? await this.notifications.sendUpdate(job.userId, 'briefing_voice') : await this.notifications.sendUpdate(job.userId);
         if (!delivery.attempted || delivery.accepted !== delivery.attempted) return 'delivery_unconfirmed';
       } catch { return 'delivery_unconfirmed'; }
     }

@@ -60,7 +60,20 @@ export const pushNative: PushNative = {
   subscribe(refresh, message) {
     const { sdk, instance } = messaging();
     const offRefresh = sdk.onTokenRefresh(instance, refresh);
-    const offMessage = sdk.onMessage(instance, () => message());
-    return () => { offRefresh(); offMessage(); };
+    let subscribed = true;
+    const seen = new Set<string>();
+    const deliver = (event: { messageId?: string; sentTime?: number; data?: Record<string, unknown> }, opened: boolean) => {
+      if (!subscribed) return;
+      const kind = event.data?.kind === 'briefing_voice' ? 'briefing_voice' : 'update';
+      if (opened && kind !== 'briefing_voice') return;
+      if (kind === 'briefing_voice' && (!event.sentTime || Date.now() - event.sentTime > 300000 || event.sentTime > Date.now() + 60000)) return;
+      if (event.messageId && seen.has(event.messageId)) return;
+      if (event.messageId) { if (seen.size >= 100) seen.clear(); seen.add(event.messageId); }
+      message({ kind, opened });
+    };
+    const offMessage = sdk.onMessage(instance, event => deliver(event, false));
+    const offOpened = sdk.onNotificationOpenedApp(instance, event => deliver(event, true));
+    void sdk.getInitialNotification(instance).then(event => { if (event) deliver(event, true); }).catch(() => undefined);
+    return () => { subscribed = false; offRefresh(); offMessage(); offOpened(); };
   }
 };
