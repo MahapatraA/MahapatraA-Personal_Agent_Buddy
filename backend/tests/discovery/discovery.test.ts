@@ -54,6 +54,20 @@ describe('public job discovery', () => {
     expect(await client.list(lever)).toEqual({ source: lever, status: 'unavailable', items: [] });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
+  it('previews matches using configured feeds without storage writes or notifications', async () => {
+    const repo = new DiscoveryRepository(), client = new JobSourceClient();
+    const begin = vi.spyOn(repo, 'begin');
+    const store = vi.spyOn(repo, 'store');
+    const list = vi.spyOn(client, 'list').mockResolvedValue({ source, status: 'available', items: [posting] });
+    const notifications = { sendUpdate: vi.fn() };
+    const service = new DiscoveryService(repo, client, notifications, () => [source], () => now);
+    const result = await service.preview({ query: 'backend', location: 'Bengaluru' });
+    expect(result.items).toEqual([posting]);
+    expect(list).toHaveBeenCalledExactlyOnceWith(source);
+    expect(begin).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+    expect(notifications.sendUpdate).not.toHaveBeenCalled();
+  });
   it('sends generic push only after new jobs are persisted and consented, marks partial source explicitly', async () => {
     const repo = new DiscoveryRepository(), client = new JobSourceClient(), revision = randomUUID();
     vi.spyOn(repo, 'begin').mockResolvedValue(revision);

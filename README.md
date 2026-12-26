@@ -847,3 +847,15 @@ See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md) for the point-in-time r
 - New conversations receive a short title from the first user message (no model call). Existing placeholder titles are backfilled by migration 0014; custom titles remain unchanged. Titles may contain a short excerpt of the first message and can be renamed from the conversations list. Recent conversations are sorted by last message activity.
 - Assistant messages render a limited, text-only Markdown subset (headings, emphasis, bullet lists and code). HTML and links are inert.
 - Apply database migrations and rebuild the mobile APK to verify on a real device; see `mobile/UX_TESTING.md`.
+
+### M27.2 — Voice commands and local tool routing
+
+In a conversation, tap **Speak to Buddy**, confirm the one-shot send/read-aloud permission, then speak a command. Final on-device recognition sends a single chat request; the reply is read aloud only if the same screen remains foregrounded. Dictate still lets you review text before sending. No background listening or wake-word detection.
+
+Example commands:
+- `Buddy, show my calendar` — read the next seven days from the connected calendar.
+- `Find software engineer jobs in Bengaluru` — preview up to five matches from configured public boards, including source URLs. Freshness and continued availability are not guaranteed. No jobs are saved to discovery history or applications submitted by this command.
+- `Summarise my recent emails` — check Gmail connection and guide you to Gmail/briefings. Consent-based chat summarization is **not yet implemented**.
+- `Read my daily briefing` — report the latest saved briefing's availability and open its dedicated screen.
+
+Direct commands run on the backend, without an LLM call. Their persisted conversation turns are excluded from future model context. Calendar titles and job previews are stored as private chat messages until the conversation is deleted; disconnecting an integration does not erase earlier chat messages. Voice playback may use the device speech engine's network processing and can be audible to others. The existing per-message action consent and explicit approval workflow remain mandatory. Apply migration 0015 before deploying the updated backend.

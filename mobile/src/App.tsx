@@ -18,7 +18,7 @@ import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 import { voice } from './native-voice';
-import { appendDictation, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
+import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette } from './ux';
@@ -185,6 +185,8 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
+  const [commandTool, setCommandTool] = useState<'gmail' | 'calendar' | 'jobs' | 'briefing' | null>(null);
+  const voiceGeneration = useRef(0);
   const focused = useRef(false);
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -193,9 +195,12 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const unsubscribe = voice.subscribe(setVoiceState);
     const appState = AppState.addEventListener('change', state => {
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
-      if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) void voice.cancel();
+      if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
+        voiceGeneration.current++;
+        void voice.cancel();
+      }
     });
-    return () => { focused.current = false; keyboardShow.remove(); keyboardHide.remove(); setKeyboardOpen(false); unsubscribe(); appState.remove(); void voice.cancel(); };
+    return () => { focused.current = false; voiceGeneration.current++; keyboardShow.remove(); keyboardHide.remove(); setKeyboardOpen(false); unsubscribe(); appState.remove(); void voice.cancel(); };
   }, [id]));
   const voiceBusy = voiceState.phase !== 'idle';
   const latestResponse = messages.filter(message => message.role === 'assistant').at(-1);
@@ -218,13 +223,20 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     finally { lock.current = false; setBusy(false); }
   }, [read]);
   useEffect(() => { void load(); }, [load]);
-  const send = async () => {
-    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft })) return;
-    lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
-    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: draft.trim(), useMemory, allowActions };
+  const send = async (spoken?: { text: string; generation: number }) => {
+    const messageDraft = spoken?.text ?? draft;
+    if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return;
+    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return;
+    lock.current = true; setBusy(true); setSending(true); setError(''); setCommandTool(null); followEnd.current = true;
+    let spokenReply: string | undefined;
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory, allowActions };
     setPending(input); setUseMemory(false); setAllowActions(false); setShowOptions(false);
     try {
       const result = await api.chat(input);
+      if (result.run.status === 'completed') {
+        setCommandTool(result.run.localCommand ?? null);
+        if (spoken && !result.replayed) spokenReply = result.message?.content;
+      }
       if (result.run.status === 'running') { setError('Still processing. Retry to check the same request.'); }
       else {
         setPending(null); setDraft('');
@@ -234,7 +246,29 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       try { await read(messages.at(-1)?.sequence ?? 0); }
       catch { setHistoryReady(false); setError(result.run.status === 'running' ? 'Still processing. Retry the same request or refresh history.' : 'Request finished, but history could not be refreshed. Refresh before sending again.'); }
     } catch (e) { setError(errorText(e) + ' Retry checks the same request.'); }
-    finally { lock.current = false; setBusy(false); setSending(false); }
+    finally {
+      lock.current = false; setBusy(false); setSending(false);
+      if (spoken && spokenReply && mayReadVoiceReply({
+        authorizedGeneration: spoken.generation, currentGeneration: voiceGeneration.current, focused: focused.current,
+        foreground: AppState.currentState === 'active', completed: true, replayed: false,
+        voiceIdle: voice.snapshot().phase === 'idle'
+      })) void voice.speak(spokenReply);
+    }
+  };
+  const speakAndSend = () => {
+    if (!focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
+    const generation = voiceGeneration.current;
+    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved; action proposals still require review. Use Dictate instead to review your transcript first.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Speak and send', onPress: () => {
+        if (!focused.current || lock.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current || voice.snapshot().phase !== 'idle') return;
+        void voice.dictate(text => {
+          if (!focused.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current) return;
+          setDraft(text);
+          void send({ text, generation });
+        });
+      } }
+    ]);
   };
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
@@ -277,6 +311,14 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         </SafeAreaProvider>
       </Modal>
       <Notice text={voiceState.error} />
+      {commandTool && <Button title={'Open ' + ({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Discover jobs', briefing: 'Daily briefing' }[commandTool])}
+        disabled={busy || voiceBusy} onPress={() => {
+          if (commandTool === 'gmail') navigation.navigate('Gmail');
+          else if (commandTool === 'calendar') navigation.navigate('Calendar');
+          else if (commandTool === 'jobs') navigation.navigate('JobDiscovery');
+          else navigation.navigate('Briefings');
+        }} />}
+      {!voiceBusy && <Button title="Speak to Buddy" accessibilityLabel="Speak and send a voice command" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={speakAndSend} />}
       {voiceBusy && <Text accessibilityLiveRegion="polite">{voiceState.phase === 'permission' ? 'Waiting for microphone permission…' : voiceState.phase === 'listening' ? 'Listening on device…' : voiceState.phase === 'finishing' ? 'Finishing dictation…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Stopping voice…'}</Text>}
       <View style={styles.row}>
         {voiceState.phase === 'listening' ?

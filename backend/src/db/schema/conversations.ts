@@ -20,6 +20,7 @@ export const agentRuns = pgTable('agent_runs', {
   errorCode: varchar('error_code', { length: 64 }),
   allowActions: boolean('allow_actions').notNull().default(false),
   useMemory: boolean('use_memory').notNull().default(false),
+  localCommand: varchar('local_command', { length: 32 }),
   providerCalls: integer('provider_calls').notNull().default(0),
   toolCalls: integer('tool_calls').notNull().default(0),
   inputTokens: integer('input_tokens'),

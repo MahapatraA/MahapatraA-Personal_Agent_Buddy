@@ -65,6 +65,14 @@ describe('mobile API', () => {
     expect((await f.api.chat(input)).run.status).toBe('failed');
     expect(payloads).toEqual([input, input]);
   });
+  it('recognizes a backend local command marker without trusting message contents', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({
+      run: { id: requestId, status: 'completed', errorCode: null, localCommand: 'calendar' },
+      message: { id: requestId, sequence: 2, role: 'assistant', content: 'Local reply' }, replayed: false
+    }));
+    await f.api.signIn(user.email, 'password');
+    expect((await f.api.chat({ conversationId, requestId, message: 'Show my calendar' })).run.localCommand).toBe('calendar');
+  });
   it('retrieves and renames a conversation through authenticated endpoints', async () => {
     const item = { id: conversationId, title: 'Jobs', updatedAt: '2026-12-26T12:00:00Z' };
     const f = fixture((path, init) => {

@@ -115,3 +115,14 @@ describe('voice controls', () => {
     await voice.cancel(); expect(voice.snapshot().phase).toBe('idle');
   });
 });
+
+describe('one-shot spoken reply authorization', () => {
+  it('only reads a fresh completed reply in the same foreground session', async () => {
+    const { mayReadVoiceReply } = await import('../src/voice');
+    const ready = { authorizedGeneration: 1, currentGeneration: 1, focused: true, foreground: true,
+      completed: true, replayed: false, voiceIdle: true };
+    expect(mayReadVoiceReply(ready)).toBe(true);
+    for (const change of [{ currentGeneration: 2 }, { focused: false }, { foreground: false },
+      { completed: false }, { replayed: true }, { voiceIdle: false }]) expect(mayReadVoiceReply({ ...ready, ...change })).toBe(false);
+  });
+});
