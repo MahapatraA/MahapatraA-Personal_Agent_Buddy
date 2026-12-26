@@ -8,6 +8,7 @@ export function createConversationRouter() {
   router.post('/', controller.create);
   router.get('/', controller.list);
   router.get('/:id', controller.get);
+  router.patch('/:id', controller.rename);
   router.delete('/:id', controller.remove);
   router.get('/:id/messages', controller.messages);
   router.get('/:id/runs/:runId', controller.run);

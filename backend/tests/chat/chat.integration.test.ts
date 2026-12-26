@@ -98,6 +98,29 @@ describe('M5 chat and conversations', () => {
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
+  it('titles the first turn without another provider call, preserves renames and enforces ownership', async () => {
+    const { app, generate } = mockApp();
+    const a = await account(app), b = await account(app);
+    const created = await request(app).post('/api/conversations').set('Authorization', a.auth).send({});
+    expect(created.body.title).toBe('New conversation');
+    const id = created.body.id;
+    const url = '/api/conversations/' + id;
+    const data = payload(id, 'Find   software\nengineering jobs');
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).status).toBe(200);
+    expect((await request(app).get(url).set('Authorization', a.auth)).body.title).toBe('Find software engineering jobs');
+    expect((await request(app).patch(url).send({ title: 'Unauthorized' })).status).toBe(401);
+    expect((await request(app).patch(url).set('Authorization', b.auth).send({ title: 'Unauthorized' })).status).toBe(404);
+    expect((await request(app).patch(url).set('Authorization', a.auth).send({ title: ' ' })).status).toBe(400);
+    expect((await request(app).patch(url).set('Authorization', a.auth).send({ title: '  Job tracker  ' })).body.title).toBe('Job tracker');
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).body.replayed).toBe(true);
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Another turn'))).status).toBe(200);
+    expect((await request(app).get(url).set('Authorization', a.auth)).body.title).toBe('Job tracker');
+    expect(generate).toHaveBeenCalledTimes(2);
+    const custom = await conversation(app, a.auth);
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(custom))).status).toBe(200);
+    expect((await request(app).get('/api/conversations/' + custom).set('Authorization', a.auth)).body.title).toBe('Test conversation');
+  });
+
   it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {
     const { app, generate } = mockApp();
     const { auth } = await account(app);

@@ -840,3 +840,10 @@ See [OPEN_SOURCE_READINESS.md](OPEN_SOURCE_READINESS.md) for the point-in-time r
 ## M26 — Live integration and mobile-device verification
 
 [Live testing guide](LIVE_TESTING.md): reproducible authenticated staging smoke, explicitly enabled synthetic live-provider checks, native config validation, and Android/iOS acceptance matrix. CI exercises the default verifier using disposable Compose services; Expo metadata checks are not native builds. External providers, signed builds and physical devices remain pending.
+
+### M27.1 — Chat experience fixes
+
+- Chat keeps the composer and Send visible while typing; secondary controls return after the keyboard closes. Android uses keyboard resize.
+- New conversations receive a short title from the first user message (no model call). Existing placeholder titles are backfilled by migration 0014; custom titles remain unchanged. Titles may contain a short excerpt of the first message and can be renamed from the conversations list. Recent conversations are sorted by last message activity.
+- Assistant messages render a limited, text-only Markdown subset (headings, emphasis, bullet lists and code). HTML and links are inert.
+- Apply database migrations and rebuild the mobile APK to verify on a real device; see `mobile/UX_TESTING.md`.

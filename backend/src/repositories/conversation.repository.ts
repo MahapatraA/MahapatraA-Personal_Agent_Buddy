@@ -3,6 +3,8 @@ import type { Database, DatabaseExecutor } from '../db/client';
 import { agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
+import { DEFAULT_TITLE, conversationTitle } from '../utils/conversation-title';
+
 const owner = (userId: string, id: string) => and(eq(conversations.id, id), eq(conversations.userId, userId));
 const missing = () => new HttpError(404, 'Conversation not found.');
 export const MAX_CONVERSATIONS = 100;
@@ -24,10 +26,15 @@ export async function createConversation(db: Database, userId: string, title?: s
 }
 export function listConversations(db: DatabaseExecutor, userId: string, limit: number, offset: number) {
   return db.select().from(conversations).where(eq(conversations.userId, userId))
-    .orderBy(desc(conversations.createdAt), desc(conversations.id)).limit(limit).offset(offset);
+    .orderBy(desc(conversations.updatedAt), desc(conversations.id)).limit(limit).offset(offset);
 }
 export async function getConversation(db: DatabaseExecutor, userId: string, id: string) {
   const [row] = await db.select().from(conversations).where(owner(userId, id));
+  if (!row) throw missing();
+  return row;
+}
+export async function renameConversation(db: DatabaseExecutor, userId: string, id: string, title: string) {
+  const [row] = await db.update(conversations).set({ title }).where(owner(userId, id)).returning();
   if (!row) throw missing();
   return row;
 }
@@ -96,7 +103,10 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .orderBy(desc(messages.sequence)).limit(12);
     const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
-    await tx.update(conversations).set({ nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now }).where(owner(userId, id));
+    await tx.update(conversations).set({
+      nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now,
+      ...(row.nextSequence === 1 && row.title === DEFAULT_TITLE ? { title: conversationTitle(content) } : {})
+    }).where(owner(userId, id));
     return { replayed: false, run, history: history.map(r => r.message).reverse() };
   });
 }

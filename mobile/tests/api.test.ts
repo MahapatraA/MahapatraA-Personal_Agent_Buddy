@@ -65,6 +65,19 @@ describe('mobile API', () => {
     expect((await f.api.chat(input)).run.status).toBe('failed');
     expect(payloads).toEqual([input, input]);
   });
+  it('retrieves and renames a conversation through authenticated endpoints', async () => {
+    const item = { id: conversationId, title: 'Jobs', updatedAt: '2026-12-26T12:00:00Z' };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/conversations/' + conversationId);
+      if (init?.method === 'PATCH') expect(JSON.parse(String(init.body))).toEqual({ title: 'Jobs' });
+      return json(item);
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.getConversation(conversationId)).toEqual(item);
+    expect(await f.api.renameConversation(conversationId, 'Jobs')).toEqual(item);
+    expect(f.fetcher.mock.calls.at(-1)?.[1]?.method).toBe('PATCH');
+  });
   it('clears local session even when remote logout fails', async () => {
     const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({}, 503));
     await f.api.signIn(user.email, 'password');

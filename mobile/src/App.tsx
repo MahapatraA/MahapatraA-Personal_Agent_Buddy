@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
 import { DefaultTheme, NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -20,6 +20,7 @@ import NotificationsScreen from './NotificationsScreen';
 import { voice } from './native-voice';
 import { appendDictation, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
+import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette } from './ux';
 
 type Routes = { Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string } };
@@ -58,6 +59,9 @@ function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScree
   const [next, setNext] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [renaming, setRenaming] = useState<Conversation | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [renameError, setRenameError] = useState('');
   const lock = useRef(false);
   const load = useCallback(async (offset = 0) => {
     if (lock.current) return;
@@ -75,6 +79,18 @@ function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScree
     lock.current = true; setBusy(true); setError('');
     try { const item = await api.createConversation(); navigation.navigate('Chat', { id: item.id, title: item.title }); }
     catch (e) { setError(errorText(e)); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  const rename = async () => {
+    if (!renaming || lock.current) return;
+    const title = titleDraft.trim();
+    if (!title || title === 'New conversation') { setRenameError('Enter a different conversation title.'); return; }
+    lock.current = true; setBusy(true); setRenameError('');
+    try {
+      const updated = await api.renameConversation(renaming.id, title);
+      setItems(old => old.map(item => item.id === updated.id ? updated : item));
+      setRenaming(null);
+    } catch (e) { setRenameError(errorText(e)); }
     finally { lock.current = false; setBusy(false); }
   };
   const remove = (item: Conversation) => Alert.alert('Delete conversation?', 'This permanently removes its messages.', [
@@ -104,11 +120,21 @@ function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScree
       </View>}
       ListEmptyComponent={loaded && !busy && !error ? <Text style={styles.muted}>No conversations yet. Start one above.</Text> : undefined}
       renderItem={({ item }) => <View style={styles.listItem}>
-        <Text accessibilityRole="button" accessibilityState={{ disabled: busy }} onPress={busy ? undefined : () => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}</Text>
+        <Text accessibilityRole="button" accessibilityState={{ disabled: busy }} onPress={busy ? undefined : () => navigation.navigate('Chat', { id: item.id, title: item.title })} style={styles.listTitle}>{item.title}{'\n'}<Text style={styles.date}>{new Date(item.updatedAt).toLocaleString()}</Text></Text>
+        <Button title="Rename" accessibilityLabel={'Rename ' + item.title} onPress={() => { setRenaming(item); setTitleDraft(item.title === 'New conversation' ? '' : item.title); setRenameError(''); }} disabled={busy} />
         <Button tone="danger" title="Delete" accessibilityLabel={'Delete ' + item.title} onPress={() => remove(item)} disabled={busy} />
       </View>}
       ListFooterComponent={next !== null ? <Button title="Load more" disabled={busy} onPress={() => void load(next)} /> : undefined}
     />
+    <Modal visible={!!renaming} animationType="slide" onRequestClose={() => { if (!busy) setRenaming(null); }}>
+      <SafeAreaProvider><PageScroll allEdges>
+        <Text style={styles.heading}>Rename conversation</Text>
+        <TextInput accessibilityLabel="Conversation title" value={titleDraft} onChangeText={setTitleDraft} maxLength={160} editable={!busy} />
+        <Notice text={renameError} />
+        <Button tone="primary" title="Save title" disabled={busy || !titleDraft.trim()} onPress={() => void rename()} />
+        <Button title="Cancel" disabled={busy} onPress={() => setRenaming(null)} />
+      </PageScroll></SafeAreaProvider>
+    </Modal>
   </SafeAreaView>;
 }
 
@@ -147,6 +173,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [sending, setSending] = useState(false);
   const followEnd = useRef(true);
@@ -161,12 +188,14 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const focused = useRef(false);
   useFocusEffect(useCallback(() => {
     focused.current = true;
+    const keyboardShow = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const keyboardHide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
     const unsubscribe = voice.subscribe(setVoiceState);
     const appState = AppState.addEventListener('change', state => {
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) void voice.cancel();
     });
-    return () => { focused.current = false; unsubscribe(); appState.remove(); void voice.cancel(); };
+    return () => { focused.current = false; keyboardShow.remove(); keyboardHide.remove(); setKeyboardOpen(false); unsubscribe(); appState.remove(); void voice.cancel(); };
   }, [id]));
   const voiceBusy = voiceState.phase !== 'idle';
   const latestResponse = messages.filter(message => message.role === 'assistant').at(-1);
@@ -176,7 +205,12 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const page = await api.listMessages(id, after);
     setMessages(old => after ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
     setNext(page.nextAfter); setHistoryReady(true);
-  }, [api, id]);
+    // Title refresh is independent of successful message persistence.
+    try {
+      const conversation = await api.getConversation(id);
+      if (focused.current) navigation.setParams({ title: conversation.title });
+    } catch { /* A later refresh can recover the title. */ }
+  }, [api, id, navigation]);
   const load = useCallback(async (after = 0) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
@@ -204,15 +238,17 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   };
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
-      <FlatList ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled"
+      <FlatList style={styles.messageList} ref={list} data={messages} keyExtractor={m => m.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+        onLayout={() => { if (followEnd.current) list.current?.scrollToEnd({ animated: false }); }}
         onContentSizeChange={() => { if (followEnd.current) list.current?.scrollToEnd({ animated: false }); }}
         onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; followEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={64}
         renderItem={({ item }) => <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.assistant]}>
-          <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text><Text selectable style={styles.message}>{item.content}</Text>
+          <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text>{item.role === 'assistant' ? <MarkdownMessage content={item.content} /> : <Text selectable style={styles.message}>{item.content}</Text>}
         </View>}
         ListEmptyComponent={!busy && historyReady && !error ? <Text style={styles.muted}>Start a conversation.</Text> : undefined}
         ListFooterComponent={next !== null ? <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} /> : undefined}
       />
+      {!keyboardOpen && <>
       <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
       <Notice text={error} />
       {pending && <Button title="Discard retry" disabled={busy} onPress={() => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
@@ -258,9 +294,12 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
             ]);
           }} />}
       </View>
-      <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
-      <Button tone="primary" title={pending ? 'Retry same request' : 'Send'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => void send()} />
-      <Button title="Refresh messages" disabled={busy || voiceBusy} onPress={() => void load()} />
+      </>}
+      <View style={styles.composerRow}>
+      <TextInput style={[styles.input, styles.composer]} onFocus={() => setKeyboardOpen(true)} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
+      <Button tone="primary" title={pending ? 'Retry same request' : 'Send'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); setKeyboardOpen(false); void send(); }} />
+      </View>
+      {!keyboardOpen && <Button title="Refresh messages" disabled={busy || voiceBusy} onPress={() => void load()} />}
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
@@ -343,11 +382,14 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   account: { paddingVertical: 8, color: palette.muted },
   listItem: { borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface, borderRadius: 12, padding: 10, gap: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minHeight: 64 },
+  date: { fontSize: 12, color: palette.muted, fontWeight: '400' },
+  messageList: { flex: 1, minHeight: 0 },
+  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, flexShrink: 0 },
   listTitle: { flex: 1, minWidth: 120, paddingVertical: 16, color: palette.ink, fontSize: 16, fontWeight: '600' },
   bubble: { marginVertical: 4, padding: 14, borderRadius: 16, maxWidth: '90%', borderWidth: 1, borderColor: palette.border },
   user: { backgroundColor: palette.primarySoft, alignSelf: 'flex-end' },
   assistant: { backgroundColor: palette.surface, alignSelf: 'flex-start' },
   role: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4 },
   message: { color: palette.ink, fontSize: 16, lineHeight: 24 },
-  composer: { minHeight: 52, maxHeight: 144, textAlignVertical: 'top' }
+  composer: { flex: 1, minWidth: 0, minHeight: 52, maxHeight: 96, textAlignVertical: 'top' }
 });
