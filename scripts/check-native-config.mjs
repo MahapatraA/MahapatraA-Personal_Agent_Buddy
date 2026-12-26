@@ -15,6 +15,8 @@ try {
   if (ios?.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false || Object.keys(ios.NSAppTransportSecurity.NSExceptionDomains ?? {}).length) throw Error('Unexpected iOS transport exceptions.');
   if (!ios.NSMicrophoneUsageDescription || !ios.NSSpeechRecognitionUsageDescription || !permissions.includes('android.permission.RECORD_AUDIO')) throw Error('Missing native voice permission metadata.');
   if (android?.application?.[0]?.$?.['android:allowBackup'] !== 'false') throw Error('Android backups must be disabled.');
+  const mainActivity = android?.application?.[0]?.activity?.find(activity => activity.$?.['android:name'] === '.MainActivity');
+  if (mainActivity?.$?.['android:windowSoftInputMode'] !== 'adjustResize') throw Error('Android chat requires keyboard resize.');
   if (permissions.includes('android.permission.POST_NOTIFICATIONS') || mods?.ios?.entitlements?.['aps-environment']) throw Error('Unexpected push configuration in credential-free build.');
   console.log('Native config metadata checks passed (not a native build or device test).');
 } catch (error) {

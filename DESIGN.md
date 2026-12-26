@@ -1014,3 +1014,7 @@ The backend is responsible for:
 - Observability
 
 This separation should be preserved throughout the project.
+
+## M27.1 — Chat user experience
+
+Derive the first-message title inside the existing locked conversation transaction, without calling the model. Bound the excerpt to 60 Unicode code points; keep explicit titles and do not overwrite them on replay or subsequent turns. Migration 0014 backfills only legacy placeholders with a first user message. The owner-scoped `PATCH /api/conversations/:id` validates a nonempty title (maximum 160 characters) and leaves the last message activity unchanged. Recent conversation ordering uses updatedAt with ID as tie-breaker. Titles are stored private conversation metadata and may reveal the opening message excerpt. The mobile client refreshes the header and list from the API. Android resize plus a compact keyboard-aware composer keeps primary actions available; secondary controls are hidden while typing. Markdown is rendered using native text spans, never a WebView or executable HTML. Unsupported markup and URLs remain noninteractive.

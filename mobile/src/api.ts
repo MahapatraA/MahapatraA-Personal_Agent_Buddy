@@ -264,6 +264,8 @@ export class BuddyApi {
   me() { return this.get(z.object({ user: accountSchema }), '/api/auth/me').then(r => r.user); }
   listConversations(offset = 0) { return this.get(conversationPage, '/api/conversations?limit=20&offset=' + offset); }
   createConversation(title?: string) { return this.get(conversationSchema, '/api/conversations', 'POST', title ? { title } : {}); }
+  getConversation(id: string) { return this.get(conversationSchema, '/api/conversations/' + encodeURIComponent(id)); }
+  renameConversation(id: string, title: string) { return this.get(conversationSchema, '/api/conversations/' + encodeURIComponent(id), 'PATCH', { title }); }
   async deleteConversation(id: string) {
     const result = await this.authorized('/api/conversations/' + encodeURIComponent(id), 'DELETE');
     if (!result.ok) throw statusError(result.status);

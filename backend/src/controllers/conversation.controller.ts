@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDatabase } from '../db/client';
 import { badRequest, unauthorized } from '../errors/http-error';
+import { DEFAULT_TITLE } from '../utils/conversation-title';
 import * as repository from '../repositories/conversation.repository';
 
 export function userId(req: Request): string {
@@ -28,6 +29,11 @@ export async function list(req: Request, res: Response) {
 }
 export async function get(req: Request, res: Response) {
   res.json(await repository.getConversation(getDatabase(), userId(req), parse(uuid, req.params.id)));
+}
+export async function rename(req: Request, res: Response) {
+  const input = parse(z.strictObject({ title: z.string().trim().min(1).max(160)
+    .refine(value => value !== DEFAULT_TITLE && !/[\p{Cc}\p{Cf}]/u.test(value)) }), req.body);
+  res.json(await repository.renameConversation(getDatabase(), userId(req), parse(uuid, req.params.id), input.title));
 }
 export async function remove(req: Request, res: Response) {
   await repository.deleteConversation(getDatabase(), userId(req), parse(uuid, req.params.id));

@@ -33,3 +33,9 @@ Test both Android and iOS in a configured development build; use a small phone a
 - Verify text sizes, focus order, contrast, status announcements, touch targets, keyboard inset and safe-area handling. Use a dedicated test Firebase/Google project for live checks.
 
 Keep the app's light theme consistent with the existing Expo light setting. Native screen screenshots and device test results are required before public distribution; current automated checks do not replace them.
+
+### M27.1 device regressions (pending physical validation)
+
+- On Android with Samsung Keyboard, type multiline text; confirm composer and Send stay above the keyboard, history scrolls, and secondary controls return after dismissing it. Repeat with large system font and iOS keyboard.
+- Send the first message, return to Recent, reopen the conversation, and restart the app. Confirm the persisted title and activity timestamp. Rename it and send another message; confirm the rename survives. Verify legacy conversations receive titles after migration.
+- Send a prompt requesting headings, bold text, bullets and code. Confirm formatted, selectable text and that HTML/URLs do not launch anything. Confirm user's own message text remains literal.
