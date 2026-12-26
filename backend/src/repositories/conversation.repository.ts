@@ -41,10 +41,11 @@ export async function renameConversation(db: DatabaseExecutor, userId: string, i
 }
 export async function listMessages(db: DatabaseExecutor, userId: string, id: string, limit: number, after: number) {
   await getConversation(db, userId, id);
-  return db.select({ message: messages }).from(messages)
+  return db.select({ message: messages, localCommand: agentRuns.localCommand }).from(messages)
     .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
     .where(and(owner(userId, id), gt(messages.sequence, after)))
-    .orderBy(asc(messages.sequence)).limit(limit).then(rows => rows.map(r => r.message));
+    .orderBy(asc(messages.sequence)).limit(limit).then(rows => rows.map(r => ({ ...r.message, ...(r.message.role === 'assistant' && r.localCommand ? { localCommand: r.localCommand } : {}) })));
 }
 export async function getRun(db: Database, userId: string, id: string, runId: string) {
   return db.transaction(async tx => {

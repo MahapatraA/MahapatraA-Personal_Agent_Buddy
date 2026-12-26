@@ -16,7 +16,7 @@ describe('M27.4 calendar event proposals', () => {
     expect(classifyCommand('Hey Buddy, ' + text)).toEqual({ kind: 'calendar', eventRequest: text });
     expect(parseEventRequest('I want to do the OA at 6 pm remind me before 15 min', now, zone, connectionId)?.start).toBe('2031-01-01T12:30:00.000Z');
     expect(parseEventRequest('Create an event called Interview 2031-01-03 at 18:00 for 60 minutes remind me 30 minutes before', now, zone, connectionId)).toMatchObject({ start: '2031-01-03T12:30:00.000Z', end: '2031-01-03T13:30:00.000Z' });
-    expect(classifyCommand('Schedule a reminder at 6 pm')).toBeNull();
+    expect(classifyCommand('Schedule a reminder at 6 pm')).toEqual({ kind: 'reminder', request: 'Schedule a reminder at 6 pm' });
   });
   it('rejects unclear, invalid, past, mixed and excessive requests, including DST gaps and overlaps', () => {
     for (const phrase of ['Schedule OA at 6 remind me 15 minutes before', 'Schedule OA at 25:00 remind me 15 minutes before',
