@@ -202,6 +202,23 @@ describe('notification API', () => {
 });
 
 describe('daily briefings', () => {
+  it('sends separate digest consent and validates bounded digest history', async () => {
+    const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: true, includeGmail: true, includeCalendar: false, includeGmailDigest: true };
+    const gmailDigest = { from: '2031-01-01T00:00:00Z', to: '2031-01-02T00:00:00Z', scanned: 1, complete: true,
+      counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+      highlights: [{ category: 'career', subject: 'Interview', excerpt: 'Confirm', actionCue: true }] };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/settings')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ ...settings, consent: true, digestConsent: true });
+        return json({ ...settings, nextRunAt: null });
+      }
+      return json({ items: [{ localDate: '2031-01-02', generatedAt: '2031-01-02T00:00:00Z', sourceStatus: 'available', emails: [], truncated: false, gmailDigest }] });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect((await f.api.configureBriefing(settings, true, true)).includeGmailDigest).toBe(true);
+    expect((await f.api.listBriefings()).items[0].gmailDigest).toEqual(gmailDigest);
+  });
   it('sends explicit consent and validates authenticated history', async () => {
     const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false, includeGmail: true, includeCalendar: false };
     const f = fixture((path, init) => {

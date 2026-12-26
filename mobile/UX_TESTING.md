@@ -46,3 +46,9 @@ Keep the app's light theme consistent with the existing Expo light setting. Nati
 - Deny microphone permission, cancel mid-speech, switch apps during recognition or response, and navigate back; no late send or unsolicited speech playback.
 - Dictate still requires manual Send; retry a lost response with the same request ID and verify no repeat tool execution or automatic replay.
 - With integrations disabled, test Gmail, Calendar, jobs and briefing commands: display truthful setup/connection guidance. With a test calendar and configured public job boards, confirm read-only results; no outbound AI receives local results or later local history. Verify relevant tool navigation button.
+
+### M27.3 Gmail digest (live device/provider pending)
+
+- Connect only a secondary test Gmail account. Ask for recent, today and unread summaries via typing and one-shot voice. Verify action/career highlights, local time zone, empty inbox versus unavailable/partial, and no message sends or attachments. Check original email before acting; verify the next ordinary model turn does not receive digest content.
+- Enable daily briefing with Gmail alone, then enable its digest switch and authorize at a near-future local time. Check the saved digest, categories, partial indicator and generic push if FCM configured. Ask Buddy to read the latest saved briefing.
+- Decline consent, disable the digest, disconnect Gmail or delete history while a job is pending. Verify new digest reads stop and a revoked run cannot save or push. Existing saved copies in conversations must be deleted from their own chat.

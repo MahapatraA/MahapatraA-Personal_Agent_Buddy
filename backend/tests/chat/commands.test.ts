@@ -11,13 +11,18 @@ function fixture() {
   const jobs = { status: vi.fn().mockReturnValue({ configured: true, sources: [source] }),
     preview: vi.fn().mockResolvedValue({ items: [{ ...source, key: 'greenhouse:example:123', title: 'Backend Engineer', location: 'Bengaluru', url: 'https://job-boards.greenhouse.io/example/jobs/123', observedAt: now }],
       sources: [{ ...source, status: 'partial' }], truncated: false }) };
-  const briefings = { list: vi.fn().mockResolvedValue([{ localDate: '2031-01-01', sourceStatus: 'available', calendarStatus: 'not_requested', emails: [{ subject: 'secret-subject' }] }]) };
-  return { router: new CommandRouter({ gmail, calendar, jobs, briefings, now: () => now }), gmail, calendar, jobs, briefings };
+  const briefings = { settings: vi.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }), list: vi.fn().mockResolvedValue([{ localDate: '2031-01-01', sourceStatus: 'available', calendarStatus: 'not_requested', emails: [{ id: 'saved-id', subject: 'Saved header', from: 'secret-sender', text: 'secret-body' }] }]) };
+  const digest = { summarize: vi.fn().mockResolvedValue({ from: now.toISOString(), to: now.toISOString(), scanned: 1, complete: true,
+    counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+    highlights: [{ category: 'career', subject: 'Interview invitation', excerpt: 'Please confirm', actionCue: true }] }) };
+  return { router: new CommandRouter({ gmail, calendar, jobs, briefings, digest, now: () => now }), gmail, calendar, jobs, briefings, digest };
 }
 describe('explicit local commands', () => {
   it('understands common spoken and typed requests', () => {
-    expect(classifyCommand('Hey Buddy, summarise my recent emails!')).toEqual({ kind: 'gmail' });
-    expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail' });
+    expect(classifyCommand('Hey Buddy, summarise my recent emails!')).toEqual({ kind: 'gmail', scope: 'recent' });
+    expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail', scope: 'recent' });
+    expect(classifyCommand("Can you summerise my today's Gmail?")).toEqual({ kind: 'gmail', scope: 'today' });
+    expect(classifyCommand('Summarise my unread emails today')).toEqual({ kind: 'gmail', scope: 'unreadToday' });
     expect(classifyCommand('Search newly listed jobs for Backend Engineer')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: '' });
     expect(classifyCommand("Buddy what's on my calendar?")).toEqual({ kind: 'calendar' });
     expect(classifyCommand('Find software engineer jobs in Bengaluru')).toEqual({ kind: 'jobs', query: 'software engineer', location: 'Bengaluru' });
@@ -48,6 +53,25 @@ describe('explicit local commands', () => {
     expect(reply).not.toContain('private@example.test');
     expect(f.calendar.list).not.toHaveBeenCalled();
   });
+  it('summarizes only an explicit requested Gmail window, locally and for the authenticated owner', async () => {
+    const f = fixture();
+    const command = classifyCommand("Buddy summarise today's Gmail");
+    expect(command).toEqual({ kind: 'gmail', scope: 'today' });
+    const result = await f.router.execute(command!, userId);
+    expect(f.digest.summarize).toHaveBeenCalledWith(userId, {
+      from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: false
+    }, expect.any(AbortSignal));
+    expect(result).toContain('Today (Asia/Kolkata)');
+    expect(result).toContain('Interview invitation');
+    await f.router.execute({ kind: 'gmail', scope: 'unreadToday' }, userId);
+    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true }, expect.any(AbortSignal));
+    f.digest.summarize.mockClear();
+    await f.router.execute({ kind: 'gmail' }, userId);
+    expect(f.digest.summarize).not.toHaveBeenCalled();
+    f.gmail.status.mockResolvedValueOnce({ configured: true, connected: false, email: null });
+    await f.router.execute({ kind: 'gmail', scope: 'recent' }, userId);
+    expect(f.digest.summarize).not.toHaveBeenCalled();
+  });
   it('returns source-validated job previews and discloses partial coverage', async () => {
     const f = fixture();
     const reply = await f.router.execute({ kind: 'jobs', query: 'Backend Engineer', location: 'Bengaluru' }, userId);
@@ -59,12 +83,15 @@ describe('explicit local commands', () => {
     f.jobs.preview.mockResolvedValueOnce({ items: [], sources: [{ ...source, status: 'unavailable' }], truncated: false });
     expect(await f.router.execute({ kind: 'jobs', query: 'Backend Engineer', location: '' }, userId)).toContain('No reliable search results');
   });
-  it('reports saved briefing status without copying email content', async () => {
+  it('reads saved briefing headers without copying sender, body or fetching mail', async () => {
     const f = fixture();
     const reply = await f.router.execute({ kind: 'briefing' }, userId);
     expect(f.briefings.list).toHaveBeenCalledWith(userId);
     expect(reply).toContain('2031-01-01');
-    expect(reply).not.toContain('secret-subject');
+    expect(reply).toContain('Saved header');
+    expect(reply).not.toContain('secret-sender');
+    expect(reply).not.toContain('secret-body');
+    expect(f.digest.summarize).not.toHaveBeenCalled();
   });
   it('does not proceed on disconnected tools, failure, or cancellation', async () => {
     const f = fixture();

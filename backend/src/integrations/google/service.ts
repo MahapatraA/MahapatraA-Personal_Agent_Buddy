@@ -1,3 +1,4 @@
+import { scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
 import { disableBriefingSource } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
@@ -99,6 +100,16 @@ export class GoogleService {
       return pair.access;
     });
     return { client, token };
+  }
+  async scanInbox(userId: string, window: InboxWindow, parent?: AbortSignal, beforePage?: () => Promise<boolean>) {
+    const deadline = AbortSignal.timeout(12000);
+    const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+    if (beforePage && !await beforePage()) throw new Error('Digest authorization invalidated');
+    signal.throwIfAborted();
+    const { client, token } = await this.access(userId, signal);
+    const result = await scanInboxPages((query, cursor, requestSignal) => client.search(token, query, cursor, requestSignal), window, signal, beforePage);
+    parent?.throwIfAborted();
+    return result;
   }
   async search(userId: string, query: string, pageToken?: string, signal?: AbortSignal) {
     const { client, token } = await this.access(userId, signal);

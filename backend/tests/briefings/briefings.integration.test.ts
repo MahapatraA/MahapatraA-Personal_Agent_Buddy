@@ -39,6 +39,26 @@ describe('briefing persistence', () => {
     expect(await repo.list(user)).toEqual([]);
     expect((await repo.settings(user)).enabled).toBe(false);
   });
+  it('defaults to metadata-only and isolates opted-in digest snapshots, clearing consent with history', async () => {
+    const user = await account(), other = await account();
+    expect((await repo.configure(user, config, before)).includeGmailDigest).toBe(false);
+    expect((await repo.configure(user, { ...config, includeGmailDigest: true }, before)).includeGmailDigest).toBe(true);
+    await repo.schedule(due);
+    const [row] = await scheduled(user);
+    const job = (await jobs.claim({ id: row.id, attempt: 1 }, due))!;
+    const setting = (await repo.active(job))!;
+    expect(setting.includeGmailDigest).toBe(true);
+    const gmailDigest = { from: before.toISOString(), to: due.toISOString(), scanned: 1, complete: true,
+      counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+      highlights: [{ category: 'career' as const, subject: 'Private interview', excerpt: 'Confirm', actionCue: true }] };
+    expect(await repo.store(job, setting, { sourceStatus: 'available', emails: [], truncated: false, gmailDigest }, due)).toBe(true);
+    expect((await repo.list(user))[0].gmailDigest).toEqual(gmailDigest);
+    expect(await repo.list(other)).toEqual([]);
+    await repo.clear(user);
+    expect((await repo.settings(user)).includeGmailDigest).toBe(false);
+    expect(await repo.active(job)).toBeNull();
+    expect(await repo.list(user)).toEqual([]);
+  });
   it('invalidates running work when consent changes and skips stale schedules', async () => {
     const user = await account(); await repo.configure(user, config, before);
     await repo.schedule(due); const [row] = await scheduled(user);

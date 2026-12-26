@@ -1,4 +1,5 @@
 import { boolean, date, index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { GmailDigest } from '../../integrations/gmail-digest/digest';
 import type { CalendarEvent } from '../../integrations/calendar/client';
 import { users } from './users';
 
@@ -10,6 +11,7 @@ export const briefingPreferences = pgTable('briefing_preferences', {
   timezone: text('timezone').notNull(),
   push: boolean('push').notNull(),
   includeGmail: boolean('include_gmail').notNull().default(true),
+  includeGmailDigest: boolean('include_gmail_digest').notNull().default(false),
   includeCalendar: boolean('include_calendar').notNull().default(false),
   revision: uuid('revision').notNull().defaultRandom(),
   nextRunAt: timestamp('next_run_at', { withTimezone: true }),
@@ -22,6 +24,7 @@ export const dailyBriefings = pgTable('daily_briefings', {
   sourceStatus: text('source_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull(),
   emails: jsonb('emails').$type<BriefingEmail[]>().notNull(),
   truncated: boolean('truncated').notNull(),
+  gmailDigest: jsonb('gmail_digest').$type<GmailDigest>(),
   calendarStatus: text('calendar_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   events: jsonb('events').$type<CalendarEvent[]>().notNull().default([]),
   calendarTruncated: boolean('calendar_truncated').notNull().default(false)

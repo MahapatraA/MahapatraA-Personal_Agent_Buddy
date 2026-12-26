@@ -855,7 +855,17 @@ In a conversation, tap **Speak to Buddy**, confirm the one-shot send/read-aloud 
 Example commands:
 - `Buddy, show my calendar` — read the next seven days from the connected calendar.
 - `Find software engineer jobs in Bengaluru` — preview up to five matches from configured public boards, including source URLs. Freshness and continued availability are not guaranteed. No jobs are saved to discovery history or applications submitted by this command.
-- `Summarise my recent emails` — check Gmail connection and guide you to Gmail/briefings. Consent-based chat summarization is **not yet implemented**.
+- `Summarise my recent emails` — check Gmail connection and guide you to Gmail/briefings. Initially status-only; M27.3 below adds local chat digests.
 - `Read my daily briefing` — report the latest saved briefing's availability and open its dedicated screen.
 
 Direct commands run on the backend, without an LLM call. Their persisted conversation turns are excluded from future model context. Calendar titles and job previews are stored as private chat messages until the conversation is deleted; disconnecting an integration does not erase earlier chat messages. Voice playback may use the device speech engine's network processing and can be audible to others. The existing per-message action consent and explicit approval workflow remain mandatory. Apply migration 0015 before deploying the updated backend.
+
+### M27.3 — Private Gmail digests and automated briefings
+
+Connect the Gmail account you intend Buddy to read. Say or type **“Buddy, summarise my recent emails”**, **“summarise today's Gmail”**, or **“summarise my unread emails.”** Direct summary requests authorize a single read-only inbox scan. Recent/unread requests cover the previous 24 hours; today's request uses the saved briefing time zone (UTC if unset). Up to five pages / 25 read and unread inbox messages are reviewed (unread requests filter accordingly); the reply contains local category counts and up to ten short highlights, prioritizing career and possible action cues. Partial scans are labeled.
+
+The digest is extractive and keyword-based, not a generative AI assessment. No full email bodies, attachments, or email content are sent to the general LLM or any external AI provider. The separate per-email AI preview/consent flow is unchanged. Do not configure a free general model as the email analysis provider. No extra LLM API key is required for local digests. Security-related details and links are suppressed on a best-effort basis; verify original messages before acting.
+
+In **Tools → Daily briefing**, enable Gmail and the new **Intelligent Gmail digest (local)** switch, choose the time and IANA time zone, optionally enable generic push, then authorize the recurring digest. Existing schedules stay metadata-only until explicitly changed. Calendar and Gmail outcomes remain independent; the previous 24-hour inbox digest is saved for up to 30 days. Say **“read my daily briefing”** to read the latest saved result. Disconnecting Gmail or disabling the digest invalidates new scheduled reads; delete history to erase saved briefings. Chat digest copies remain until their conversation is deleted. One-shot spoken playback is opt-in and may use the device speech engine. FCM delivery still requires configured credentials and live verification.
+
+Apply migration 0016 before deploying the backend and rebuild the mobile APK before physical testing.

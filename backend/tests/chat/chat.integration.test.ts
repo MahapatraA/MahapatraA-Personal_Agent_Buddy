@@ -148,6 +148,31 @@ describe('M5 chat and conversations', () => {
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Buddy show my calendar');
   });
 
+  it('runs private Gmail digest only for the owner and never forwards a local email turn to the model', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, email: 'secondary@example.test' }) };
+    const digest = { summarize: vi.fn().mockResolvedValue({ from: '2031-01-01T00:00:00Z', to: '2031-01-02T00:00:00Z', scanned: 1, complete: true,
+      counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+      highlights: [{ category: 'career', subject: 'Private Gmail interview', excerpt: 'Confidential excerpt', actionCue: true }] }) };
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ gmail, digest })));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
+    const data = payload(id, 'Summarise my recent emails');
+    expect((await request(app).post('/api/chat').set('Authorization', b.auth).send(data)).status).toBe(404);
+    expect(digest.summarize).not.toHaveBeenCalled();
+    const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(data);
+    expect(result.status).toBe(200);
+    expect(result.body.run).toMatchObject({ localCommand: 'gmail', providerCalls: 0, inputTokens: 0, outputTokens: 0 });
+    expect(result.body.message.content).toContain('Private Gmail interview');
+    expect(digest.summarize.mock.calls[0][0]).toBe(a.userId);
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).body.replayed).toBe(true);
+    expect(digest.summarize).toHaveBeenCalledOnce();
+    expect(generate).not.toHaveBeenCalled();
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke'))).status).toBe(200);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential excerpt');
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Summarise my recent emails');
+  });
+
   it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {
     const { app, generate } = mockApp();
     const { auth } = await account(app);
