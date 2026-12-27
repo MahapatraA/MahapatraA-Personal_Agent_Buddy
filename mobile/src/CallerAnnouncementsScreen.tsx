@@ -36,7 +36,7 @@ export default function CallerAnnouncementsScreen({ manager }: { manager: Caller
     { text: 'Cancel', style: 'cancel' },
     { text: 'Continue', onPress: () => void work(() => manager.device.requestRole()) }
   ]);
-  const enable = () => Alert.alert('Announce incoming callers?', 'While Buddy is open, unlocked and your phone is not silent or in Do Not Disturb, Buddy may speak a saved contact name or a generic incoming-call alert. Anyone nearby may hear it. The device speech engine may use network processing; use an offline voice for privacy. Names and numbers are not sent to Buddy’s backend or LLM. No announcements are guaranteed; the system phone app stays in control.', [
+  const enable = () => Alert.alert('Announce incoming callers?', 'While Buddy is open, unlocked and your phone is not silent or in Do Not Disturb, Buddy may speak a saved contact name or a generic incoming-call alert. Anyone nearby may hear it. The device speech engine may use network processing; use an offline voice for privacy. Your session caller rules determine which alert, if any, Buddy speaks. Names and numbers are not sent to Buddy’s backend or LLM. No announcements are guaranteed; the system phone app stays in control.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Enable for this session', onPress: () => void work(async () => {
       if (!await manager.enable()) throw Error('Not enabled');
@@ -44,7 +44,7 @@ export default function CallerAnnouncementsScreen({ manager }: { manager: Caller
   ]);
   return <PageScroll>
     <Text>Optional Android caller identification and voice announcements. Buddy does not answer, reject, silence or record calls.</Text>
-    <Text>Announcements work only when Buddy is in the foreground and the device allows sound. They are best effort; the system phone app keeps ringing normally. They are off after signing out or restarting Buddy.</Text>
+    <Text>Announcements work only when Buddy is in the foreground and the device allows sound. They are best effort; the system phone app keeps ringing normally. They are off after signing out or restarting Buddy. Customize spoken alerts in Caller management rules.</Text>
     {!manager.device.available() || state?.available === false ? <Notice text="Caller screening requires a supported native Android build (Android 10 or newer)." /> : <>
       <Text accessibilityLiveRegion="polite">Android screening role: {state ? state.roleHeld ? 'Buddy selected' : 'Not selected' : 'Checking…'}</Text>
       <Text accessibilityLiveRegion="polite">Contacts permission: {state ? state.contactsGranted ? 'Granted' : 'Not granted' : 'Checking…'}</Text>

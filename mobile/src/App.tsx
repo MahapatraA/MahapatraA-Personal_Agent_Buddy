@@ -19,6 +19,7 @@ import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 import ContactsScreen from './ContactsScreen';
 import IncomingCallControlScreen from './IncomingCallControlScreen';
+import CallerRulesScreen from './CallerRulesScreen';
 import CallerAnnouncementsScreen from './CallerAnnouncementsScreen';
 import { CallerAnnouncementsController } from './caller-announcements';
 import { callerNative } from './native-telephony';
@@ -29,7 +30,7 @@ import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } fro
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks } from './ux';
 
-type Routes = { IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
+type Routes = { CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -156,6 +157,7 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
     <NavRow title="Calendar" detail="View events and manage optional creation access" onPress={() => navigation.navigate('Calendar')} />
     {Platform.OS === 'android' && <NavRow title="Call contacts" detail="Find a number on this device and open the phone app" onPress={() => navigation.navigate('Contacts')} />}
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
+    {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
     {Platform.OS === 'android' && <NavRow title="Incoming caller announcements" detail="Optional caller ID and foreground voice alerts" onPress={() => navigation.navigate('CallerAnnouncements')} />}
     <Text style={styles.subheading} accessibilityRole="header">Job search</Text>
     <NavRow title="Discover jobs" detail="Explore permitted public job boards" onPress={() => navigation.navigate('JobDiscovery')} />
@@ -172,6 +174,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
+    {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
     {Platform.OS === 'android' && <NavRow title="Incoming caller announcements" detail="Manage local caller ID and voice consent" onPress={() => navigation.navigate('CallerAnnouncements')} />}
     <NavRow title="Notifications" detail="Manage device permission and test delivery" onPress={() => navigation.navigate('Notifications')} />
     <NavRow title="Saved memory" detail="Search, edit or delete your memories" onPress={() => navigation.navigate('Memory')} />
@@ -513,6 +516,7 @@ export default function App() {
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
           <Stack.Screen name="IncomingCallControl" component={IncomingCallControlScreen} options={{ title: "Voice call control" }} />
+          <Stack.Screen name="CallerRules" options={{ title: "Caller management rules" }}>{({ navigation }) => caller ? <CallerRulesScreen manager={caller} openAnnouncements={() => navigation.navigate('CallerAnnouncements')} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="CallerAnnouncements" options={{ title: "Caller announcements" }}>{() => caller ? <CallerAnnouncementsScreen manager={caller} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Contacts" options={{ title: "Call contacts" }}>{({ route }) => <ContactsScreen initialName={route.params?.initialName} />}</Stack.Screen>
           <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>

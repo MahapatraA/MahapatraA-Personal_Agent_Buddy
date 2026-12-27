@@ -97,3 +97,54 @@ describe('caller event privacy and consent', () => {
     expect(f.manager.enabled()).toBe(false);
   });
 });
+
+describe('caller rule changes and authorization', () => {
+  it('requires fresh consent after a rule change and applies only the new policy', async () => {
+    const f = fixture();
+    await f.manager.enable();
+    const rules = f.manager.rulesSnapshot();
+    rules.identified = 'generic';
+    rules.unidentified = 'off';
+    expect(await f.manager.applyRules(rules)).toBe(true);
+    expect(f.manager.enabled()).toBe(false);
+    expect(f.setEnabled).toHaveBeenLastCalledWith(false);
+    f.emit('Mom'); expect(f.voice.speak).not.toHaveBeenCalled();
+    f.setEnabled.mockImplementationOnce(async () => 'session-2');
+    expect(await f.manager.enable()).toBe(true);
+    f.emit('Mom', 'session-1');
+    f.emit(null, 'session-2');
+    expect(f.voice.speak).not.toHaveBeenCalled();
+    f.emit('Mom', 'session-2');
+    expect(f.voice.speak).toHaveBeenCalledExactlyOnceWith('Incoming call.');
+  });
+  it('keeps rule edits isolated from the live policy until apply, then resets at close', async () => {
+    const f = fixture();
+    const draft = f.manager.rulesSnapshot();
+    draft.identified = 'off';
+    expect(f.manager.rulesSnapshot().identified).toBe('name');
+    expect(await f.manager.applyRules(draft)).toBe(true);
+    draft.identified = 'generic';
+    expect(f.manager.rulesSnapshot().identified).toBe('off');
+    f.manager.close();
+    expect(f.manager.rulesSnapshot().identified).toBe('name');
+    expect(await f.manager.applyRules(draft)).toBe(false);
+  });
+  it('does not apply invalid or background edits', async () => {
+    const f = fixture();
+    await f.manager.enable();
+    expect(await f.manager.applyRules({ identified: 'reject' })).toBe(false);
+    f.setForeground(false);
+    expect(await f.manager.applyRules(f.manager.rulesSnapshot())).toBe(false);
+    expect(f.manager.enabled()).toBe(true);
+  });
+  it('does not apply a rule change that finishes after logout', async () => {
+    const f = fixture();
+    let resolve!: () => void;
+    f.setEnabled.mockImplementationOnce(() => new Promise(r => { resolve = () => r(null); }));
+    const draft = f.manager.rulesSnapshot(); draft.identified = 'off';
+    const pending = f.manager.applyRules(draft);
+    f.manager.close(); resolve();
+    expect(await pending).toBe(false);
+    expect(f.manager.rulesSnapshot().identified).toBe('name');
+  });
+});
