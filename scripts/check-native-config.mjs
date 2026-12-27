@@ -61,6 +61,18 @@ try {
   if (JSON.stringify(previewPermissions) !== JSON.stringify(['CALL_PHONE', 'POST_NOTIFICATIONS', 'READ_PHONE_STATE', 'USE_FULL_SCREEN_INTENT'].map(name => 'android.permission.' + name).sort())) throw Error('Unexpected debug phone permissions.');
 
   if (moduleManifest.manifest['uses-permission']?.length) throw Error('Unexpected permissions in local telephony module.');
+  const assistant = JSON.parse(autolink.stdout).modules?.find(module => module.packageName === 'buddy-assistant');
+  if (!assistant?.projects?.some(project => project.modules?.some(module => module.classifier === 'com.mahapatraa.buddy.assistant.BuddyAssistantModule'))) throw Error('Missing local Android assistant module.');
+  const assistantManifest = (await AndroidConfig.Manifest.readAndroidManifestAsync(fileURLToPath(new URL('../mobile/modules/buddy-assistant/android/src/main/AndroidManifest.xml', import.meta.url)))).manifest;
+  const assistantApp = assistantManifest.application?.[0];
+  const entry = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyAssistActivity');
+  const tileEntry = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyTileEntryActivity');
+  const tile = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyAssistantTile');
+  if (entry?.$?.['android:exported'] !== 'true' || !entry['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.intent.action.ASSIST')) ||
+      tileEntry?.$?.['android:exported'] !== 'false' || tile?.$?.['android:exported'] !== 'true' ||
+      tile?.$?.['android:permission'] !== 'android.permission.BIND_QUICK_SETTINGS_TILE' ||
+      !tile?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.service.quicksettings.action.QS_TILE')) ||
+      assistantManifest['uses-permission']?.length || assistantApp?.service?.length !== 1) throw Error('Unexpected assistant components or background permissions.');
   console.log('Native config metadata, protected screening service, disabled release dialer, opt-in debug declarations and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;

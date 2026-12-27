@@ -1,0 +1,72 @@
+import { AppState, Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
+
+type NativeAssistant = {
+  status(): Promise<unknown>;
+  consumeEntry(): Promise<unknown>;
+  requestAssistantRole(): Promise<void>;
+  manageAssistantRole(): Promise<void>;
+  requestTile(): Promise<void>;
+  startChargingMode(): Promise<unknown>;
+  stopChargingMode(token: string): Promise<void>;
+  addListener(event: string, callback: (event: unknown) => void): { remove(): void };
+};
+function native() {
+  if (Platform.OS !== 'android') return null;
+  try { return requireOptionalNativeModule<NativeAssistant>('BuddyAssistant'); } catch { return null; }
+}
+export type AssistantStatus = { available: boolean; roleAvailable: boolean; roleHeld: boolean; tilePromptAvailable: boolean; plugged: boolean; unlocked: boolean };
+const unavailable: AssistantStatus = { available: false, roleAvailable: false, roleHeld: false, tilePromptAvailable: false, plugged: false, unlocked: false };
+const foreground = () => AppState.currentState === 'active';
+const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+export const assistantNative = {
+  available: () => native() !== null,
+  async status(): Promise<AssistantStatus> {
+    try {
+      const device = native();
+      if (!device || !foreground()) return unavailable;
+      const raw = await device.status();
+      if (!raw || typeof raw !== 'object' || !foreground()) return unavailable;
+      const { roleAvailable, roleHeld, tilePromptAvailable, plugged, unlocked } = raw as Partial<AssistantStatus>;
+      if ([roleAvailable, roleHeld, tilePromptAvailable, plugged, unlocked].some(v => typeof v !== 'boolean')) return unavailable;
+      return { available: true, roleAvailable: !!roleAvailable, roleHeld: !!roleHeld, tilePromptAvailable: !!tilePromptAvailable, plugged: !!plugged, unlocked: !!unlocked };
+    } catch { return unavailable; }
+  },
+  async consumeEntry() { return foreground() && await native()?.consumeEntry() === true && foreground(); },
+  async requestRole() {
+    const device = native(); if (!device || !foreground()) throw Error('Assistant unavailable');
+    await device.requestAssistantRole();
+  },
+  async manageRole() {
+    const device = native(); if (!device || !foreground()) throw Error('Assistant unavailable');
+    await device.manageAssistantRole();
+  },
+  async requestTile() {
+    const device = native(); if (!device || !foreground()) throw Error('Tile unavailable');
+    await device.requestTile();
+  },
+  async startCharging() {
+    const device = native(); if (!device || !foreground()) return null;
+    const token = await device.startChargingMode();
+    if (!tokenValid(token)) return null;
+    if (!foreground()) { await device.stopChargingMode(token); return null; }
+    return token;
+  },
+  async stopCharging(token: string) {
+    const device = native();
+    if (!device || !tokenValid(token)) throw Error('Native stop unavailable');
+    await device.stopChargingMode(token);
+  },
+  onEntry(callback: () => void) {
+    const sub = native()?.addListener('entryAvailable', callback);
+    return () => sub?.remove();
+  },
+  onChargingEnded(callback: (token: string, reason: string) => void) {
+    const sub = native()?.addListener('chargingEnded', event => {
+      if (!event || typeof event !== 'object') return;
+      const { token, reason } = event as { token?: unknown; reason?: unknown };
+      if (tokenValid(token) && typeof reason === 'string') callback(token, reason);
+    });
+    return () => sub?.remove();
+  }
+};

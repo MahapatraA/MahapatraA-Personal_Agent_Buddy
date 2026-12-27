@@ -28,11 +28,14 @@ import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { VoiceConversation, MAX_VOICE_TURNS } from './voice-conversation';
 import { WakeWordSession } from './wake-word';
+import { ChargingSession } from './charging-mode';
+import { assistantNative } from './native-assistant';
+import HandsFreeScreen from './HandsFreeScreen';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
 
-type Routes = { CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
+type Routes = { HandsFree: undefined; CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string; initialVoice?: boolean } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -120,6 +123,7 @@ function Conversations({ api, navigation }: { api: BuddyApi } & NativeStackScree
       ListHeaderComponent={<View style={styles.homeHeader}>
         <Text style={styles.heading}>Your conversations</Text>
         <Button tone="primary" title="New conversation" onPress={() => void create()} disabled={busy} />
+        <Button title="Hands-free assistant" disabled={busy} onPress={() => navigation.navigate('HandsFree')} />
         <View style={styles.row}>
           <View style={styles.flexItem}><Button title="Tools" disabled={busy} onPress={() => navigation.navigate('Tools')} /></View>
           <View style={styles.flexItem}><Button title="Settings" disabled={busy} onPress={() => navigation.navigate('Settings')} /></View>
@@ -175,6 +179,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
     <Text style={styles.subheading} accessibilityRole="header">Account</Text>
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
+    <NavRow title="Hands-free assistant" detail="Optional system shortcut and charging mode" onPress={() => navigation.navigate('HandsFree')} />
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
     {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
     {Platform.OS === 'android' && <NavRow title="Incoming caller announcements" detail="Manage local caller ID and voice consent" onPress={() => navigation.navigate('CallerAnnouncements')} />}
@@ -198,7 +203,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const host = useRef<React.ComponentRef<typeof View>>(null);
   const keyboardTop = useRef<number | null>(null);
   const measureEpoch = useRef(0);
-  const [panel, setPanel] = useState<'options' | 'voice' | 'tools' | null>(null);
+  const [panel, setPanel] = useState<'options' | 'voice' | 'tools' | null>(route.params.initialVoice ? 'voice' : null);
   const [connections, setConnections] = useState<string[]>([]);
   const measure = useCallback(() => {
     const epoch = ++measureEpoch.current;
@@ -251,6 +256,16 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const wake = wakeRef.current;
   const [wakeState, setWakeState] = useState(wake.snapshot());
   const wakeActive = wakeState.phase !== 'off';
+  const chargingRef = useRef<ChargingSession | null>(null);
+  if (!chargingRef.current) chargingRef.current = new ChargingSession({
+    eligible: () => focused.current && AppState.currentState === 'active' && assistantNative.available(),
+    start: assistantNative.startCharging,
+    stop: assistantNative.stopCharging,
+    ended: () => { wake.stop('Charging mode ended.'); conversation.end('Charging mode ended.'); }
+  });
+  const charging = chargingRef.current;
+  const [chargingState, setChargingState] = useState(charging.snapshot());
+
   wakeActivate.current = () => {
     if (!focused.current || wakeRoute.current !== id || !wakeEligible.current || lock.current ||
         AppState.currentState !== 'active' || voice.snapshot().phase !== 'idle') return false;
@@ -275,11 +290,13 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const unsubscribe = voice.subscribe(setVoiceState);
     const unsubscribeConversation = conversation.subscribe(setConversationState);
     const unsubscribeWake = wake.subscribe(setWakeState);
+    const unsubscribeCharging = charging.subscribe(setChargingState);
+    const unsubscribeChargingNative = assistantNative.onChargingEnded((token, reason) => charging.nativeEnded(token, reason));
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
       if (wake.snapshot().phase !== 'off') wake.stop('Wake word disarmed.');
     }) : undefined;
     const appState = AppState.addEventListener('change', state => {
-      if (state !== 'active') wake.stop('Wake word disarmed.');
+      if (state !== 'active') { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
         voiceGeneration.current++;
@@ -287,8 +304,8 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         else void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; wake.stop(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
-  }, [id, measure, conversation, wake]));
+    return () => { focused.current = false; voiceGeneration.current++; wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+  }, [id, measure, conversation, wake, charging]));
   useFocusEffect(useCallback(() => {
     let active = true;
     void api.getConversation(id).then(conversation => { if (active) navigation.setParams({ title: conversation.title }); }).catch(() => undefined);
@@ -365,6 +382,16 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     setDraft(text);
     return send({ text, generation: voiceGeneration.current, conversation: true, actions });
   };
+  const enableCharging = () => {
+    if (!focused.current || AppState.currentState !== 'active' || !assistantNative.available() ||
+        charging.snapshot().phase !== 'off') return;
+    const generation = voiceGeneration.current;
+    Alert.alert('Charging mode for this chat?',
+      'While plugged in and unlocked, Buddy keeps this screen awake for at most 15 minutes. It does not start the microphone. You can separately arm Hey Buddy or start voice chat. Unplugging, locking, leaving Buddy or ending this mode turns off the screen-awake flag and ends active wake-word/voice conversations. Keeping the display on can generate heat and use power. Screen timeout resumes normally after the mode ends.',
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Enable charging mode', onPress: () => {
+        if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') void charging.start();
+      }}]);
+  };
   const armWakeWord = () => {
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle' ||
         conversation.snapshot().phase !== 'inactive' || wake.snapshot().phase !== 'off') return;
@@ -421,19 +448,19 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   }, [api, panel]);
   const openPanel = (value: 'options' | 'voice' | 'tools') => { Keyboard.dismiss(); setPanel(value); };
   const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring' | 'Applications' | 'Tools') => {
-    wake.stop(); conversation.end(); Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
+    charging.stop(); wake.stop(); conversation.end(); Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
   };
   const chooseCommand = (value: string) => {
     const apply = () => { if (!focused.current || lock.current || pending) return; setDraft(value); setPanel(null); };
     if (draft.trim()) Alert.alert('Replace draft?', 'Your unsent text will be replaced by this editable example.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Replace', onPress: apply }]);
     else apply();
   };
-  const openListing = (url: string) => { wake.stop(); conversation.end(); Alert.alert('Open career board?', url + '\nListing availability is not verified.', [
+  const openListing = (url: string) => { charging.stop(); wake.stop(); conversation.end(); Alert.alert('Open career board?', url + '\nListing availability is not verified.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Open', onPress: () => {
       if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the career board.'));
     } }
   ]); };
-  const openWebSource = (url: string) => { wake.stop(); conversation.end(); Alert.alert('Open external web source?', url + '\nThis website is not independently verified by Buddy. Do not enter credentials on unfamiliar sites.', [
+  const openWebSource = (url: string) => { charging.stop(); wake.stop(); conversation.end(); Alert.alert('Open external web source?', url + '\nThis website is not independently verified by Buddy. Do not enter credentials on unfamiliar sites.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Open browser', onPress: () => {
       if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the web source.'));
     } }
@@ -470,6 +497,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           {next !== null && <Button title="Load later messages" disabled={busy || conversationActive} onPress={() => void load(next)} />}
           <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
           <Notice text={error} /><Notice text={voiceState.error} />
+          {chargingState.notice !== '' && <Text style={styles.muted}>{chargingState.notice}</Text>}
           {wakeState.notice !== '' && <Text style={styles.muted}>{wakeState.notice}</Text>}
           {conversationState.notice !== '' && <Text style={styles.muted}>{conversationState.notice}</Text>}
           {pending && <Button title="Discard retry" disabled={busy || conversationActive} onPress={discardRetry} />}
@@ -477,6 +505,10 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         </View>}
       />
       <View style={styles.composerArea}>
+        {chargingState.phase !== 'off' && <View style={styles.voiceSession}>
+          <Text accessibilityLiveRegion="polite">{chargingState.phase === 'active' ? 'Charging mode · screen awake (15 min max)' : chargingState.phase === 'starting' ? 'Checking charging mode…' : 'Turning off charging mode…'}</Text>
+          {chargingState.phase !== 'stopping' && <Button title="Turn off charging mode" onPress={() => charging.stop('Charging mode ended.')} />}
+        </View>}
         {wakeActive && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite" style={styles.subheading}>Hey Buddy armed</Text>
           <Text accessibilityLiveRegion="polite">{wakeState.phase === 'handoff' ? 'Wake phrase detected. Wait for voice chat…' : wakeState.phase === 'waiting' ? 'Preparing to listen…' : voiceState.phase === 'permission' ? 'Checking microphone…' : 'Say “Hey Buddy” by itself.'}</Text>
@@ -527,6 +559,8 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           <Button title="Review approvals" onPress={() => openTool('Approvals')} />
         </>}
         {panel === 'voice' && <>
+          {assistantNative.available() && <Button title="Charging mode (optional)" disabled={chargingState.phase !== 'off' || busy || voiceBusy || conversationActive || wakeActive}
+            onPress={() => { setPanel(null); enableCharging(); }} />}
           <Button title="Arm Hey Buddy (optional)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive} onPress={() => { setPanel(null); armWakeWord(); }} />
           <Text style={styles.muted}>Hands-free activation in this open chat only. Requires compatible offline speech recognition; use the controls below if unavailable.</Text>
           <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive} onPress={() => { setPanel(null); startConversation(); }} />
@@ -568,13 +602,16 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
 export default function App() {
   const [user, setUser] = useState<Account | null>(null);
   const [ready, setReady] = useState(false);
+  const entryAccount = useRef<string | null>(null);
+  entryAccount.current = ready ? user?.id ?? null : null;
+  const entryBusy = useRef(false);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
   const callerRef = useRef<CallerAnnouncementsController | null>(null);
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -613,9 +650,27 @@ export default function App() {
     });
     return () => { subscription.remove(); manager.close(); if (callerRef.current === manager) callerRef.current = null; };
   }, [user]);
+  const openAssistantEntry = useCallback(async () => {
+    const account = entryAccount.current;
+    if (!account || entryBusy.current || !nav.isReady() || AppState.currentState !== 'active') return;
+    entryBusy.current = true;
+    try {
+      if (await assistantNative.consumeEntry() && entryAccount.current === account && nav.isReady() && AppState.currentState === 'active')
+        nav.navigate('HandsFree');
+    } catch { /* Missing or unsupported native module: no automatic action. */ }
+    finally { entryBusy.current = false; }
+  }, []);
+  useEffect(() => {
+    if (!user) return;
+    const off = assistantNative.onEntry(() => { void openAssistantEntry(); });
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') void openAssistantEntry(); });
+    void openAssistantEntry();
+    return () => { off(); sub.remove(); };
+  }, [user, openAssistantEntry]);
   const logout = async () => {
     if (!api) return;
     callerRef.current?.close();
+    entryAccount.current = null;
     setReady(false);
     try {
       const stopping = pushRef.current?.signOut();
@@ -631,10 +686,19 @@ export default function App() {
     {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
      !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
      !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
-      <NavigationContainer ref={nav} theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
+      <NavigationContainer ref={nav} onReady={() => { void openAssistantEntry(); }} theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation }) => <HandsFreeScreen
+            openChats={() => navigation.navigate('Conversations')}
+            startChat={async () => {
+              const account = entryAccount.current;
+              if (!account || !navigation.isFocused() || AppState.currentState !== 'active') return;
+              const item = await api.createConversation();
+              if (entryAccount.current === account && navigation.isFocused() && AppState.currentState === 'active')
+                navigation.navigate('Chat', { id: item.id, title: item.title, initialVoice: true });
+            }} />}</Stack.Screen>
           <Stack.Screen name="IncomingCallControl" component={IncomingCallControlScreen} options={{ title: "Voice call control" }} />
           <Stack.Screen name="CallerRules" options={{ title: "Caller management rules" }}>{({ navigation }) => caller ? <CallerRulesScreen manager={caller} openAnnouncements={() => navigation.navigate('CallerAnnouncements')} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="CallerAnnouncements" options={{ title: "Caller announcements" }}>{() => caller ? <CallerAnnouncementsScreen manager={caller} /> : <ActivityIndicator />}</Stack.Screen>

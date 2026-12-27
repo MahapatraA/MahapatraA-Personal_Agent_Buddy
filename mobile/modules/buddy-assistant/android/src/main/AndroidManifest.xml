@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- An optional ACTION_ASSIST activity, not an always-listening voice interaction service. -->
+    <activity android:name="com.mahapatraa.buddy.assistant.BuddyAssistActivity"
+      android:exported="true" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar">
+      <intent-filter>
+        <action android:name="android.intent.action.ASSIST" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
+    <activity android:name="com.mahapatraa.buddy.assistant.BuddyTileEntryActivity"
+      android:exported="false" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <service android:name="com.mahapatraa.buddy.assistant.BuddyAssistantTile"
+      android:label="Open Buddy" android:icon="@android:drawable/ic_btn_speak_now"
+      android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+  </application>
+</manifest>
