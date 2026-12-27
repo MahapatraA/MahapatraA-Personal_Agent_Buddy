@@ -44,6 +44,12 @@ describe('bounded private Gmail digest', () => {
     expect((await scanInboxPages(pages, { from, to }, new AbortController().signal)).complete).toBe(false);
     expect(pages).toHaveBeenCalledTimes(5);
   });
+  it('honors the requested message limit without claiming a complete scan', async () => {
+    const search = vi.fn().mockResolvedValue({ items: [mail('a'), mail('b'), mail('c')], nextPageToken: null });
+    const result = await scanInboxPages(search, { from, to, limit: 2 }, new AbortController().signal);
+    expect(result.items.map(item => item.id)).toEqual(['a', 'b']);
+    expect(result.complete).toBe(false);
+  });
   it('distinguishes first-page failure, partial page failure, empty success and revoked consent', async () => {
     const signal = new AbortController().signal;
     const search = vi.fn().mockRejectedValueOnce(Error('offline'));

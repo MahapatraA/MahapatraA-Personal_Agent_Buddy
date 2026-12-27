@@ -60,7 +60,7 @@ class BuddyTelephonyModule : Module() {
 
     AsyncFunction("requestScreeningRole") {
       val activity = requireNotNull(appContext.currentActivity)
-      check(Build.VERSION.SDK_INT >= 29 && activity.hasWindowFocus() && CallerAnnouncements.roleAvailable(activity))
+      check(Build.VERSION.SDK_INT >= 29 && !activity.isFinishing && !activity.isDestroyed && CallerAnnouncements.roleAvailable(activity)) { "Android caller screening is unavailable on this device." }
       val roles = requireNotNull(activity.getSystemService(RoleManager::class.java))
       if (!roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
         // The caller checks the actual role on resume; a launched prompt is not consent.

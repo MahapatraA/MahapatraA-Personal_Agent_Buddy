@@ -194,7 +194,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
   </PageScroll>;
 }
 
-function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenProps<Routes, 'Chat'>) {
+function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; prefs: { useMemory: boolean; allowActions: boolean }; setPrefs: (prefs: { useMemory: boolean; allowActions: boolean }) => void } & NativeStackScreenProps<Routes, 'Chat'>) {
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
@@ -215,8 +215,9 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const followEnd = useRef(true);
   const [next, setNext] = useState<number | null>(null);
   const [draft, setDraft] = useState(route.params.initialDraft ?? '');
-  const [allowActions, setAllowActions] = useState(false);
-  const [useMemory, setUseMemory] = useState(false);
+  const { allowActions, useMemory } = prefs;
+  const setAllowActions = (value: boolean) => setPrefs({ ...prefs, allowActions: value });
+  const setUseMemory = (value: boolean) => setPrefs({ ...prefs, useMemory: value });
   const [pending, setPending] = useState<ChatInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -269,7 +270,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   wakeActivate.current = () => {
     if (!focused.current || wakeRoute.current !== id || !wakeEligible.current || lock.current ||
         AppState.currentState !== 'active' || voice.snapshot().phase !== 'idle') return false;
-    setAllowActions(false); setUseMemory(false); Keyboard.dismiss();
+    Keyboard.dismiss();
     sessionRoute.current = id;
     return conversation.start();
   };
@@ -293,10 +294,10 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const unsubscribeCharging = charging.subscribe(setChargingState);
     const unsubscribeChargingNative = assistantNative.onChargingEnded((token, reason) => charging.nativeEnded(token, reason));
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
-      if (wake.snapshot().phase !== 'off') wake.stop('Wake word disarmed.');
+      if (wake.snapshot().phase !== 'off' && voice.snapshot().phase !== 'permission') wake.stop('Wake word disarmed because Android lost focus. Return to the chat and arm again.');
     }) : undefined;
     const appState = AppState.addEventListener('change', state => {
-      if (state !== 'active') { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
+      if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
         voiceGeneration.current++;
@@ -343,7 +344,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       if (command.kind !== 'chat') {
         if (!focused.current || AppState.currentState !== 'active') return null;
         if (command.kind === 'invalid') { setError('Use a saved contact name, for example: Buddy, call Mom.'); return null; }
-        setError(''); setDraft(''); setPanel(null); setAllowActions(false); setUseMemory(false);
+        setError(''); setDraft(''); setPanel(null);
         conversation.end();
         navigation.navigate('Contacts', { initialName: command.name });
         return null;
@@ -352,7 +353,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions };
-    setPending(input); setUseMemory(false); setAllowActions(false); setPanel(null);
+    setPending(input); setPanel(null);
     try {
       const result = await api.chat(input);
       if (result.run.status === 'completed') {
@@ -392,45 +393,53 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') void charging.start();
       }}]);
   };
+  const afterVoicePanel = (run: () => void) => {
+    const generation = voiceGeneration.current;
+    setPanel(null);
+    setTimeout(() => {
+      if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') run();
+      else if (focused.current) setError('Voice start was interrupted. Open Voice and try again.');
+    }, 400);
+  };
   const armWakeWord = () => {
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle' ||
         conversation.snapshot().phase !== 'inactive' || wake.snapshot().phase !== 'off') return;
     const generation = voiceGeneration.current;
     Alert.alert('Enable “Hey Buddy” for this chat?',
       'Buddy will use the compatible on-device English recognizer in short listening windows for up to five minutes (or 40 attempts). Only the exact phrase “Hey Buddy” activates voice chat. Other speech is discarded and is not sent or saved by Buddy. Say the phrase by itself, wait for Listening, then speak your question. Voice chat sends subsequent final transcripts automatically, saves messages and reads replies aloud; the configured AI provider and device speech engine may use network processing. Memory and action proposals start off; proposals still require approval. Anyone nearby could activate it, so do not arm it around sensitive conversations. Stop anytime. Leaving this chat, losing foreground, errors or one activation disarms it. No locked-screen or background listening.',
-      [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm Hey Buddy', onPress: () => {
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm Hey Buddy', onPress: () => afterVoicePanel(() => {
         if (!focused.current || generation !== voiceGeneration.current || !wakeEligible.current ||
             lock.current || AppState.currentState !== 'active') return;
-        setAllowActions(false); setUseMemory(false); Keyboard.dismiss();
+        Keyboard.dismiss();
         wakeRoute.current = id;
-        wake.start();
-      }}]);
+        if (!wake.start()) setError('Could not arm Hey Buddy. Check the empty draft and try again.');
+      })}]);
   };
   const startConversation = () => {
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
     Alert.alert('Start voice conversation?',
       'While this chat is open, each final transcript is sent automatically and Buddy reads replies aloud before listening again. Speech recognition is on-device when supported; playback may use your device’s network speech engine and private replies may be audible. Messages are saved and ordinary requests may use the configured AI provider. Public web searches send public queries to configured services. Avoid speaking secrets. Memory is off. Action proposals are off unless you explicitly enable them for the current listening turn, and still need review. Stop anytime; the session also ends after 10 turns, 10 minutes, errors or leaving this screen.',
-      [{ text: 'Cancel', style: 'cancel' }, { text: 'Start voice chat', onPress: () => {
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Start voice chat', onPress: () => afterVoicePanel(() => {
         if (!focused.current || generation !== voiceGeneration.current || !conversationReady.current || lock.current || AppState.currentState !== 'active') return;
-        setAllowActions(false); setUseMemory(false); setPanel(null); Keyboard.dismiss();
+        setPanel(null); Keyboard.dismiss();
         sessionRoute.current = id;
-        conversation.start();
-      }}]);
+        if (!conversation.start()) setError('Could not start voice chat. Check the empty draft and try again.');
+      })}]);
   };
   const speakAndSend = () => {
     if (conversation.snapshot().phase !== 'inactive' || !focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
     Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved except local contact commands, which open the contact picker. Direct Gmail summary requests read connected inbox subjects and snippets locally. Explicit web search sends your public query and retrieved excerpts to configured services; never dictate secrets. Action proposals still require review. Use Dictate instead to review your transcript first.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Speak and send', onPress: () => {
+      { text: 'Speak and send', onPress: () => afterVoicePanel(() => {
         if (!focused.current || lock.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current || voice.snapshot().phase !== 'idle') return;
         void voice.dictate(text => {
           if (!focused.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current) return;
           setDraft(text);
           void send({ text, generation });
         });
-      } }
+      }) }
     ]);
   };
   useEffect(() => {
@@ -560,18 +569,27 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         </>}
         {panel === 'voice' && <>
           {assistantNative.available() && <Button title="Charging mode (optional)" disabled={chargingState.phase !== 'off' || busy || voiceBusy || conversationActive || wakeActive}
-            onPress={() => { setPanel(null); enableCharging(); }} />}
-          <Button title="Arm Hey Buddy (optional)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive} onPress={() => { setPanel(null); armWakeWord(); }} />
+            onPress={() => { afterVoicePanel(enableCharging); }} />}
+          <Button title="Arm Hey Buddy (optional)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive} onPress={() => { afterVoicePanel(armWakeWord); }} />
           <Text style={styles.muted}>Hands-free activation in this open chat only. Requires compatible offline speech recognition; use the controls below if unavailable.</Text>
-          <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive} onPress={() => { setPanel(null); startConversation(); }} />
+          <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive} onPress={() => { afterVoicePanel(startConversation); }} />
           <Text style={styles.muted}>Alternates listening and spoken replies until you stop. You can interrupt a reply or speak “End voice chat”.</Text>
-          <Button title="Speak and send" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={() => { setPanel(null); speakAndSend(); }} />
+          <Button title="Speak and send" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={() => { afterVoicePanel(speakAndSend); }} />
           <Button title="Dictate (English)" disabled={busy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
             if (!focused.current || lock.current || pending) return;
             const generation = voiceGeneration.current;
-            setPanel(null);
-            void voice.dictate(text => { if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') setDraft(old => appendDictation(old, text)); });
+            afterVoicePanel(() => { void voice.dictate(text => { if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') setDraft(old => appendDictation(old, text)); }); });
           }} />
+          {Platform.OS === 'android' && <Button title="System dictation (may use internet)" disabled={busy || !!pending || voiceBusy} onPress={() => afterVoicePanel(() => {
+            const generation = voiceGeneration.current;
+            Alert.alert('Use system speech recognition?', 'Your Android speech provider may send audio to its servers. Buddy will put the transcript in your draft for review, not send it automatically. This does not enable background listening or Hey Buddy.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Dictate', onPress: () => afterVoicePanel(() => {
+                if (generation !== voiceGeneration.current || !focused.current || lock.current) return;
+                void voice.dictate(text => { if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') setDraft(old => appendDictation(old, text)); }, 'network');
+              }) }
+            ]);
+          })} />}
           <Button title="Read latest reply" disabled={busy || !latestResponse || next !== null} onPress={() => {
             if (!latestResponse) return;
             const generation = voiceGeneration.current;
@@ -583,10 +601,10 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           }} />
         </>}
         {panel === 'options' && <>
-          <Text>Permissions apply to this message only.</Text>
+          <Text>Preferences stay on across chats during this sign-in. They reset on sign-out or app restart. Turn them off anytime. Actions still require individual approval. Continuous voice turns have separate consent.</Text>
           <View style={styles.options}>
             <View style={styles.row}><Text style={{ flex: 1 }}>Use matching saved memories (shared with the configured AI provider)</Text>
-              <Switch accessibilityLabel="Use saved memories for this message" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} /></View>
+              <Switch accessibilityLabel="Use saved memories during this sign-in" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} /></View>
             <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (review required)</Text>
               <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} /></View>
           </View>
@@ -607,6 +625,7 @@ export default function App() {
   const entryBusy = useRef(false);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
+  const [chatPrefs, setChatPrefs] = useState<{ owner: string; useMemory: boolean; allowActions: boolean } | null>(null);
   const callerRef = useRef<CallerAnnouncementsController | null>(null);
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
@@ -619,9 +638,9 @@ export default function App() {
     void api.restore().then(setUser).catch(e => setError(errorText(e))).finally(() => setReady(true));
   }, [api]);
   useEffect(() => {
-    if (!api || !user) { setPush(null); return; }
+    if (!api || !user) { setPush(null); setChatPrefs(null); return; }
     const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, event => {
-      if (event?.kind !== 'briefing_voice') { Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
+      if (event?.kind !== 'briefing_voice') { if (!event?.opened) Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
       const open = () => {
         if (pushRef.current !== manager || !nav.isReady() || AppState.currentState !== 'active') return;
         nav.navigate('Briefings', { invite: Crypto.randomUUID() });
@@ -716,7 +735,7 @@ export default function App() {
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
           <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} />}</Stack.Screen>
+          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs?.owner === user.id ? chatPrefs : { useMemory: false, allowActions: false }} setPrefs={prefs => setChatPrefs({ owner: user.id, ...prefs })} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}
   </SafeAreaProvider>;

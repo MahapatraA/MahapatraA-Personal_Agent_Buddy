@@ -20,6 +20,9 @@ function fixture() {
 describe('explicit local commands', () => {
   it('understands common spoken and typed requests', () => {
     expect(classifyCommand('Hey Buddy, summarise my recent emails!')).toEqual({ kind: 'gmail', scope: 'recent' });
+    expect(classifyCommand('Summerise my latest gmails')).toEqual({ kind: 'gmail', scope: 'recent' });
+    expect(classifyCommand('Buddy, summarise my last 5 emails')).toEqual({ kind: 'gmail', scope: 'recent', limit: 5 });
+    expect(classifyCommand('Give me a summary of my inbox')).toEqual({ kind: 'gmail', scope: 'recent' });
     expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail', scope: 'recent' });
     expect(classifyCommand("Can you summerise my today's Gmail?")).toEqual({ kind: 'gmail', scope: 'today' });
     expect(classifyCommand('Summarise my unread emails today')).toEqual({ kind: 'gmail', scope: 'unreadToday' });
@@ -29,6 +32,12 @@ describe('explicit local commands', () => {
     expect(classifyCommand('Search jobs for Backend Engineer in India')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: 'India' });
     expect(classifyCommand('Find jobs')).toEqual({ kind: 'jobs', query: null });
     expect(classifyCommand('Read my daily briefing')).toEqual({ kind: 'briefing' });
+  });
+  it('uses a bounded all-date inbox query only for an explicit count', async () => {
+    const f = fixture();
+    const reply = await f.router.execute(classifyCommand('Buddy, summarise my last 5 emails')!, userId);
+    expect(f.digest.summarize).toHaveBeenCalledWith(userId, { from: new Date(0), to: now, unreadOnly: false, limit: 5, latest: true }, expect.any(AbortSignal));
+    expect(reply).toContain('Up to 5 messages in Gmail result order');
   });
   it('does not run tools for quoted, mixed, or indirect instructions', () => {
     for (const text of ['Explain how to search jobs', 'Summarise my emails and send them', '"show my calendar"', 'Find backend jobs in India and then apply', 'Search jobs for https://evil.example', 'Remember my calendar', 'x'.repeat(351)]) {

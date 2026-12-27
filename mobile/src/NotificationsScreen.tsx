@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, Linking, StyleSheet } from 'react-native';
 import { Button, Text, Notice, PageScroll } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
@@ -31,9 +31,15 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
       !status.enabled ? <Text>FCM is not configured on the backend.</Text> :
       !status.available ? <Text>Push requires a Firebase-configured native Android or iOS build, not Expo Go.</Text> :
       <Text>{status.registered ? 'Notifications enabled on this device.' : status.optedIn ? 'Registration unavailable; refresh or enable again.' : 'Notifications disabled.'}</Text>}
+    {status?.channels && <>
+      <Text>Android notification permission: {status.channels.systemEnabled ? 'Allowed' : 'Blocked'}</Text>
+      <Text>Update alerts: {status.channels.updates} · Briefing alerts: {status.channels.briefings}</Text>
+      <Button title="Open device notification settings" onPress={() => void Linking.openSettings().catch(() => setNotice('Open Android Settings → Apps → Buddy → Notifications.'))} />
+    </>}
     <Button tone="primary" title="Enable notifications" disabled={busy || !status?.enabled || !status.available || status.registered} onPress={() => void perform(() => manager.enable(), 'Notifications enabled.')} />
     <Button title="Disable notifications" disabled={busy} onPress={() => void perform(() => manager.disable(), 'Notifications disabled.')} />
     <Button title="Send test notification" disabled={busy || !status?.registered} onPress={() => void perform(async () => { await manager.test(); }, 'FCM accepted the test; delivery is not guaranteed.')} />
+    <Text>{manager.receivedAt() ? 'Last message observed by this app: ' + new Date(manager.receivedAt()!).toLocaleString() : 'No message receipt observed by this app session yet. OS-displayed alerts while Buddy is closed may not appear here.'}</Text>
     <Button title="Refresh status" disabled={busy} onPress={() => void perform(() => manager.sync())} />
   </PageScroll>;
 }

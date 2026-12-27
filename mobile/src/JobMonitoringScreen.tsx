@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Alert, StyleSheet, View } from 'react-native';
 import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
+import { deviceTimezone, validScheduleTimezone, wallTimeLabel, nextRunLabel } from './schedule-display';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError, type BuddyApi, type JobMonitoringStatus } from './api';
@@ -8,7 +9,7 @@ import { ApiError, type BuddyApi, type JobMonitoringStatus } from './api';
 export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyApi; openHistory: () => void }) {
   const [status, setStatus] = useState<JobMonitoringStatus | null>(null);
   const [query, setQuery] = useState(''), [location, setLocation] = useState('');
-  const [time, setTime] = useState('08:00'), [timezone, setTimezone] = useState('UTC'), [push, setPush] = useState(false);
+  const [time, setTime] = useState('08:00'), [timezone, setTimezone] = useState(deviceTimezone()), [push, setPush] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const lock = useRef(false);
   const action = async (work: () => Promise<void>) => {
@@ -19,7 +20,7 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
   };
   const refresh = async () => {
     const data = await api.monitoringSettings(); setStatus(data);
-    setQuery(data.query); setLocation(data.location); setTime(data.time); setTimezone(data.timezone); setPush(data.push);
+    setQuery(data.query); setLocation(data.location); setTime(data.time); setTimezone(!data.enabled && data.timezone === 'UTC' ? deviceTimezone() : data.timezone); setPush(data.push);
   };
   useFocusEffect(useCallback(() => { void action(refresh); }, [api]));
   const save = () => {
@@ -32,7 +33,7 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
   };
   const disable = () => Alert.alert('Disable monitoring?', 'This erases saved monitoring filters and cancels queued searches. Previously saved jobs remain until you clear discovery history.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disable', style: 'destructive', onPress: () => void action(async () => {
-      await api.disableMonitoring(); setStatus(null); setQuery(''); setLocation(''); setPush(false); setTime('08:00'); setTimezone('UTC'); await refresh();
+      await api.disableMonitoring(); setStatus(null); setQuery(''); setLocation(''); setPush(false); setTime('08:00'); setTimezone(deviceTimezone()); await refresh();
     }) }
   ]);
   const last = status?.lastRun;
@@ -43,14 +44,16 @@ export default function JobMonitoringScreen({ api, openHistory }: { api: BuddyAp
     {!!status?.sources.length && <Text>Boards: {status.sources.map(s => s.company + ' (' + s.provider + ')').join(', ')}</Text>}
     <TextInput style={styles.input} accessibilityLabel="Job title or company" placeholder="Job title or company" maxLength={100} value={query} onChangeText={setQuery} editable={!busy} />
     <TextInput style={styles.input} accessibilityLabel="Location filter" placeholder="Location (optional)" maxLength={100} value={location} onChangeText={setLocation} editable={!busy} />
-    <Text>Daily local time (HH:MM)</Text>
+    <Text>Daily time (24-hour entry)</Text>
     <TextInput style={styles.input} accessibilityLabel="Monitoring time" value={time} maxLength={5} onChangeText={setTime} editable={!busy} />
-    <Text>Time zone (IANA, e.g. Asia/Kolkata)</Text>
+    <Text>Time zone for this time</Text>
     <TextInput style={styles.input} accessibilityLabel="Monitoring timezone" value={timezone} maxLength={64} autoCapitalize="none" onChangeText={setTimezone} editable={!busy} />
+    <Text>{wallTimeLabel(time)}</Text>
+    <Button title={'Use device time zone (' + deviceTimezone() + ')'} disabled={busy} onPress={() => setTimezone(deviceTimezone())} />
     <View style={styles.row}><Text style={{ flex: 1 }}>Generic push for newly saved jobs</Text><Switch accessibilityLabel="Monitoring notifications" value={push} onValueChange={setPush} disabled={busy} /></View>
-    <Button tone="primary" title="Authorize and save schedule" disabled={busy || !status?.available || !query.trim() || !timezone.trim() || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)} onPress={save} />
+    <Button tone="primary" title="Authorize and save schedule" disabled={busy || !status?.available || !query.trim() || !validScheduleTimezone(timezone) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)} onPress={save} />
     <Button tone="danger" title="Disable and clear monitoring settings" disabled={busy} onPress={disable} />
-    {status?.nextRunAt && !status.needsConsent && status.available && <Text>Next scheduled run: {new Date(status.nextRunAt).toLocaleString()} (device time)</Text>}
+    {status?.nextRunAt && !status.needsConsent && status.available && <Text>Next scheduled run: {nextRunLabel(status.nextRunAt, status.timezone)}</Text>}
     <Busy visible={busy} /><Notice text={error} />
     <Button title="Refresh status" disabled={busy} onPress={() => void action(refresh)} />
     <Text style={styles.heading}>Last completed search</Text>

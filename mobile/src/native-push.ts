@@ -1,7 +1,8 @@
-import { PermissionsAndroid, Platform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
-import type { PushNative, PushStorage } from './push-manager';
+import { requireOptionalNativeModule } from 'expo';
+import type { PushNative, PushStorage, PushChannels } from './push-manager';
 
 type MessagingModule = typeof import('@react-native-firebase/messaging');
 // Load only when invoked; Expo Go and non-Firebase builds keep the rest of Buddy usable.
@@ -41,8 +42,17 @@ export const pushNative: PushNative = {
     const status = prompt ? await sdk.requestPermission(instance) : await sdk.hasPermission(instance);
     return status === sdk.AuthorizationStatus.AUTHORIZED || status === sdk.AuthorizationStatus.PROVISIONAL;
   },
+  async channels() {
+    if (Platform.OS !== 'android') return null;
+    const helper = requireOptionalNativeModule<{ notificationChannelsStatus?: () => Promise<PushChannels> }>('BuddyAssistant');
+    return await helper?.notificationChannelsStatus?.() ?? null;
+  },
   async token() {
     const { sdk, instance } = messaging();
+    if (Platform.OS === 'android') {
+      const helper = requireOptionalNativeModule<{ ensureNotificationChannels?: () => Promise<boolean> }>('BuddyAssistant');
+      if (helper?.ensureNotificationChannels && !await helper.ensureNotificationChannels()) throw Error('Notifications are blocked in Android settings.');
+    }
     if (Platform.OS === 'ios') await sdk.registerDeviceForRemoteMessages(instance);
     await sdk.setAutoInitEnabled(instance, true);
     return sdk.getToken(instance);
@@ -65,10 +75,16 @@ export const pushNative: PushNative = {
     const deliver = (event: { messageId?: string; sentTime?: number; data?: Record<string, unknown> }, opened: boolean) => {
       if (!subscribed) return;
       const kind = event.data?.kind === 'briefing_voice' ? 'briefing_voice' : 'update';
-      if (opened && kind !== 'briefing_voice') return;
+
       if (kind === 'briefing_voice' && (!event.sentTime || Date.now() - event.sentTime > 300000 || event.sentTime > Date.now() + 60000)) return;
       if (event.messageId && seen.has(event.messageId)) return;
       if (event.messageId) { if (seen.size >= 100) seen.clear(); seen.add(event.messageId); }
+      if (!opened && Platform.OS === 'android' && AppState.currentState === 'active') {
+        try {
+          const helper = requireOptionalNativeModule<{ postForegroundNotification?: (briefing: boolean) => Promise<boolean> }>('BuddyAssistant');
+          void helper?.postForegroundNotification?.(kind === 'briefing_voice').catch(() => undefined);
+        } catch { /* In-app notice remains available when the native helper is absent. */ }
+      }
       message({ kind, opened });
     };
     const offMessage = sdk.onMessage(instance, event => deliver(event, false));

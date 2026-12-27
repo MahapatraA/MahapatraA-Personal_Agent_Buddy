@@ -21,7 +21,7 @@ export default function CallerAnnouncementsScreen({ manager }: { manager: Caller
     if (!active() || lock.current) return;
     lock.current = true; setBusy(true); setError('');
     try { await task(); await refresh(); }
-    catch { if (active()) setError('Could not update caller announcements. Refresh or check Android settings.'); }
+    catch { if (active()) setError('Could not update caller announcements. Check Android Default apps → Caller ID and spam app. If Buddy is absent, the installed build or device may not be eligible.'); }
     finally { lock.current = false; if (focused.current) setBusy(false); }
   };
 
@@ -34,7 +34,7 @@ export default function CallerAnnouncementsScreen({ manager }: { manager: Caller
 
   const requestRole = () => Alert.alert('Choose Buddy for caller ID?', 'Android may replace your current caller ID and spam-screening app. Buddy allows every call and does not block spam. You can restore your previous screening app in Android default apps settings.', [
     { text: 'Cancel', style: 'cancel' },
-    { text: 'Continue', onPress: () => void work(() => manager.device.requestRole()) }
+    { text: 'Continue', onPress: () => { setTimeout(() => { if (active()) void work(() => manager.device.requestRole()); }, 400); } }
   ]);
   const enable = () => Alert.alert('Announce incoming callers?', 'While Buddy is open, unlocked and your phone is not silent or in Do Not Disturb, Buddy may speak a saved contact name or a generic incoming-call alert. Anyone nearby may hear it. The device speech engine may use network processing; use an offline voice for privacy. Your session caller rules determine which alert, if any, Buddy speaks. Names and numbers are not sent to Buddy’s backend or LLM. No announcements are guaranteed; the system phone app stays in control.', [
     { text: 'Cancel', style: 'cancel' },

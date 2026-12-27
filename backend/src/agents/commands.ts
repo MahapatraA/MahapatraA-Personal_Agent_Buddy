@@ -19,7 +19,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -55,7 +55,12 @@ export function parseReminderRequest(text: string, now: Date, zone: string): str
 export function classifyCommand(message: string): LocalCommand | null {
   if (message.length > 350) return null;
   const text = clean(message).replace(/^\s*(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[?!.,]+$/, '').trim();
-  if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) ){0,2}(?:gmail|emails?|mail|inbox)(?: (?:from )?today)?$/i.test(text)) {
+  const numbered = /^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|read|brief me on|give me a summary of) (?:my |the )?(?:last|latest|recent|most recent) (\d{1,3}) (?:gmails?|emails?|messages?|mails?)(?: (?:from )?today)?$/i.exec(text);
+  if (numbered && Number(numbered[1]) >= 1 && Number(numbered[1]) <= 25)
+    return { kind: 'gmail', scope: /\btoday$/i.test(text) ? 'today' : 'recent', limit: Number(numbered[1]) };
+  if (/^(?:(?:can|could|would) you )?(?:please )?(?:give me (?:a |the )?summary of|tell me (?:about|what is new in)) (?:my |the )?(?:recent |latest )?(?:gmails?|emails?|mail|inbox)$/i.test(text))
+    return { kind: 'gmail', scope: 'recent' };
+  if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on) (?:all )?(?:my )?(?:(?:today'?s|recent|latest|unread|today) ){0,2}(?:gmails?|emails?|mails?|inbox)(?: (?:from )?today)?$/i.test(text)) {
     const today = /\btoday(?:'s)?\b/i.test(text), unread = /\bunread\b/i.test(text);
     return { kind: 'gmail', scope: today ? (unread ? 'unreadToday' : 'today') : unread ? 'unread' : 'recent' };
   }
@@ -145,11 +150,12 @@ export class CommandRouter {
             const today = command.scope === 'today' || command.scope === 'unreadToday';
             const unread = command.scope === 'unread' || command.scope === 'unreadToday';
             const timezone = today ? (await briefings.settings(userId)).timezone : 'UTC';
-            const from = today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
+            const latest = !!command.limit && !today;
+            const from = latest ? new Date(0) : today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
             signal.throwIfAborted();
-            const summary = await digest.summarize(userId, { from, to, unreadOnly: unread }, signal);
-            const label = today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' : unread ? 'Unread inbox, last 24 hours' : 'Inbox, last 24 hours';
-            return label + '\n' + formatDigest(summary);
+            const summary = await digest.summarize(userId, { from, to, unreadOnly: unread, ...(command.limit ? { limit: command.limit, ...(latest ? { latest: true } : {}) } : {}) }, signal);
+            const label = latest ? 'Inbox (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' : unread ? 'Unread inbox, last 24 hours' : 'Inbox, last 24 hours';
+            return (command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + '\n' + formatDigest(summary);
           }
           case 'calendar': {
             const status = await calendar.status(userId);

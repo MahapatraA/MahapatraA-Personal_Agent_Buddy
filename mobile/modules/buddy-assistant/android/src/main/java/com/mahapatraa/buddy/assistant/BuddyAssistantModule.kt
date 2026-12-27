@@ -1,6 +1,10 @@
 package com.mahapatraa.buddy.assistant
 
 import android.app.StatusBarManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Intent
@@ -23,6 +27,62 @@ class BuddyAssistantModule : Module() {
     OnActivityEntersBackground { charging.stop(null, "background") }
     OnActivityDestroys { charging.stop(null, "background") }
     OnDestroy { charging.stop(null, "background") }
+
+    AsyncFunction("ensureNotificationChannels") {
+      val context = requireNotNull(appContext.reactContext)
+      val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+      if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(NotificationChannel("buddy_updates", "Buddy updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        })
+        manager.createNotificationChannel(NotificationChannel("buddy_briefings", "Scheduled briefings", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "Alerts for explicitly scheduled briefings"
+          enableVibration(true)
+          lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+        })
+      }
+      manager.areNotificationsEnabled()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("notificationChannelsStatus") {
+      val context = requireNotNull(appContext.reactContext)
+      val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+      val updates = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_updates")?.importance else null
+      val briefings = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_briefings")?.importance else null
+      mapOf(
+        "systemEnabled" to manager.areNotificationsEnabled(),
+        "updates" to (updates?.let { if (it == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it < NotificationManager.IMPORTANCE_DEFAULT) "silent" else "enabled" } ?: "unknown"),
+        "briefings" to (briefings?.let { if (it == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it < NotificationManager.IMPORTANCE_DEFAULT) "silent" else "enabled" } ?: "unknown")
+      )
+    }.runOnQueue(Queues.MAIN)
+
+    // FCM v1 notification messages are not automatically displayed while the app is foregrounded.
+    // Only fixed, non-sensitive templates are allowed; no remotely supplied text.
+    AsyncFunction("postForegroundNotification") { briefing: Boolean ->
+      val context = requireNotNull(appContext.reactContext)
+      val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+      if (!manager.areNotificationsEnabled()) return@AsyncFunction false
+      val channel = if (briefing) "buddy_briefings" else "buddy_updates"
+      if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE)
+        return@AsyncFunction false
+      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+      val pending = launch?.let { PendingIntent.getActivity(context, 3801, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) }
+      @Suppress("DEPRECATION")
+      val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
+      builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(if (briefing) "Buddy briefing ready" else "Buddy")
+        .setContentText(if (briefing) "Open Buddy to answer and listen." else "You have a new Buddy update.")
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setAutoCancel(true)
+        .setOnlyAlertOnce(true)
+      if (pending != null) builder.setContentIntent(pending)
+      if (Build.VERSION.SDK_INT < 26) {
+        @Suppress("DEPRECATION")
+        builder.setDefaults(Notification.DEFAULT_SOUND or Notification.DEFAULT_VIBRATE)
+      }
+      manager.notify(if (briefing) 3802 else 3803, builder.build())
+      true
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("status") {
       val activity = requireNotNull(appContext.currentActivity)
