@@ -102,13 +102,30 @@ describe('evidence-checked isolated summarization', () => {
     expect(validatePoints(summary, [source])).not.toBeNull();
     expect(validatePoints('```json\n' + summary + '\n```', [source])).not.toBeNull();
   });
+  it('rejects invented numbers even with a genuine excerpt', () => {
+    const cricket = { ...source, excerpt: 'India scored 241 runs in the first match of the series.' };
+    expect(validatePoints(JSON.stringify({ points: [{ text: 'India scored 341 runs.', source: 1, evidence: cricket.excerpt }] }), [cricket])).toBeNull();
+    expect(validatePoints(JSON.stringify({ points: [{ text: 'India scored 241 runs.', source: 1, evidence: cricket.excerpt }] }), [cricket])).not.toBeNull();
+  });
+  it('puts a concise answer first and ranks fallback excerpts without inventing a fact', async () => {
+    const f = fixture('not JSON');
+    const relevant = { ...source, id: 2, title: 'Match report', url: 'https://www.icc-cricket.com/news/example', excerpt: 'Menu and navigation links. India and Sri Lanka played a cricket match in Colombo. Other links and related content.' };
+    f.search.mockResolvedValueOnce([source, relevant]);
+    const reply = await f.service.answer('India Sri Lanka cricket');
+    expect(reply).toContain('could not produce a supported summary');
+    expect(reply.indexOf('India and Sri Lanka played')).toBeLessThan(reply.indexOf(excerpt));
+    expect(reply).not.toContain('Menu and navigation links.');
+    expect(reply).toContain(relevant.url);
+    expect(reply).toContain('not independently verified');
+    expect(reply.indexOf('Retrieved ')).toBeGreaterThan(reply.indexOf('India and Sri Lanka played'));
+  });
   it('falls back to bounded excerpts instead of trusting tool calls or hallucinated citations', async () => {
     const f = fixture('{"points":[{"text":"invented fact","source":5,"evidence":"fake evidence for testing"}]}');
     const reply = await f.service.answer(query);
-    expect(reply).toContain('No evidence-checked AI summary available');
+    expect(reply).toContain('could not produce a supported summary');
     expect(reply).not.toContain('invented fact');
     f.generate.mockResolvedValueOnce({ content: summary, toolCalls: [{ id: 'bad', name: 'send_email', arguments: '{}' }] });
-    expect(await f.service.answer(query)).toContain('No evidence-checked AI summary available');
+    expect(await f.service.answer(query)).toContain('could not produce a supported summary');
     f.generate.mockRejectedValueOnce(new Error('secret'));
     expect(await f.service.answer(query)).not.toContain('secret');
   });

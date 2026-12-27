@@ -2,6 +2,7 @@ import { classifyCommand, type LocalCommand, type LocalCommandKind } from './com
 import { classifyWebCommand, type WebCommand } from '../integrations/web-search/command';
 import { withAbort } from './abort';
 import { eventRequest } from '../integrations/calendar/event';
+import { commandText, naturalReadIntent, unsupportedReadIntent } from './natural-intent';
 
 type Command = LocalCommand | WebCommand;
 export type RequestPlan =
@@ -15,17 +16,27 @@ const prefix = /^(?:hey[ ,]+)?buddy[,: ]+/i;
 const polite = /^(?:(?:can|could|would) you(?: please)?|please) +/i;
 const delimiter = /(?:\s+and\s+(?:then\s+)?|,\s*(?:and\s+)?(?:then\s+)?|\s+then\s+|;\s*)/gi;
 const reminderSuffix = /^remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before)[?!.]?$/i;
-const taskStart = /^(?:(?:can|could|would) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|add|call|dial|send|email|delete|apply|submit|tailor|cancel|enable|disable|give|what|do|tell)\b/i;
+const taskStart = /^(?:(?:can|could|would|will) you(?: please)? |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|add|call|dial|send|email|delete|apply|submit|tailor|cancel|enable|disable|give|what|do|tell|catch|help|play|set|are|which|sum|recap)\b/i;
 
 function localIntent(message: string): Command | null {
-  let text = message.trim().replace(prefix, '').replace(polite, '').replace(/[?!.,]+$/, '').trim();
+  let text = commandText(message);
   if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before))$/i, ' $1');
-  text = text.replace(/’/g, "'");
+  text = text.replace(/’/g, "'")
+    .replace(/^(?:set|create) (?:a )?reminder (?:for )?(?=(?:in |at |today at |tomorrow at ))/i, 'Remind me ');
   const draft = /^(?:schedule|create|add|book) (?:an? )?(?:calendar )?event (?:called|for) ([\p{L}\p{N} ._()&'-]{1,100})$/iu.exec(text);
   if (draft && !/\b(?:today|tomorrow|at \d|remind me|and then)\b|\d{4}-\d{2}-\d{2}$/i.test(draft[1]))
     return { kind: 'calendar', draftTitle: draft[1].trim() };
   // Existing exact command grammar remains authoritative for actions.
-  const known = classifyWebCommand(message) ?? classifyCommand(text) ?? classifyCommand(message);
+  // Explicit public requests and existing action grammar have priority. The
+  // natural read grammar adds paraphrases without granting any new write permission.
+  const web = classifyWebCommand(message) ?? classifyWebCommand(text);
+  if (web) return web;
+  // Do not pass an unsupported recency/platform constraint into the legacy
+  // job parser as if it were a location or role.
+  if (/^(?:find|search|look for|show|give me|list|help me find|I(?:'m| am) looking for)\b.*\b(?:jobs?|openings?|vacancies|positions|roles)\b/i.test(text) &&
+      /\b(?:today|yesterday|posted|last \d+|this week|daily|every day|on linkedin|on indeed)\b/i.test(text)) return null;
+  if (/\bthis week$/i.test(text) && /\b(?:calendar|schedule|agenda|meetings|appointments|events)\b/i.test(text)) return null;
+  const known = naturalReadIntent(text) ?? classifyCommand(text) ?? classifyCommand(message);
   if (known) return known;
   if (/^(?:what (?:emails?|mail) (?:did I (?:get|receive)|(?:have I received)) today|what(?:'s| is) (?:new )?in my (?:gmail|inbox) today)$/i.test(text))
     return { kind: 'gmail', scope: 'today' };
@@ -55,9 +66,9 @@ function readOnly(command: Command): command is LocalCommand {
 export function planRequest(message: string): RequestPlan {
   const text = message.trim().replace(prefix, '');
   // Never normalize invisible characters into an executable command.
-  if (/[\p{Cc}\p{Cf}]/u.test(text) || text.length > 350) {
+  if (/[\p{Cc}\p{Cf}]/u.test(message) || text.length > 350) {
     if (classifyWebCommand(text)) return { kind: 'single', command: { kind: 'web', query: null } };
-    if (/^(?:(?:can|could|would) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|call|dial)\b/i.test(text) && /\b(?:gmail|emails?|inbox|calendar|jobs?|briefing|reminder|web|online|contacts?|call|dial|notifications?|applications?)\b/i.test(text)) return { kind: 'clarify', content: 'Use a short, single-line request for Buddy tools (up to 350 characters). No tool was run.' };
+    if (/^(?:(?:can|could|would|will) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|call|dial)\b/i.test(text) && /\b(?:gmail|emails?|inbox|calendar|jobs?|briefing|reminder|web|online|contacts?|call|dial|notifications?|applications?)\b/i.test(text)) return { kind: 'clarify', content: 'Use a short, single-line request for Buddy tools (up to 350 characters). No tool was run.' };
     return { kind: 'chat' };
   }
   // Split only at a new explicit task, not conjunctions in search terms, event
@@ -75,7 +86,7 @@ export function planRequest(message: string): RequestPlan {
   parts.push(text.slice(start).trim());
   if (parts.length > 1) {
     const commands = parts.map(localIntent);
-    if (commands.some(Boolean)) {
+    if (commands.some(Boolean) || parts.some(part => unsupportedReadIntent(commandText(part)))) {
       if (parts.length > 3 || !commands.every((command): command is LocalCommand => command !== null && readOnly(command)))
         return { kind: 'clarify', content: separate };
       return { kind: 'batch', commands };
@@ -85,6 +96,10 @@ export function planRequest(message: string): RequestPlan {
   if (command) return { kind: 'single', command };
   if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on|give me a summary of)\b/i.test(text) && /\b(?:gmails?|emails?|inbox)\b/i.test(text))
     return { kind: 'clarify', content: 'I can summarize recent or unread inbox messages from your connected Gmail, or up to 25 messages in Gmail result order. Which messages would you like? No email was accessed.' };
+  const unsupported = unsupportedReadIntent(commandText(text));
+  if (unsupported) return { kind: 'clarify', content: unsupported };
+  if (/^(?:set|create|schedule) (?:a )?reminder\b/i.test(commandText(text)))
+    return { kind: 'clarify', content: 'When should I remind you? For a generic reminder, give a future time (for example, in 20 minutes). For an event reminder, name the event, date, time and minutes before. Nothing was scheduled.' };
   // Direct dialing and application submission are intentionally not backend tools.
   if (/^(?:call|dial)\b/i.test(text.replace(polite, '')))
     return { kind: 'clarify', content: 'Use Buddy on your phone: say “Call Mom” or open Contacts and confirm the saved contact. No call was placed.' };
