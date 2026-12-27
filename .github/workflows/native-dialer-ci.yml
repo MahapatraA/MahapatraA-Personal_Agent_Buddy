@@ -4,10 +4,12 @@ on:
   pull_request:
     paths:
       - 'mobile/modules/buddy-telephony/**'
+      - 'mobile/modules/buddy-assistant/**'
       - 'mobile/app.json'
       - 'mobile/app.config.js'
       - 'mobile/plugins/**'
       - 'scripts/check-dialer-merged-manifests.py'
+      - 'scripts/check-assistant-merged-manifests.py'
       - 'mobile/package*.json'
       - '.github/workflows/native-dialer-ci.yml'
 permissions:
@@ -43,7 +45,8 @@ jobs:
         working-directory: mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew :buddy-telephony:compileReleaseKotlin :buddy-telephony:testDebugUnitTest :app:processDebugMainManifest :app:processReleaseMainManifest -PbuddyDialerPreview=true --console=plain --max-workers=2
+          ./gradlew :buddy-telephony:compileReleaseKotlin :buddy-telephony:testDebugUnitTest :buddy-assistant:compileReleaseKotlin :buddy-assistant:testDebugUnitTest :app:processDebugMainManifest :app:processReleaseMainManifest -PbuddyDialerPreview=true --console=plain --max-workers=2
       - name: Verify the actual merged manifests
         run: |
           python ../scripts/check-dialer-merged-manifests.py android/app/build/intermediates
+          python ../scripts/check-assistant-merged-manifests.py android/app/build/intermediates

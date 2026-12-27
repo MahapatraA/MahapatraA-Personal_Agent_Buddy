@@ -1,0 +1,39 @@
+"""Verify actual Gradle merged debug/release assistant manifest privacy boundaries."""
+import pathlib
+import sys
+import xml.etree.ElementTree as ET
+
+ANDROID = "{http://schemas.android.com/apk/res/android}"
+PREFIX = "com.mahapatraa.buddy.assistant."
+
+def attr(node, name):
+    return node.get(ANDROID + name) if node is not None else None
+
+def check(root, variant):
+    task = f"process{variant.title()}MainManifest"
+    paths = [p for p in root.rglob("AndroidManifest.xml") if task in p.parts and "merged_manifest" in p.parts]
+    assert len(paths) == 1, f"Expected one {variant} merged manifest, got {len(paths)}"
+    manifest = ET.parse(paths[0]).getroot()
+    app = manifest.find("application")
+    assert app is not None
+    activities = {attr(a, "name"): a for a in app.findall("activity")}
+    entry = activities.get(PREFIX + "BuddyAssistActivity")
+    private = activities.get(PREFIX + "BuddyTileEntryActivity")
+    assert attr(entry, "exported") == "true" and attr(private, "exported") == "false"
+    assert any(attr(a, "name") == "android.intent.action.ASSIST" for a in entry.findall("./intent-filter/action"))
+    assert attr(entry, "showWhenLocked") != "true" and attr(private, "showWhenLocked") != "true"
+    services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
+    assert len(services) == 1, "Unexpected assistant service"
+    tile = services[0]
+    assert attr(tile, "name") == PREFIX + "BuddyAssistantTile"
+    assert attr(tile, "exported") == "true" and attr(tile, "permission") == "android.permission.BIND_QUICK_SETTINGS_TILE"
+    assert not attr(tile, "foregroundServiceType")
+    assert any(attr(a, "name") == "android.service.quicksettings.action.QS_TILE" for a in tile.findall("./intent-filter/action"))
+    permissions = {attr(p, "name") for p in manifest.findall("uses-permission")}
+    assert "android.permission.FOREGROUND_SERVICE_MICROPHONE" not in permissions, "Unexpected background microphone permission"
+
+if __name__ == "__main__":
+    root = pathlib.Path(sys.argv[1])
+    for variant in ("debug", "release"):
+        check(root, variant)
+    print("Merged debug and release assistant manifests verified.")

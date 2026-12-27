@@ -79,3 +79,10 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 - Exact wake phrase, no ambient transcript storage or API transmission, bounded recognition windows, shared voice lock, and safe handoff to M30.3; no implicit action approval or dialing.
 - Added visible disarm controls, permission rechecks, lifecycle cancellation, keyboard/manual voice fallbacks, regression tests and physical-device acceptance steps.
 - This is an ASR-based foreground preview, not a dedicated always-on keyword engine. Locked-screen support, battery measurements and real-device wake recognition remain pending.
+
+### M30.5 follow-up
+
+- Android optional system-assistant activity and protected Quick Settings tile, both unlock-first; sanitized, one-use entry to authenticated Hands-free UI without automatic capture or actions.
+- Independent optional charging-screen lease (foreground + unlocked + plugged, 15-minute bound, native teardown on power/lock/background), preserves M30.3/M30.4 consent and limits.
+- Keyboard and manual voice fallbacks for unsupported devices, default-assistant revocation and tile removal guidance, native compile/manifest CI and lease tests.
+- No always-on locked-screen keyword recognition, no background microphone service, and no new backend credentials. Native compile and physical device/OEM behavior remain to be verified.

@@ -1,0 +1,17 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.mahapatraa.buddy'
+version = '1.0.0'
+
+android {
+  namespace 'com.mahapatraa.buddy.assistant'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
