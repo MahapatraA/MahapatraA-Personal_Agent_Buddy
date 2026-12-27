@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -27,6 +28,7 @@ import android.widget.TextView
 class BuddyCallActivity : Activity() {
   private lateinit var body: LinearLayout
   private var unsubscribe: (() -> Unit)? = null
+  private var unsubscribeService: (() -> Unit)? = null
   private var service: BuddyInCallService? = null
   private var recognition: SpeechRecognizer? = null
   private var voiceToken: String? = null
@@ -50,6 +52,16 @@ class BuddyCallActivity : Activity() {
     super.onResume()
     if (!::body.isInitialized) return
     if (!IncomingCallControl.roleHeld(this)) { finish(); return }
+    unsubscribeService?.invoke()
+    unsubscribeService = IncomingCallControl.observeService {
+      stopVoice()
+      statusMessage = "Phone service changed; previous voice command cancelled."
+      attachService()
+    }
+    attachService()
+  }
+
+  private fun attachService() {
     unsubscribe?.invoke()
     service = IncomingCallControl.service
     unsubscribe = service?.subscribe {
@@ -62,11 +74,13 @@ class BuddyCallActivity : Activity() {
 
   override fun onPause() {
     stopVoice(); unsubscribe?.invoke(); unsubscribe = null
+    unsubscribeService?.invoke(); unsubscribeService = null; service = null
     super.onPause()
   }
 
   override fun onDestroy() {
     stopVoice(); unsubscribe?.invoke(); unsubscribe = null; service = null
+    unsubscribeService?.invoke(); unsubscribeService = null
     super.onDestroy()
   }
 
@@ -97,6 +111,17 @@ class BuddyCallActivity : Activity() {
     if (!IncomingCallControl.roleHeld(this)) { stopVoice(); finish(); return }
     body.removeAllViews()
     label("Buddy phone preview", 24f)
+    if (!BuddyCallNotifications.ready(this)) {
+      label("Incoming call alert access is limited. Restore your original Phone app once current calls end.")
+      button("Default apps settings") {
+        if (IncomingCallControl.foreground(this)) runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+      }
+    }
+    if (service == null) {
+      label("Waiting for Android phone service. Reopen from the phone keypad if needed.")
+      button("Close") { finish() }
+      return
+    }
     val current = service?.items().orEmpty()
     if (current.isEmpty()) {
       label("No active phone call.")
@@ -133,14 +158,26 @@ class BuddyCallActivity : Activity() {
         Call.STATE_ACTIVE -> {
           button("End this call") { touch(id, "end") }
           if (call.details.can(Call.Details.CAPABILITY_HOLD)) button("Hold this call") { touch(id, "hold") }
-          val audio = service?.callAudioState
-          if (audio != null) {
-            button(if (audio.isMuted) "Unmute microphone" else "Mute microphone") { service?.changeMute(!audio.isMuted) }
-            for ((route, title) in listOf(CallAudioState.ROUTE_EARPIECE to "Earpiece",
-              CallAudioState.ROUTE_SPEAKER to "Speaker", CallAudioState.ROUTE_BLUETOOTH to "Bluetooth",
-              CallAudioState.ROUTE_WIRED_HEADSET to "Wired headset")) {
-              if ((audio.supportedRouteMask and route) != 0) button(title + if (audio.route == route) " (selected)" else "") {
-                service?.changeRoute(route)
+          if (Build.VERSION.SDK_INT >= 34) {
+            service?.endpointMuted?.let { muted ->
+              button(if (muted) "Unmute microphone" else "Mute microphone") { service?.changeMute(!muted) }
+            }
+            service?.audioNotice?.let { label(it) }
+            for (option in service?.audioOptions().orEmpty()) {
+              button(option.title + if (option.selected) " (selected)" else "") {
+                service?.changeEndpoint(id, option.key)
+              }
+            }
+          } else {
+            val audio = service?.callAudioState
+            if (audio != null) {
+              button(if (audio.isMuted) "Unmute microphone" else "Mute microphone") { service?.changeMute(!audio.isMuted) }
+              for ((route, title) in listOf(CallAudioState.ROUTE_EARPIECE to "Earpiece",
+                CallAudioState.ROUTE_SPEAKER to "Speaker", CallAudioState.ROUTE_BLUETOOTH to "Bluetooth",
+                CallAudioState.ROUTE_WIRED_HEADSET to "Wired headset")) {
+                if ((audio.supportedRouteMask and route) != 0) button(title + if (audio.route == route) " (selected)" else "") {
+                  service?.changeRoute(route)
+                }
               }
             }
           }

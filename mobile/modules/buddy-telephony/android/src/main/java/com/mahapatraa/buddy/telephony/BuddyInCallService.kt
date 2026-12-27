@@ -10,7 +10,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.OutcomeReceiver
+import android.telecom.CallEndpoint
+import android.telecom.CallEndpointException
 import android.telecom.Call
+import android.telecom.DisconnectCause
 import android.telecom.InCallService
 import android.telecom.VideoProfile
 import java.util.IdentityHashMap
@@ -22,7 +26,18 @@ private const val CONTROL_WINDOW_MS = 15_000L
 
 /** Main-thread only. No caller identity, transcript or phone number leaves Telecom. */
 internal object IncomingCallControl {
+  private val observers = linkedSetOf<() -> Unit>()
   var service: BuddyInCallService? = null
+    set(value) {
+      if (field === value) return
+      field = value
+      observers.toList().forEach { runCatching { it() } }
+    }
+
+  fun observeService(listener: () -> Unit): () -> Unit {
+    observers.add(listener)
+    return { observers.remove(listener) }
+  }
 
   fun roleHeld(context: Context?): Boolean = DIALER_UI_READY &&
     Build.VERSION.SDK_INT >= 29 && context != null &&
@@ -64,6 +79,27 @@ class BuddyInCallService : InCallService() {
   private val ids = IdentityHashMap<Call, Int>()
   private val ringingRequests = IdentityHashMap<Call, Long>()
   private val listeners = linkedSetOf<() -> Unit>()
+  private val missedCalls = IdentityHashMap<Call, MissedCallTracker>()
+  private val toneStops = IdentityHashMap<Call, Runnable>()
+  private val main = Handler(Looper.getMainLooper())
+  private var lastReadiness: Boolean? = null
+  private var destroyed = false
+  private var endpoints = emptyList<CallEndpoint>()
+  private var currentEndpoint: CallEndpoint? = null
+  private var audioRequestSerial = 0L
+  internal var endpointMuted: Boolean? = null
+    private set
+  internal var audioNotice: String? = null
+    private set
+  internal data class AudioOption(val key: String, val title: String, val selected: Boolean)
+
+  private val reconcile = object : Runnable {
+    override fun run() {
+      if (destroyed || IncomingCallControl.service !== this@BuddyInCallService || !DIALER_UI_READY) return
+      reconcileNotifications()
+      if (ids.isNotEmpty()) main.postDelayed(this, 3_000L)
+    }
+  }
   private val notifications by lazy { BuddyCallNotifications(this) }
 
   internal fun subscribe(listener: () -> Unit): () -> Unit {
@@ -72,15 +108,45 @@ class BuddyInCallService : InCallService() {
   }
   internal fun items(): List<Pair<Int, Call>> = calls.mapNotNull { call -> ids[call]?.let { it to call } }
   internal fun callFor(id: Int): Call? = items().firstOrNull { it.first == id }?.second
+  private fun notifyListeners() { listeners.toList().forEach { runCatching { it() } } }
+
+  private fun reconcileNotifications() {
+    if (!DIALER_UI_READY || destroyed || IncomingCallControl.service !== this) return
+    val held = IncomingCallControl.roleHeld(this)
+    val ready = held && BuddyCallNotifications.ready(this)
+    if (!held) {
+      cancel()
+      toneStops.keys.toList().forEach(::stopTone)
+      runCatching { notifications.clear(); notifications.clearMissed() }
+    } else {
+      runCatching { notifications.sync(items()) }
+    }
+    if (lastReadiness != ready) {
+      lastReadiness = ready
+      notifyListeners()
+    }
+  }
+
   private fun changed() {
-    if (DIALER_UI_READY) { if (IncomingCallControl.roleHeld(this)) notifications.sync(items()) else notifications.clear() }
-    listeners.toList().forEach { it() }
+    if (destroyed || IncomingCallControl.service !== this) return
+    reconcileNotifications()
+    notifyListeners()
+    main.removeCallbacks(reconcile)
+    if (ids.isNotEmpty()) main.postDelayed(reconcile, 3_000L)
+  }
+
+  @Suppress("DEPRECATION")
+  private fun observeMissed(call: Call) {
+    val tracker = missedCalls[call] ?: return
+    val missed = tracker.observe(call.state == Call.STATE_RINGING, call.state == Call.STATE_DISCONNECTED,
+      call.details.disconnectCause?.code == DisconnectCause.MISSED)
+    if (missed && !destroyed && IncomingCallControl.service === this && IncomingCallControl.roleHeld(this)) notifications.missed()
   }
 
   // Main-thread direct user controls only. Each command names the currently tracked call.
   @Suppress("DEPRECATION")
   internal fun manual(id: Int, action: String): Boolean {
-    if (!IncomingCallControl.roleHeld(this)) return false
+    if (destroyed || IncomingCallControl.service !== this || !IncomingCallControl.roleHeld(this)) return false
     val call = callFor(id) ?: return false
     cancel()
     return runCatching {
@@ -107,42 +173,110 @@ class BuddyInCallService : InCallService() {
   @Suppress("DEPRECATION")
   internal fun tone(id: Int, digit: Char): Boolean {
     val call = callFor(id) ?: return false
-    if (!IncomingCallControl.roleHeld(this) || call.state != Call.STATE_ACTIVE || digit !in "0123456789*#") return false
+    if (destroyed || IncomingCallControl.service !== this || !IncomingCallControl.roleHeld(this) || call.state != Call.STATE_ACTIVE || digit !in "0123456789*#") return false
     return runCatching {
-      call.stopDtmfTone()
+      stopTone(call)
       call.playDtmfTone(digit)
-      Handler(Looper.getMainLooper()).postDelayed({ runCatching { call.stopDtmfTone() } }, 150L)
+      val stop = Runnable { stopTone(call) }
+      toneStops[call] = stop
+      main.postDelayed(stop, 150L)
       true
     }.getOrDefault(false)
+  }
+
+  private fun stopTone(call: Call) {
+    toneStops.remove(call)?.let { main.removeCallbacks(it) }
+    runCatching { call.stopDtmfTone() }
   }
 
   @Suppress("DEPRECATION")
   override fun onCallAudioStateChanged(audioState: CallAudioState) {
     super.onCallAudioStateChanged(audioState)
-    listeners.toList().forEach { it() }
+    notifyListeners()
+  }
+
+  override fun onAvailableCallEndpointsChanged(availableEndpoints: MutableList<CallEndpoint>) {
+    if (Build.VERSION.SDK_INT < 34 || destroyed) return
+    endpoints = availableEndpoints.toList()
+    notifyListeners()
+  }
+
+  override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
+    if (Build.VERSION.SDK_INT < 34 || destroyed) return
+    currentEndpoint = callEndpoint
+    audioNotice = null
+    notifyListeners()
+  }
+
+  override fun onMuteStateChanged(isMuted: Boolean) {
+    if (Build.VERSION.SDK_INT < 34 || destroyed) return
+    endpointMuted = isMuted
+    notifyListeners()
+  }
+
+  internal fun audioOptions(): List<AudioOption> {
+    if (Build.VERSION.SDK_INT < 34) return emptyList()
+    return endpoints.mapIndexed { index, endpoint ->
+      val title = when (endpoint.endpointType) {
+        CallEndpoint.TYPE_EARPIECE -> "Earpiece"
+        CallEndpoint.TYPE_SPEAKER -> "Speaker"
+        CallEndpoint.TYPE_BLUETOOTH -> "Bluetooth"
+        CallEndpoint.TYPE_WIRED_HEADSET -> "Wired headset"
+        CallEndpoint.TYPE_STREAMING -> "Streaming audio"
+        else -> "Audio device"
+      }
+      // Avoid exposing a device's potentially identifying Bluetooth label on the lock screen.
+      AudioOption(endpoint.identifier.toString(), "$title ${index + 1}", endpoint.identifier == currentEndpoint?.identifier)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  internal fun changeEndpoint(id: Int, key: String) {
+    if (Build.VERSION.SDK_INT < 34 || destroyed || IncomingCallControl.service !== this ||
+      !IncomingCallControl.roleHeld(this) || callFor(id)?.state != Call.STATE_ACTIVE) return
+    val endpoint = endpoints.firstOrNull { it.identifier.toString() == key } ?: return
+    val request = ++audioRequestSerial
+    audioNotice = "Audio route requested; waiting for Android."
+    runCatching {
+      requestCallEndpointChange(endpoint, mainExecutor, object : OutcomeReceiver<Void?, CallEndpointException> {
+        override fun onResult(result: Void?) {
+          if (!destroyed && IncomingCallControl.service === this@BuddyInCallService && request == audioRequestSerial && callFor(id)?.state == Call.STATE_ACTIVE) {
+            audioNotice = null
+            notifyListeners()
+          }
+        }
+        override fun onError(error: CallEndpointException) {
+          if (!destroyed && IncomingCallControl.service === this@BuddyInCallService && request == audioRequestSerial && callFor(id)?.state == Call.STATE_ACTIVE) {
+            audioNotice = "Android could not switch audio device. Check the current route."
+            notifyListeners()
+          }
+        }
+      })
+    }.onFailure { audioNotice = "Audio route unavailable." }
+    notifyListeners()
   }
 
   @Suppress("DEPRECATION")
   internal fun changeMute(muted: Boolean) {
-    if (IncomingCallControl.roleHeld(this) && calls.any { it.state == Call.STATE_ACTIVE }) setMuted(muted)
+    if (!destroyed && IncomingCallControl.service === this && IncomingCallControl.roleHeld(this) && calls.any { it.state == Call.STATE_ACTIVE }) runCatching { setMuted(muted) }
   }
 
   @Suppress("DEPRECATION")
   internal fun changeRoute(route: Int) {
-    if (IncomingCallControl.roleHeld(this) && calls.any { it.state == Call.STATE_ACTIVE } &&
+    if (!destroyed && IncomingCallControl.service === this && IncomingCallControl.roleHeld(this) && calls.any { it.state == Call.STATE_ACTIVE } &&
       route in listOf(CallAudioState.ROUTE_EARPIECE, CallAudioState.ROUTE_SPEAKER, CallAudioState.ROUTE_BLUETOOTH, CallAudioState.ROUTE_WIRED_HEADSET) &&
-      ((callAudioState?.supportedRouteMask ?: 0) and route) != 0) setAudioRoute(route)
+      ((callAudioState?.supportedRouteMask ?: 0) and route) != 0) runCatching { setAudioRoute(route) }
   }
 
 
   override fun onCreate() {
     super.onCreate()
-    if (DIALER_UI_READY) { IncomingCallControl.service = this; notifications.clearStale() }
+    if (DIALER_UI_READY) { notifications.clearStale(); IncomingCallControl.service = this }
   }
 
   override fun onBringToForeground(showDialpad: Boolean) {
     super.onBringToForeground(showDialpad)
-    if (IncomingCallControl.roleHeld(this) && items().isNotEmpty()) {
+    if (!destroyed && IncomingCallControl.service === this && IncomingCallControl.roleHeld(this) && items().isNotEmpty()) {
       // Telecom asks to foreground the active call; notification remains as fallback.
       runCatching { startActivity(Intent(this, BuddyCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
     }
@@ -150,21 +284,33 @@ class BuddyInCallService : InCallService() {
 
   override fun onCallAdded(call: Call) {
     super.onCallAdded(call)
-    if (!DIALER_UI_READY) return
+    if (!DIALER_UI_READY || destroyed || IncomingCallControl.service !== this || ids.containsKey(call)) return
     cancel()
     ids[call] = BuddyCallNotifications.nextId()
+    missedCalls[call] = MissedCallTracker()
     val callback = object : Call.Callback() {
-      override fun onStateChanged(call: Call, state: Int) { cancel(); changed() }
-      override fun onDetailsChanged(call: Call, details: Call.Details) { cancel(); changed() }
+      override fun onStateChanged(call: Call, state: Int) {
+        if (callbacks[call] !== this || destroyed) return
+        if (state != Call.STATE_ACTIVE) stopTone(call)
+        cancel(); observeMissed(call); changed()
+      }
+      override fun onDetailsChanged(call: Call, details: Call.Details) {
+        if (callbacks[call] !== this || destroyed) return
+        cancel(); observeMissed(call); changed()
+      }
     }
     callbacks[call] = callback
-    call.registerCallback(callback, Handler(Looper.getMainLooper()))
+    call.registerCallback(callback, main)
+    observeMissed(call)
     changed()
   }
 
   override fun onCallRemoved(call: Call) {
     cancel()
-    callbacks.remove(call)?.let { call.unregisterCallback(it) }
+    if (ids.containsKey(call)) observeMissed(call)
+    stopTone(call)
+    missedCalls.remove(call)
+    callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
     attempted.remove(call)
     ringingRequests.remove(call)
     ids.remove(call)
@@ -173,22 +319,30 @@ class BuddyInCallService : InCallService() {
   }
 
   override fun onDestroy() {
+    destroyed = true
+    main.removeCallbacks(reconcile)
     cancel()
-    callbacks.forEach { (call, callback) -> call.unregisterCallback(callback) }
+    toneStops.keys.toList().forEach(::stopTone)
+    missedCalls.clear()
+    endpoints = emptyList(); currentEndpoint = null; endpointMuted = null; audioNotice = null
+    callbacks.forEach { (call, callback) -> runCatching { call.unregisterCallback(callback) } }
     callbacks.clear()
     attempted.clear()
     ringingRequests.clear()
     ids.clear()
-    if (DIALER_UI_READY) notifications.clear()
+    if (DIALER_UI_READY && IncomingCallControl.service === this) runCatching {
+      notifications.clear()
+      if (!IncomingCallControl.roleHeld(this)) notifications.clearMissed()
+    }
     if (IncomingCallControl.service === this) IncomingCallControl.service = null
-    listeners.toList().forEach { it() }
+    notifyListeners()
     listeners.clear()
     super.onDestroy()
   }
 
   @Suppress("DEPRECATION")
   internal fun eligible(): Call? {
-    if (!IncomingCallControl.roleHeld(this) || Build.VERSION.SDK_INT < 29) return null
+    if (destroyed || IncomingCallControl.service !== this || !IncomingCallControl.roleHeld(this) || Build.VERSION.SDK_INT < 29) return null
     // No call waiting, conferences, held/active, external, emergency callback,
     // self-managed or video calls. Reject only the exact sole ringing call.
     val call = calls.singleOrNull() ?: return null
