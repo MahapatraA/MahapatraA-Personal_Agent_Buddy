@@ -72,3 +72,10 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 
 - Added opt-in foreground conversational voice sessions over the existing serial on-device recognition and native speech engine, with automatic contextual turn-taking, readable narration, deliberate interruption, exact local stop commands, per-turn action-proposal opt-in, and session/time limits.
 - Preserved text, reviewed dictation, one-shot voice, contact confirmation, and approvals. Navigation, backgrounding, failures and uncertain request outcomes stop automatic listening. No wake word or background capture yet; native device acceptance remains pending.
+
+### M30.4 follow-up
+
+- Added session-only, explicitly armed foreground “Hey Buddy” activation in chat using the existing on-device recognition adapter.
+- Exact wake phrase, no ambient transcript storage or API transmission, bounded recognition windows, shared voice lock, and safe handoff to M30.3; no implicit action approval or dialing.
+- Added visible disarm controls, permission rechecks, lifecycle cancellation, keyboard/manual voice fallbacks, regression tests and physical-device acceptance steps.
+- This is an ASR-based foreground preview, not a dedicated always-on keyword engine. Locked-screen support, battery measurements and real-device wake recognition remain pending.
