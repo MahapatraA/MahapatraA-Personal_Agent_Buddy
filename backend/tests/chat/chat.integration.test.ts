@@ -7,6 +7,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { CommandRouter } from '../../src/agents/commands';
 import { ChatService } from '../../src/services/chat.service';
+import { WebSearchService } from '../../src/integrations/web-search/service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { agentRuns, users, conversations } from '../../src/db/schema';
@@ -72,6 +73,41 @@ describe('M5 chat and conversations', () => {
     await db.insert(conversations).values(Array.from({ length: MAX_CONVERSATIONS - initial.length }, () => ({ userId })));
     expect((await request(app).post('/api/conversations').set('Authorization', auth).send({})).status).toBe(409);
     expect((await request(app).get('/api/conversations').set('Authorization', auth)).status).toBe(200);
+  });
+
+  it('isolates an explicit public web turn, persists source marker and metrics, and replays without new search', async () => {
+    const excerpt = 'The public documentation describes current platform releases.';
+    const search = vi.fn().mockResolvedValue([{ id: 1, title: 'Android docs', url: 'https://developer.android.com/about/versions', excerpt }]);
+    const generate = vi.fn<AIProvider['generate']>()
+      .mockResolvedValueOnce({ content: 'private previous reply', toolCalls: [] })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Platform releases are documented.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce(final);
+    const factory = () => ({ generate });
+    const web = new WebSearchService(factory, { configuration: () => ({ key: 'secret-key' }), search, now: () => new Date('2030-01-01T00:00:00Z') });
+    const app = createApp(new ChatService(factory, new CommandRouter(), web));
+    const { auth } = await account(app);
+    const id = await conversation(app, auth);
+    await request(app).post('/api/chat').set('Authorization', auth).send(payload(id, 'private previous user text')).expect(200);
+    const data = { ...payload(id, 'Search the web for platform releases'), useMemory: true, allowActions: true };
+    const result = await request(app).post('/api/chat').set('Authorization', auth).send(data);
+    expect(result.status).toBe(200);
+    expect(result.body.run).toMatchObject({ localCommand: 'web', providerCalls: 1, toolCalls: 1, inputTokens: 9, outputTokens: 4 });
+    expect(result.body.message.content).toContain('https://developer.android.com/about/versions');
+    const input = generate.mock.calls[1][0];
+    expect(input.tools).toEqual([]);
+    expect(input.messages).toHaveLength(2);
+    expect(JSON.stringify(input)).not.toContain('private previous');
+    expect(JSON.stringify(input)).not.toContain('secret-key');
+    expect((await request(app).post('/api/chat').set('Authorization', auth).send(data)).body.replayed).toBe(true);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledTimes(2);
+    const history = await request(app).get('/api/conversations/' + id + '/messages').set('Authorization', auth);
+    expect(history.body.items[3]).toMatchObject({ localCommand: 'web', role: 'assistant' });
+    await request(app).post('/api/chat').set('Authorization', auth).send(payload(id, 'Another ordinary question')).expect(200);
+    const later = generate.mock.calls[2][0];
+    expect(JSON.stringify(later)).not.toContain('The public documentation describes');
+    expect(JSON.stringify(later)).not.toContain('https://developer.android.com/about/versions');
+    expect(search).toHaveBeenCalledTimes(1);
   });
 
   it('requires authentication and validates request bodies', async () => {

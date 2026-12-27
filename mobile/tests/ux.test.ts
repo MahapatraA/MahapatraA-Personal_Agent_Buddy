@@ -36,7 +36,7 @@ describe('chat message UX', () => {
   });
 });
 
-import { keyboardOverlap, chatCommands, officialJobLinks } from '../src/ux';
+import { keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from '../src/ux';
 
 describe('unified conversation controls', () => {
   it('compensates only for remaining keyboard overlap, not a native resize', () => {
@@ -47,7 +47,8 @@ describe('unified conversation controls', () => {
     expect(keyboardOverlap(NaN, 700, 500)).toBe(0);
   });
   it('offers editable examples without any action authorization', () => {
-    expect(chatCommands.length).toBe(7);
+    expect(chatCommands.length).toBe(8);
+    expect(chatCommands).toContainEqual({ label: 'Search the web', draft: 'Search the web for ' });
     expect(chatCommands.every(command => Object.keys(command).sort().join(',') === 'draft,label')).toBe(true);
   });
   it('allows canonical links only from local job results, deduplicates, rejects lookalikes and queries', () => {
@@ -56,5 +57,24 @@ describe('unified conversation controls', () => {
     expect(officialJobLinks([good, lever, good, good + '?x=1', good + '#frag', good.replace('https:', 'http:'), good.replace('boards.greenhouse.io', 'boards.greenhouse.io.evil.test'), good.replace('https://', 'https://bad@'), good.replace('/jobs/', '/other/'), 'See ' + good].join('\n'), 'jobs')).toEqual([good, lever]);
     expect(officialJobLinks(good, 'gmail')).toEqual([]);
     expect(officialJobLinks(good)).toEqual([]);
+  });
+});
+
+describe('web search source links', () => {
+  const header = 'Web sources (provider-returned links):';
+  const url = 'https://developer.android.com/about/versions';
+  const reply = ['Answer [1]', '', header, '[1] Android', url].join('\n');
+  it('only exposes links from a marked server web reply', () => {
+    expect(webSourceLinks(reply, 'web')).toEqual([{ id: 1, title: 'Android', url }]);
+    expect(webSourceLinks(reply, 'jobs')).toEqual([]);
+    expect(webSourceLinks(reply)).toEqual([]);
+    expect(webSourceLinks(url, 'web')).toEqual([]);
+  });
+  it('rejects bogus footer, duplicate IDs, untrusted schemes and local addresses', () => {
+    for (const bad of ['javascript:alert(1)', 'http://developer.android.com', 'https://localhost/', 'https://127.0.0.1/', 'https://user@developer.android.com/', 'https://192.168.0.1/', 'https://evil.internal/', 'https://developer.android.com:1234/', 'https://developer.android.com\\@evil.com/']) {
+      expect(webSourceLinks([header, '[1] Source', bad].join('\n'), 'web')).toEqual([]);
+    }
+    expect(webSourceLinks(reply + '\n[1] Duplicate\nhttps://android.com/', 'web')).toEqual([]);
+    expect(webSourceLinks(reply + '\nUnexpected footer', 'web')).toEqual([]);
   });
 });

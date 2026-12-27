@@ -73,6 +73,16 @@ describe('mobile API', () => {
     await f.api.signIn(user.email, 'password');
     expect((await f.api.chat({ conversationId, requestId, message: 'Show my calendar' })).run.localCommand).toBe('calendar');
   });
+  it('accepts persisted web-search replies and the web run marker', async () => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({
+      run: { id: requestId, status: 'completed', errorCode: null, localCommand: 'web' },
+      message: { id: requestId, sequence: 2, role: 'assistant', content: 'Web reply', localCommand: 'web' }, replayed: false
+    }));
+    await f.api.signIn(user.email, 'password');
+    const result = await f.api.chat({ conversationId, requestId, message: 'Search the web for Android' });
+    expect(result.run.localCommand).toBe('web');
+    expect(result.message?.localCommand).toBe('web');
+  });
   it('retrieves and renames a conversation through authenticated endpoints', async () => {
     const item = { id: conversationId, title: 'Jobs', updatedAt: '2026-12-26T12:00:00Z' };
     const f = fixture((path, init) => {
