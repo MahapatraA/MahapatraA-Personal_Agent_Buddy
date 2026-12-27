@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VoiceController, type VoiceDevice } from '../src/voice';
-import { VoiceConversation, isVoiceStop, conversationalNarration, MAX_VOICE_SESSION_MS, MAX_VOICE_TURNS, VOICE_TURN_GAP_MS } from '../src/voice-conversation';
+import { VoiceConversation, isVoiceStop, conversationalNarration, MAX_VOICE_SESSION_MS, MAX_VOICE_TURNS, VOICE_TURN_GAP_MS, MAX_VOICE_EMPTY_RETRIES, VOICE_RECOVERY_GAP_MS } from '../src/voice-conversation';
 
 function fixture() {
   let events!: Parameters<VoiceDevice['listen']>[0];
@@ -8,11 +8,14 @@ function fixture() {
   let playbackError!: () => void;
   let foreground = true, ready = true;
   const device: VoiceDevice = {
-    canDictate: vi.fn(() => true), requestMicrophone: vi.fn(async () => true), isForeground: () => foreground,
+    canDictate: vi.fn(() => true), requestMicrophone: vi.fn(async () => true), microphoneGranted: vi.fn(async () => false), isForeground: () => foreground,
     listen: vi.fn(callbacks => { events = callbacks; return () => {}; }), start: vi.fn(), stop: vi.fn(), abort: vi.fn(),
     recognitionIdle: vi.fn(async () => true), speechLimit: () => 4000,
     speak: vi.fn((_text, callback, error) => { done = callback; playbackError = error; }), stopSpeaking: vi.fn(async () => {})
   };
+  let granted = false;
+  vi.mocked(device.microphoneGranted!).mockImplementation(async () => granted);
+  vi.mocked(device.requestMicrophone).mockImplementation(async () => { granted = true; return true; });
   const voice = new VoiceController(device);
   const send = vi.fn<(text: string, actions: boolean) => Promise<string | null>>().mockResolvedValue('Buddy reply');
   const conversation = new VoiceConversation({ voice, foreground: () => foreground, ready: () => ready, send });
@@ -98,17 +101,42 @@ describe('foreground voice conversation', () => {
     expect(f.device.speak).not.toHaveBeenCalled();
     expect(f.device.start).toHaveBeenCalledOnce();
   });
-  it('stops on missing response, denied permission, silence and native error without resending', async () => {
+  it('stops on missing response, denied permission and native error without resending', async () => {
     const f = fixture(); f.send.mockResolvedValueOnce(null);
     await begin(f); await utter(f, 'hello');
     expect(f.conversation.snapshot().phase).toBe('inactive'); expect(f.device.speak).not.toHaveBeenCalled();
     const denied = fixture(); vi.mocked(denied.device.requestMicrophone).mockResolvedValue(false);
     denied.conversation.start(); await flush();
     expect(denied.device.start).not.toHaveBeenCalled(); expect(denied.conversation.snapshot().phase).toBe('inactive');
-    const silent = fixture(); await begin(silent); silent.events().end(); await flush();
-    expect(silent.send).not.toHaveBeenCalled(); expect(silent.conversation.snapshot().phase).toBe('inactive');
     const failed = fixture(); await begin(failed); failed.events().error(); failed.events().end(); await flush();
     expect(failed.send).not.toHaveBeenCalled(); expect(failed.conversation.snapshot().phase).toBe('inactive');
+  });
+  it('retries silence a bounded number of times without sending or carrying action consent', async () => {
+    const f = fixture(); await begin(f); f.conversation.authorizeNextTurn(true);
+    for (let i = 0; i < MAX_VOICE_EMPTY_RETRIES; i++) {
+      f.events().error('no-speech'); f.events().end();
+      expect(f.conversation.snapshot().phase).toBe('between');
+      expect(f.conversation.snapshot().allowActions).toBe(false);
+      await vi.advanceTimersByTimeAsync(VOICE_RECOVERY_GAP_MS); await flush();
+      expect(f.conversation.snapshot().phase).toBe('listening');
+    }
+    f.events().end(); await flush();
+    expect(f.send).not.toHaveBeenCalled(); expect(f.conversation.snapshot().phase).toBe('inactive');
+    expect(f.device.start).toHaveBeenCalledTimes(MAX_VOICE_EMPTY_RETRIES + 1);
+  });
+  it('does not prompt again when microphone permission is revoked between turns', async () => {
+    const f = fixture(); await begin(f); await utter(f, 'Hello');
+    vi.mocked(f.device.microphoneGranted!).mockResolvedValue(false);
+    await next(f);
+    expect(f.conversation.snapshot().phase).toBe('inactive');
+    expect(f.device.requestMicrophone).toHaveBeenCalledOnce();
+  });
+  it('uses system speech only when explicitly selected and cancels that capture', async () => {
+    const f = fixture(); expect(f.conversation.start(true)).toBe(true); await flush();
+    expect(f.device.start).toHaveBeenCalledExactlyOnceWith('conversation-network');
+    f.conversation.end(); f.events().end(); await flush();
+    expect(f.device.abort).toHaveBeenCalledOnce(); expect(f.send).not.toHaveBeenCalled();
+    await begin(f); expect(f.device.start).toHaveBeenLastCalledWith('conversation');
   });
   it('interrupts only after confirmed playback stop and then listens again', async () => {
     const f = fixture(); await begin(f); await utter(f, 'hello');

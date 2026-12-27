@@ -103,6 +103,14 @@ class BuddyAssistantModule : Module() {
       BriefingAlarm.consume(requireNotNull(appContext.reactContext), owner)
     }.runOnQueue(Queues.MAIN)
 
+    // Modal/permission windows on Android may leave AppState active before the
+    // main activity actually regains focus. Never start recognition on a locked device.
+    AsyncFunction("voiceWindowReady") { requireMainFocus: Boolean ->
+      val activity = appContext.currentActivity
+      activity != null && !activity.isFinishing && !activity.isDestroyed &&
+        (!requireMainFocus || activity.hasWindowFocus()) && unlocked(activity)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("status") {
       val activity = requireNotNull(appContext.currentActivity)
       mapOf(

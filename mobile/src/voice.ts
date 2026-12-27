@@ -1,9 +1,11 @@
 // Device-only dictation and explicit playback. No audio or speech requests to Buddy's API.
-export type VoicePhase = 'idle' | 'permission' | 'listening' | 'finishing' | 'speaking' | 'cancelling';
+export type VoicePhase = 'idle' | 'permission' | 'starting' | 'listening' | 'finishing' | 'speaking' | 'cancelling';
 export type VoiceState = { phase: VoicePhase; error: string };
-export type DictationPurpose = 'call-control' | 'conversation' | 'wake' | 'network';
-type RecognitionEvents = { result: (text: string) => void; end: () => void; error: (code?: string) => void };
+export type DictationPurpose = 'call-control' | 'briefing' | 'conversation' | 'conversation-network' | 'wake' | 'network';
+type RecognitionEvents = { ready: () => void; result: (text: string) => void; end: () => void; error: (code?: string) => void };
 export interface VoiceDevice {
+  requiresReadyEvent?: boolean;
+  waitForWindow?(current: () => boolean, purpose?: DictationPurpose): Promise<boolean>;
   canDictate(purpose?: DictationPurpose): boolean;
   requestMicrophone(): Promise<boolean>;
   microphoneGranted?(): Promise<boolean>;
@@ -18,8 +20,8 @@ export interface VoiceDevice {
   speak(text: string, done: () => void, error: () => void): void;
   stopSpeaking(): Promise<void>;
 }
-export type VoiceOutcome = { cancelled: boolean; error: string };
-type Session = { purpose?: 'reply' | 'caller' | DictationPurpose; complete?: (outcome: VoiceOutcome) => void; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; wakeNoSpeech?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+export type VoiceOutcome = { cancelled: boolean; error: string; code?: string };
+type Session = { purpose?: 'reply' | 'caller' | DictationPurpose; complete?: (outcome: VoiceOutcome) => void; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; wakeNoSpeech?: boolean; ready?: boolean; code?: string; terminalError?: string; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
 // Exact English wake phrase only. Never forward ambient speech or trailing commands.
 export function isWakePhrase(text: string) {
   return /^hey[\s,]+buddy[.!?]?$/i.test(text.trim());
@@ -32,6 +34,20 @@ export function appendDictation(draft: string, transcript: string) {
   return (draft + separator + text).slice(0, MAX_DRAFT);
 }
 export const MAX_READ_ALOUD = 4000;
+export const RECOGNIZER_START_TIMEOUT_MS = 10000;
+export const isSystemRecognition = (purpose?: DictationPurpose) => purpose === 'network' || purpose === 'conversation-network';
+export function speechErrorMessage(code?: string, system = false) {
+  switch (code) {
+    case 'language-not-supported': case 'language-unavailable': return system ? 'The selected speech language is unavailable.' : 'English offline speech model unavailable. Try another English language or optional system recognition.';
+    case 'busy': return 'Speech recognizer is busy. Try again.';
+    case 'too-many-requests': return 'Speech service is rate limited. Wait before trying again.';
+    case 'not-allowed': case 'service-not-allowed': return 'Microphone or speech service permission denied. Check Android settings.';
+    case 'no-speech': case 'speech-timeout': return 'No speech detected. Try again.';
+    case 'audio-capture': return 'Microphone capture failed. Close other microphone apps and retry.';
+    case 'network': return system ? 'System speech service connection failed. Check internet or use offline recognition.' : 'Offline speech service failed. Check installed English models.';
+    default: return 'Dictation failed. Check voice settings or use the keyboard.';
+  }
+}
 
 export class VoiceController {
   private session?: Session;
@@ -53,14 +69,14 @@ export class VoiceController {
     const transcript = !s.cancelled && !error && s.kind === 'dictation' && this.device.isForeground() ? s.transcript : '';
     this.update('idle', error);
     try { if (transcript) s.commit?.(transcript); }
-    finally { s.complete?.({ cancelled: s.cancelled, error }); }
+    finally { s.complete?.({ cancelled: s.cancelled, error, ...(s.code ? { code: s.code } : {}) }); }
   }
   async dictate(commit: (text: string) => void, purpose?: DictationPurpose, complete?: (outcome: VoiceOutcome) => void, requestPermission = true) {
     if (this.session) { complete?.({ cancelled: false, error: 'Voice is busy.' }); return; }
     const s: Session = { purpose, kind: 'dictation', cancelled: false, started: false, transcript: '', commit, complete };
     this.session = s; this.update('permission');
     try {
-      if (!this.device.canDictate(purpose)) { this.finish(s, purpose === 'network' ? 'System speech recognition unavailable. Use the keyboard.' : 'On-device dictation is unavailable. Try optional system dictation or the keyboard.'); return; }
+      if (!this.device.canDictate(purpose)) { this.finish(s, isSystemRecognition(purpose) ? 'System speech recognition unavailable. Use the keyboard.' : 'On-device dictation is unavailable. Try optional system dictation or the keyboard.'); return; }
       // Avoid launching Android's permission activity on every capture when already granted.
       const existing = this.device.microphoneGranted ? await this.device.microphoneGranted() : undefined;
       if (this.session !== s || s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Try again in this chat.'); return; }
@@ -68,29 +84,62 @@ export class VoiceController {
       if (this.session !== s) return;
       if (s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Return to this chat and try again.'); return; }
       if (!granted) { this.finish(s, 'Microphone permission denied. Enable it in device settings or type instead.'); return; }
-      if (!await this.device.recognitionIdle()) { this.finish(s, 'Speech recognizer is busy. Try again later.'); return; }
+      if (!await this.device.recognitionIdle()) { s.code = 'busy'; this.finish(s, speechErrorMessage('busy')); return; }
       if (this.device.prepare) await this.device.prepare(purpose);
       if (this.session !== s || s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Return to this chat and try again.'); return; }
+      if (this.device.waitForWindow && !await this.device.waitForWindow(() => this.session === s && !s.cancelled && this.device.isForeground(), purpose)) {
+        this.finish(s, 'Voice start interrupted. Close dialogs and unlock your device, then try again.'); return;
+      }
+      if (this.session !== s || s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Try again in this chat.'); return; }
       s.off = this.device.listen({
+        ready: () => {
+          if (this.session !== s || s.cancelled || s.terminalError || s.wakeNoSpeech || s.ready) return;
+          if (!this.device.isForeground()) { void this.cancel('Voice start interrupted.'); return; }
+          s.ready = true; this.update('listening'); clearTimeout(s.timer);
+          s.timer = setTimeout(() => this.stopDictation(), 60000);
+        },
         result: text => {
-          if (this.session !== s || s.cancelled) return;
+          if (this.session !== s || s.cancelled || s.terminalError || s.wakeNoSpeech || !s.ready || !this.device.isForeground()) return;
           // Retain only a match marker, never the ambient transcript.
           if (purpose === 'wake') s.transcript = !s.wakeNoSpeech && isWakePhrase(text) ? 'Hey Buddy' : '';
           else if (text.trim()) s.transcript = text.trim().slice(0, MAX_DRAFT);
         },
-        end: () => this.finish(s, s.cancelled ? this.state.error : s.transcript || purpose === 'wake' ? '' : 'No speech detected. Try again or type.'),
+        end: () => {
+          if (this.session !== s) return;
+          if (s.cancelled) { this.finish(s, this.state.error); return; }
+          if (s.terminalError) { this.finish(s, s.terminalError); return; }
+          if (!s.ready && !s.wakeNoSpeech) { s.code = 'start-failed'; this.finish(s, 'Speech recognizer stopped before listening. Try again or use system recognition.'); return; }
+          if (!s.transcript && purpose !== 'wake') { s.code = 'no-speech'; this.finish(s, speechErrorMessage('no-speech')); return; }
+          this.finish(s);
+        },
         error: code => {
-          if (this.session !== s || s.cancelled) return;
+          if (this.session !== s || s.cancelled || s.terminalError || s.wakeNoSpeech) return;
+          s.transcript = '';
           if (purpose === 'wake' && (code === 'no-speech' || code === 'speech-timeout')) {
-            s.wakeNoSpeech = true; s.transcript = ''; // Native end still required before restarting.
-            return;
+            s.wakeNoSpeech = true; this.update('finishing');
+          } else {
+            s.code = code ?? 'unknown';
+            s.terminalError = speechErrorMessage(code, isSystemRecognition(purpose));
+            this.update('finishing', s.terminalError);
           }
-          const reason = code === 'language-not-supported' || code === 'language-unavailable' ? 'English offline speech model unavailable.' : code === 'busy' ? 'Speech recognizer is busy.' : code === 'not-allowed' ? 'Microphone permission denied.' : code === 'no-speech' || code === 'speech-timeout' ? 'No speech detected.' : 'Dictation failed.';
-          void this.cancel(reason + ' Check voice settings and retry, or use the keyboard.');
+          // The recognizer itself emits end after an error. Aborting immediately
+          // produces a second error/end pair that can corrupt the next session.
+          clearTimeout(s.timer);
+          s.timer = setTimeout(async () => {
+            if (this.session !== s || s.cancelled) return;
+            try { if (await this.device.recognitionIdle()) { this.finish(s, s.terminalError); return; } } catch { /* confirmed stop still required */ }
+            if (this.session === s) void this.cancel(s.terminalError || 'Speech recognition did not stop. Try again.');
+          }, 3000);
         }
       });
-      s.started = true; this.update('listening');
-      s.timer = setTimeout(() => this.stopDictation(), 60000);
+      s.started = true;
+      if (this.device.requiresReadyEvent) {
+        this.update('starting');
+        s.timer = setTimeout(() => { s.code = 'start-timeout'; void this.cancel('Speech service did not become ready. Check the offline model or use system recognition.'); }, RECOGNIZER_START_TIMEOUT_MS);
+      } else {
+        s.ready = true; this.update('listening');
+        s.timer = setTimeout(() => this.stopDictation(), 60000);
+      }
       this.device.start(purpose);
     } catch {
       if (s.started) void this.cancel('Dictation unavailable. Use the keyboard.');
@@ -123,7 +172,7 @@ export class VoiceController {
     if (this.session?.purpose === 'wake') await this.cancel();
   }
   async cancelConversation() {
-    if (this.session?.purpose === 'conversation') await this.cancel();
+    if (this.session?.purpose === 'conversation' || this.session?.purpose === 'conversation-network') await this.cancel();
   }
   async cancelCallControl() {
     if (this.session?.kind === 'dictation' && this.session.purpose === 'call-control') await this.cancel();

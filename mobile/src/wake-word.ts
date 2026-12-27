@@ -3,6 +3,7 @@ import type { VoiceController } from './voice';
 export const MAX_WAKE_MS = 5 * 60000;
 export const MAX_WAKE_ATTEMPTS = 40;
 export const WAKE_GAP_MS = 700;
+export const WAKE_BUSY_GAP_MS = 2000;
 
 export type WakeState = { phase: 'off' | 'listening' | 'waiting' | 'handoff'; notice: string };
 type WakePort = {
@@ -17,6 +18,7 @@ export class WakeWordSession {
   private state: WakeState = { phase: 'off', notice: '' };
   private generation = 0;
   private attempts = 0;
+  private busyRetries = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private observers = new Set<(state: WakeState) => void>();
@@ -33,7 +35,7 @@ export class WakeWordSession {
   start() {
     if (this.state.phase !== 'off' || !this.port.eligible() || this.port.voice.snapshot().phase !== 'idle') return false;
     const generation = ++this.generation;
-    this.attempts = 0;
+    this.attempts = 0; this.busyRetries = 0;
     this.update('waiting');
     this.expiry = setTimeout(() => {
       if (this.generation === generation) this.stop('Wake-word time limit reached. Arm again or use Voice.');
@@ -65,8 +67,14 @@ export class WakeWordSession {
     }, outcome => {
       if (!this.eligible(generation)) return;
       if (outcome.cancelled || outcome.error) {
+        if (!outcome.cancelled && outcome.code === 'busy' && this.busyRetries++ < 2) {
+          this.update('waiting', 'Speech recognizer busy. Retrying shortly…');
+          this.timer = setTimeout(() => this.listen(generation), WAKE_BUSY_GAP_MS);
+          return;
+        }
         this.stop(outcome.error || 'Wake word disarmed.'); return;
       }
+      this.busyRetries = 0;
       this.update(matched ? 'handoff' : 'waiting');
       this.timer = setTimeout(() => {
         if (!this.eligible(generation)) return;

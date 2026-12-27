@@ -96,7 +96,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
       const topic = briefingTopic(text);
       if (topic) { setQuestion(''); void voice.speak(briefingNarration(item, topic)); }
       else setQuestion(text);
-    });
+    }, 'briefing');
   };
   const save = () => {
     const persist = () => void action(async () => { await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest); await refresh(); });
@@ -168,7 +168,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
       </View></View>
     </Modal>
     {talking && <Modal visible animationType="fade" onRequestClose={stopVoice}><ScrollView contentContainerStyle={[styles.content, { flexGrow: 1, justifyContent: 'center' }]}><View style={styles.card}>
-      <Text style={styles.heading}>Voice briefing · {voiceState.phase === 'speaking' ? 'Speaking' : voiceState.phase === 'listening' ? 'Listening' : 'Ready'}</Text>
+      <Text style={styles.heading}>Voice briefing · {voiceState.phase === 'speaking' ? 'Speaking' : voiceState.phase === 'listening' ? 'Listening' : voiceState.phase === 'starting' || voiceState.phase === 'permission' ? 'Preparing microphone' : 'Ready'}</Text>
       <Notice text={voiceState.error} />
       <Text>Ask “repeat”, “read my emails”, “what is my schedule” or “read my jobs”. Other questions can be reviewed in chat.</Text>
       {voiceState.phase === 'idle' ? <>
