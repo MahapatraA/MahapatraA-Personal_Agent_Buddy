@@ -1,5 +1,6 @@
 // Inspect resolved Expo native metadata without building/signing or using Firebase credentials.
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 const mobile = fileURLToPath(new URL('../mobile/', import.meta.url));
 const result = spawnSync(process.execPath, ['node_modules/expo/bin/cli', 'config', '--type', 'introspect', '--json'], {
@@ -26,7 +27,14 @@ try {
   if (autolink.status !== 0) throw Error('Android native module resolution failed.');
   const local = JSON.parse(autolink.stdout).modules?.find(module => module.packageName === 'buddy-telephony');
   if (!local?.projects?.some(project => project.modules?.some(module => module.classifier === 'com.mahapatraa.buddy.telephony.BuddyTelephonyModule'))) throw Error('Missing local Android telephony module.');
-  console.log('Native config metadata and Android autolinking checks passed (not a native build or device test).');
+  const require = createRequire(new URL('../mobile/package.json', import.meta.url));
+  const { AndroidConfig } = require('@expo/config-plugins');
+  const moduleManifest = await AndroidConfig.Manifest.readAndroidManifestAsync(fileURLToPath(new URL('../mobile/modules/buddy-telephony/android/src/main/AndroidManifest.xml', import.meta.url)));
+  const service = moduleManifest.manifest.application?.flatMap(app => app.service ?? []).find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyCallScreeningService');
+  if (service?.$?.['android:permission'] !== 'android.permission.BIND_SCREENING_SERVICE' || service?.$?.['android:exported'] !== 'true' ||
+      !service?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.telecom.CallScreeningService'))) throw Error('Missing protected Android call screening service.');
+  if (moduleManifest.manifest['uses-permission']?.length) throw Error('Unexpected permissions in local telephony module.');
+  console.log('Native config metadata, protected screening service and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
 }

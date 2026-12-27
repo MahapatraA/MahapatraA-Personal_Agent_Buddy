@@ -11,7 +11,7 @@ vi.mock('react-native', () => ({
   PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: mocked.native }));
-import { telephony } from '../src/native-telephony';
+import { telephony, callerNative } from '../src/native-telephony';
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -53,5 +53,28 @@ describe('native contact handoff', () => {
     expect(mocked.lookup).not.toHaveBeenCalled();
     await telephony.openDialer('5551234567');
     expect(mocked.dial).toHaveBeenCalledExactlyOnceWith('5551234567');
+  });
+});
+
+describe('caller screening adapter', () => {
+  it('fails closed in an older APK lacking the screening methods', async () => {
+    expect(callerNative.available()).toBe(false);
+    expect(await callerNative.status()).toEqual({ available: false, roleHeld: false, contactsGranted: false, nativeEnabled: false });
+    expect(await callerNative.setEnabled(true)).toBeNull();
+  });
+  it('requires foreground for role prompts and validates native status', async () => {
+    const requestRole = vi.fn(async () => {});
+    const setEnabled = vi.fn(async () => 'local-session');
+    const status = vi.fn(async () => ({ available: true, roleHeld: false, contactsGranted: true, nativeEnabled: false }));
+    mocked.native.mockReturnValue({ callerStatus: status, requestScreeningRole: requestRole, manageScreeningRole: vi.fn(), setCallerAnnouncements: setEnabled, addListener: vi.fn() });
+    expect(callerNative.available()).toBe(true);
+    expect((await callerNative.status()).roleHeld).toBe(false);
+    mocked.appState.currentState = 'background';
+    await expect(callerNative.requestRole()).rejects.toThrow();
+    expect(await callerNative.setEnabled(true)).toBeNull();
+    expect(requestRole).not.toHaveBeenCalled();
+    mocked.appState.currentState = 'active';
+    await callerNative.requestRole();
+    expect(requestRole).toHaveBeenCalledOnce();
   });
 });

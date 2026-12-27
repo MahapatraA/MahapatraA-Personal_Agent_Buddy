@@ -82,6 +82,17 @@ describe('voice controls', () => {
     await voice.cancel(); expect(device.stopSpeaking).toHaveBeenCalledOnce();
     done(); expect(voice.snapshot().phase).toBe('idle');
   });
+  it('stops caller announcements without cancelling ordinary voice playback', async () => {
+    const { voice, device, done } = fixture();
+    await voice.speak('reply');
+    await voice.cancelCaller();
+    expect(device.stopSpeaking).not.toHaveBeenCalled();
+    done();
+    await voice.speak('incoming call', 'caller');
+    await voice.cancelCaller();
+    expect(device.stopSpeaking).toHaveBeenCalledOnce();
+    expect(voice.snapshot().phase).toBe('idle');
+  });
   it('ignores final text after native recognition error', async () => {
     const { voice, device, events } = fixture(); const commit = vi.fn();
     await voice.dictate(commit); events().result('partial'); events().error();

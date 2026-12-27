@@ -38,4 +38,8 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 
 - Android device-only exact contact lookup, typed/dictated contact commands, explicit number selection and system dialer handoff; no direct calls or call log permissions. Native rebuild and physical validation required.
 
+### M28.2 follow-up
+
+- Opt-in Android caller screening, immediate allow-only response, local caller ID and best-effort foreground voice announcements. No automatic answering, blocking or call log; native/device validation pending.
+
 Version remains RC.1 until the required acceptance checks and maintainer release decision.
