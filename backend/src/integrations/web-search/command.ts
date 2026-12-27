@@ -15,9 +15,9 @@ export function publicQuery(raw: string): string | null {
 // User-initiated search only, not generic questions, quoted instructions, model output, or history.
 export function classifyWebCommand(message: string): WebCommand | null {
   const text = message.trim().replace(/^(?:hey[ ,]+)?buddy[,: ]+/i, '');
-  const prefix = /^(?:(?:can|could|would) you )?(?:please )?(?:search (?:the )?web(?: for)?|search online(?: for)?|web search)(?:[: ]+|$)/i;
+  const prefix = /^(?:(?:can|could|would) you )?(?:please )?(?:search (?:the )?web(?: for)?|search online(?: for)?|web search|browse (?:the )?(?:web|internet)(?: for)?|search (?:the )?internet(?: for)?)(?:[: ]+|$)/i;
   const match = prefix.exec(text);
   if (match) return { kind: 'web', query: publicQuery(text.slice(match[0].length)) };
-  const online = /^(?:(?:can|could|would) you )?(?:please )?look up (.+?) online[?!.]?$/i.exec(text);
+  const online = /^(?:(?:can|could|would) you )?(?:please )?(?:look up|find|check) (.+?) (?:online|on the web|on the internet)[?!.]?$/i.exec(text);
   return online ? { kind: 'web', query: publicQuery(online[1]) } : null;
 }

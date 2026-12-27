@@ -12,11 +12,13 @@ export interface PushStorage {
   setOwner(owner: string | null): Promise<void>;
 }
 export type PushEvent = { kind: 'briefing_voice' | 'update'; opened: boolean };
+export type PushChannels = { systemEnabled: boolean; updates: string; briefings: string };
 export interface PushNative {
   available(): boolean;
   platform: PlatformName;
   permission(prompt: boolean): Promise<boolean>;
   token(): Promise<string>;
+  channels?(): Promise<PushChannels | null>;
   stop(): Promise<void>;
   subscribe(refresh: () => void, message: (event?: PushEvent) => void): () => void;
 }
@@ -26,6 +28,8 @@ const nativeQueues = new WeakMap<PushNative, Promise<unknown>>();
 export class PushManager {
   private unsubscribe?: () => void;
   private closed = false;
+  private lastReceivedAt: string | null = null;
+  receivedAt() { return this.lastReceivedAt; }
   constructor(private readonly api: PushApi, private readonly storage: PushStorage, private readonly native: PushNative,
     private readonly userId: string, private readonly message: (event?: PushEvent) => void) {}
 
@@ -37,7 +41,7 @@ export class PushManager {
   private watch() {
     if (this.unsubscribe || this.closed) return;
     this.unsubscribe = this.native.subscribe(() => { void this.sync().catch(() => undefined); }, event => {
-      if (!this.closed) this.message(event);
+      if (!this.closed) { this.lastReceivedAt = new Date().toISOString(); this.message(event); }
     });
   }
   async status() {
@@ -45,7 +49,8 @@ export class PushManager {
     const available = this.native.available();
     const optedIn = await this.storage.owner() === this.userId;
     const registered = !this.closed && enabled && available && optedIn && (await this.api.notificationRegistration(await this.storage.installationId())).registered;
-    return { enabled, available, optedIn, registered };
+    const channels = available && this.native.channels ? await this.native.channels().catch(() => null) : null;
+    return { enabled, available, optedIn, registered, ...(channels ? { channels } : {}) };
   }
   enable() { return this.queue(async () => {
     if (this.closed || !(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('Notifications require a configured native Firebase build and backend.');

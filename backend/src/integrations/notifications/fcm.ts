@@ -28,7 +28,7 @@ export class FcmClient {
       const response = await this.fetcher('https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(this.cfg.projectId) + '/messages:send', {
         method: 'POST', redirect: 'error', signal,
         headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: { token, notification: templates[kind], ...(kind === 'briefing_voice' ? { data: { kind: 'briefing_voice' } } : {}), android: { ttl: '300s' },
+        body: JSON.stringify({ message: { token, notification: templates[kind], ...(kind === 'briefing_voice' ? { data: { kind: 'briefing_voice' } } : {}), android: { ttl: '300s', priority: 'HIGH', notification: { channel_id: kind === 'briefing_voice' ? 'buddy_briefings' : 'buddy_updates', sound: 'default', visibility: 'PRIVATE' } },
           apns: { headers: { 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300) }, payload: { aps: { sound: 'default' } } } } })
       });
       if (!response.body) return 'failed';

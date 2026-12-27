@@ -39,7 +39,7 @@ describe('foreground wake-word activation', () => {
     await vi.advanceTimersByTimeAsync(MAX_WAKE_MS);
     expect(f.device.start).not.toHaveBeenCalled();
     await arm(f); expect(f.wake.start()).toBe(false);
-    expect(f.device.requestMicrophone).toHaveBeenCalledOnce();
+    expect(f.device.requestMicrophone).not.toHaveBeenCalled();
   });
   it('discards unrelated speech and trailing commands, with no chat request', async () => {
     const f = fixture(); await arm(f);
@@ -47,8 +47,8 @@ describe('foreground wake-word activation', () => {
     await utter(f, 'Hey Buddy call Mom'); await gap();
     expect(f.activate).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
     expect(f.device.start).toHaveBeenCalledTimes(3);
-    expect(f.device.requestMicrophone).toHaveBeenCalledOnce();
-    expect(f.device.microphoneGranted).toHaveBeenCalledTimes(2);
+    expect(f.device.requestMicrophone).not.toHaveBeenCalled();
+    expect(f.device.microphoneGranted).toHaveBeenCalledTimes(3);
   });
   it('waits for native end and handoff gap, starts M30.3 exactly once, then sends a fresh command with actions off', async () => {
     const f = fixture(); await arm(f);
@@ -80,13 +80,14 @@ describe('foreground wake-word activation', () => {
     vi.mocked(f.device.microphoneGranted!).mockResolvedValue(false);
     await utter(f, 'noise'); await gap();
     expect(f.wake.snapshot().phase).toBe('off'); expect(f.device.start).toHaveBeenCalledOnce();
-    expect(f.device.requestMicrophone).toHaveBeenCalledOnce();
+    expect(f.device.requestMicrophone).not.toHaveBeenCalled();
   });
   it('fails closed when recognizer is unsupported or permission is denied', async () => {
     const f = fixture(); vi.mocked(f.device.canDictate).mockReturnValue(false);
     await arm(f); expect(f.wake.snapshot().phase).toBe('off');
     expect(f.device.requestMicrophone).not.toHaveBeenCalled();
     vi.mocked(f.device.canDictate).mockReturnValue(true);
+    vi.mocked(f.device.microphoneGranted!).mockResolvedValue(false);
     vi.mocked(f.device.requestMicrophone).mockResolvedValue(false);
     await arm(f); expect(f.wake.snapshot().phase).toBe('off');
     expect(f.device.start).not.toHaveBeenCalled(); expect(f.activate).not.toHaveBeenCalled();
@@ -99,8 +100,9 @@ describe('foreground wake-word activation', () => {
   });
   it('disarms while permission is pending without starting capture', async () => {
     const f = fixture(); let grant!: (v: boolean) => void;
+    vi.mocked(f.device.microphoneGranted!).mockResolvedValue(false);
     vi.mocked(f.device.requestMicrophone).mockReturnValue(new Promise(resolve => { grant = resolve; }));
-    expect(f.wake.start()).toBe(true);
+    expect(f.wake.start()).toBe(true); await flush();
     f.wake.stop(); grant(true); await flush();
     expect(f.device.start).not.toHaveBeenCalled(); expect(f.wake.snapshot().phase).toBe('off');
   });

@@ -3,14 +3,16 @@ import { Alert, AppState, Modal, StyleSheet, View } from 'react-native';
 import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
+import { deviceTimezone, validScheduleTimezone, wallTimeLabel, nextRunLabel } from './schedule-display';
 import { voice } from './native-voice';
 import { briefingNarration, briefingTopic } from './briefing-voice';
 import { ApiError, type BuddyApi, type Briefing, type BriefingSettings } from './api';
 
 export default function BriefingsScreen({ api, invite, openChat }: { api: BuddyApi; invite?: string; openChat: (question: string) => Promise<void> }) {
-  const [settings, setSettings] = useState<BriefingSettings>({ enabled: false, time: '08:00', times: ['08:00'], voiceCall: false, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', push: false, includeGmail: true, includeGmailDigest: false, includeCalendar: false, includeJobs: false });
+  const [settings, setSettings] = useState<BriefingSettings>({ enabled: false, time: '08:00', times: ['08:00'], voiceCall: false, timezone: deviceTimezone(), push: false, includeGmail: true, includeGmailDigest: false, includeCalendar: false, includeJobs: false });
   const [available, setAvailable] = useState(false);
   const [nextRun, setNextRun] = useState<string | null>(null);
+  const [savedTimezone, setSavedTimezone] = useState(deviceTimezone());
   const [items, setItems] = useState<Briefing[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,7 +29,7 @@ export default function BriefingsScreen({ api, invite, openChat }: { api: BuddyA
     const stamp = generation.current;
     const [config, history] = await Promise.all([api.briefingSettings(), api.listBriefings()]);
     const { available, nextRunAt, ...values } = config;
-    setAvailable(available); setNextRun(nextRunAt); setSettings(values); setItems(history.items); setLoaded(true);
+    setAvailable(available); setNextRun(nextRunAt); setSavedTimezone(values.timezone); setSettings(!values.enabled && values.timezone === 'UTC' ? { ...values, timezone: deviceTimezone() } : values); setItems(history.items); setLoaded(true);
     if (invite && invite !== consumedInvite.current && focused.current && stamp === generation.current && AppState.currentState === 'active') {
       consumedInvite.current = invite;
       const latest = history.items[0];
@@ -49,14 +51,21 @@ export default function BriefingsScreen({ api, invite, openChat }: { api: BuddyA
     void action(refresh);
     return () => { focused.current = false; unsubscribe(); state.remove(); stopVoice(); };
   }, [api, invite]));
-  const startVoice = (item: Briefing) => {
+  const startVoice = (item: Briefing, interactive = false) => {
     if (!focused.current || AppState.currentState !== 'active' || voice.snapshot().phase !== 'idle') return;
     setInvitation(null); setTalking(item); setQuestion('');
-    void voice.speak(briefingNarration(item));
+    const stamp = generation.current;
+    void voice.speak(briefingNarration(item), 'reply', outcome => {
+      if (!interactive || outcome.error || outcome.cancelled || !focused.current || stamp !== generation.current || AppState.currentState !== 'active') return;
+      setTimeout(() => { if (focused.current && stamp === generation.current && AppState.currentState === 'active') listenQuestion(item, stamp); }, 500);
+    });
   };
   const askVoice = () => {
     if (!talking || !focused.current || voice.snapshot().phase !== 'idle') return;
-    const item = talking, stamp = generation.current;
+    listenQuestion(talking, generation.current);
+  };
+  const listenQuestion = (item: Briefing, stamp: number) => {
+    if (voice.snapshot().phase !== 'idle') return;
     void voice.dictate(text => {
       if (!focused.current || stamp !== generation.current || AppState.currentState !== 'active') return;
       const topic = briefingTopic(text);
@@ -88,20 +97,23 @@ export default function BriefingsScreen({ api, invite, openChat }: { api: BuddyA
     <View style={styles.row}><Text>Include recently saved jobs</Text><Switch accessibilityLabel="Include saved jobs" value={!!settings.includeJobs} disabled={busy} onValueChange={includeJobs => setSettings(s => ({ ...s, includeJobs }))} /></View>
     {settings.includeJobs && <Text>Up to five matches saved in the previous 24 hours. Does not run a new search or verify that jobs remain open.</Text>}
     <Text style={styles.heading}>Daily times</Text>
-    <Text>Choose up to six distinct times (24-hour HH:MM).</Text>
+    <Text>Choose up to six times, using the clock on your phone (24-hour entry).</Text>
     {times.map((time, i) => <View key={i} style={styles.row}>
       <TextInput style={[styles.input, { flex: 1 }]} accessibilityLabel={'Briefing time ' + (i + 1)} value={time} maxLength={5} editable={!busy} onChangeText={value => setSettings(s => ({ ...s, times: times.map((t, n) => n === i ? value : t) }))} />
+      <Text>{wallTimeLabel(time)}</Text>
       {times.length > 1 && <Button title="Remove" disabled={busy} onPress={() => setSettings(s => ({ ...s, times: times.filter((_, n) => n !== i) }))} />}
     </View>)}
     {times.length < 6 && <Button title="Add briefing time" disabled={busy} onPress={() => setSettings(s => ({ ...s, times: [...times, ['08:00','12:00','18:00','21:00','06:00','15:00'].find(t => !times.includes(t)) ?? '09:00'] }))} />}
     {!validTimes && <Text>Enter distinct valid times.</Text>}
-    <Text>Time zone (IANA, e.g. Asia/Kolkata)</Text>
+    <Text>Time zone for these times</Text>
     <TextInput style={styles.input} accessibilityLabel="Time zone" value={settings.timezone} autoCapitalize="none" editable={!busy} onChangeText={timezone => setSettings(s => ({ ...s, timezone }))} />
+    <Button title={'Use device time zone (' + deviceTimezone() + ')'} disabled={busy} onPress={() => setSettings(s => ({ ...s, timezone: deviceTimezone() }))} />
+    {!validScheduleTimezone(settings.timezone) && <Notice text="Choose a valid time zone." />}
     <View style={styles.row}><Text>Generic push notification</Text><Switch accessibilityLabel="Briefing push notifications" value={settings.push} disabled={busy} onValueChange={push => setSettings(s => ({ ...s, push, voiceCall: push && !!s.voiceCall }))} /></View>
-    {settings.push && <View style={styles.row}><Text>Voice invitation (answer or dismiss)</Text><Switch accessibilityLabel="Voice briefing invitation" value={!!settings.voiceCall} disabled={busy} onValueChange={voiceCall => setSettings(s => ({ ...s, voiceCall }))} /></View>}
-    {settings.voiceCall && <Text>Tap the notification to answer in Buddy. No telephone call or automatic lock-screen audio. Enable device notifications in Settings.</Text>}
-    <Button tone="primary" title="Save settings"  disabled={busy || !loaded || !validTimes || (settings.enabled && (!available || (!settings.includeGmail && !settings.includeCalendar && !settings.includeJobs)))} onPress={save} />
-    {nextRun && <Text>Next run: {new Date(nextRun).toLocaleString()} (device time)</Text>}
+    {settings.push && <View style={styles.row}><Text>Ringing voice briefing invitation</Text><Switch accessibilityLabel="Voice briefing invitation" value={!!settings.voiceCall} disabled={busy} onValueChange={voiceCall => setSettings(s => ({ ...s, voiceCall }))} /></View>}
+    {settings.voiceCall && <Text>A sound-enabled alert invites you to answer inside Buddy. Android may silence alerts. No telephone call or automatic lock-screen audio.</Text>}
+    <Button tone="primary" title="Save settings"  disabled={busy || !loaded || !validTimes || !validScheduleTimezone(settings.timezone) || (settings.enabled && (!available || (!settings.includeGmail && !settings.includeCalendar && !settings.includeJobs)))} onPress={save} />
+    {nextRun && <Text>Saved next run: {nextRunLabel(nextRun, savedTimezone)}</Text>}
     <Busy visible={busy} /><Notice text={error} />
     <Button title="Refresh" disabled={busy} onPress={() => void action(refresh)} />
     <Button tone="danger" title="Delete history and disable" disabled={busy} onPress={erase} />
@@ -110,7 +122,9 @@ export default function BriefingsScreen({ api, invite, openChat }: { api: BuddyA
         <Text style={styles.heading}>Buddy is ready</Text>
         <Text>Your voice briefing</Text>
         <Button tone="primary" title="Answer and listen" disabled={voiceState.phase !== 'idle'} onPress={() => { if (invitation) startVoice(invitation); }} />
-        <Button tone="danger" title="Dismiss" onPress={() => setInvitation(null)} />
+        <Button title="Answer and talk" disabled={voiceState.phase !== 'idle'} onPress={() => { if (invitation) startVoice(invitation, true); }} />
+        <Text>Answer and talk reads the briefing, then listens once for your follow-up. Other commands can be reviewed in chat.</Text>
+        <Button tone="danger" title="Dismiss"  onPress={() => setInvitation(null)} />
       </View></View>
     </Modal>
     {talking && <Modal visible animationType="fade" onRequestClose={stopVoice}><ScrollView contentContainerStyle={[styles.content, { flexGrow: 1, justifyContent: 'center' }]}><View style={styles.card}>

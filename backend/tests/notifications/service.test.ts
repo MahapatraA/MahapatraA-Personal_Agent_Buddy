@@ -62,6 +62,8 @@ describe('FCM notifications', () => {
     expect(message.data).toEqual({kind:'briefing_voice'});
     expect(message.notification).toEqual({title:'Buddy briefing ready',body:'Open Buddy to answer and listen to your briefing.'});
     expect(message.android.ttl).toBe('300s');
+    expect(message.android.priority).toBe('HIGH');
+    expect(message.android.notification.channel_id).toBe('buddy_briefings');
     expect(JSON.stringify(message)).not.toContain(session.userId);
   });
   it('prunes only exact FCM UNREGISTERED errors, not unrelated bad requests or auth failures', async () => {

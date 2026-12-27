@@ -83,6 +83,8 @@ export function planRequest(message: string): RequestPlan {
   }
   const command = localIntent(text);
   if (command) return { kind: 'single', command };
+  if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on|give me a summary of)\b/i.test(text) && /\b(?:gmails?|emails?|inbox)\b/i.test(text))
+    return { kind: 'clarify', content: 'I can summarize recent or unread inbox messages from your connected Gmail, or up to 25 messages in Gmail result order. Which messages would you like? No email was accessed.' };
   // Direct dialing and application submission are intentionally not backend tools.
   if (/^(?:call|dial)\b/i.test(text.replace(polite, '')))
     return { kind: 'clarify', content: 'Use Buddy on your phone: say “Call Mom” or open Contacts and confirm the saved contact. No call was placed.' };

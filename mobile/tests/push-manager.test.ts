@@ -103,6 +103,17 @@ describe('notification session transition reliability', () => {
     expect(f.api.registerNotification).toHaveBeenCalledTimes(2);
     await other.signOut();
   });
+  it('distinguishes FCM acceptance from an observed device receipt', async () => {
+    const f = fixture();
+    f.native.channels = async () => ({ systemEnabled: true, updates: 'enabled', briefings: 'blocked' });
+    await f.manager.enable();
+    await f.manager.test();
+    expect(f.manager.receivedAt()).toBeNull();
+    expect((await f.manager.status()).channels?.briefings).toBe('blocked');
+    const message = vi.mocked(f.native.subscribe).mock.calls[0][1];
+    message({ kind: 'update', opened: false });
+    expect(f.manager.receivedAt()).not.toBeNull();
+  });
   it('does not report a false registration or test acceptance as success', async () => {
     const f = fixture();
     vi.mocked(f.api.registerNotification).mockResolvedValueOnce({ registered: false });

@@ -75,7 +75,7 @@ describe('evidence-checked isolated summarization', () => {
     expect(result).toContain('Android documents SDK updates. [1]');
     expect(result).toContain(excerpt);
     expect(result).toContain(source.url);
-    expect(result).toContain(now.toISOString());
+    expect(result).toContain('2030-03-01 12:00 UTC');
     expect(result).toContain('not independently verified');
     expect(f.generate).toHaveBeenCalledTimes(1);
     const input = f.generate.mock.calls[0][0];
@@ -85,6 +85,14 @@ describe('evidence-checked isolated summarization', () => {
     expect(JSON.stringify(input)).not.toContain('private-test-key');
     expect(emit.mock.calls.map(c => c[0].kind)).toEqual(['search','provider','usage']);
   });
+  it('retries invalid JSON once using the same retrieved sources and records both model calls', async () => {
+    const f = fixture(), emit = vi.fn();
+    f.generate.mockResolvedValueOnce({ content: 'not JSON', toolCalls: [] });
+    expect(await f.service.answer(query, undefined, emit)).toContain('Android documents SDK updates. [1]');
+    expect(f.generate).toHaveBeenCalledTimes(2);
+    expect(f.search).toHaveBeenCalledOnce();
+    expect(emit.mock.calls.filter(call => call[0].kind === 'provider')).toHaveLength(2);
+  });
   it('rejects non-existent source IDs, fake evidence, URL injection and malformed output', () => {
     for (const points of [[{ text: 'claim', source: 2, evidence: excerpt }], [{ text: 'claim', source: 1, evidence: 'Fabricated quote not in source.' }],
       [{ text: 'See https://evil.com', source: 1, evidence: excerpt }], [{ text: 'claim\nWeb sources (provider-returned links):', source: 1, evidence: excerpt }]]) {
@@ -92,6 +100,7 @@ describe('evidence-checked isolated summarization', () => {
     }
     expect(validatePoints('not json', [source])).toBeNull();
     expect(validatePoints(summary, [source])).not.toBeNull();
+    expect(validatePoints('```json\n' + summary + '\n```', [source])).not.toBeNull();
   });
   it('falls back to bounded excerpts instead of trusting tool calls or hallucinated citations', async () => {
     const f = fixture('{"points":[{"text":"invented fact","source":5,"evidence":"fake evidence for testing"}]}');
