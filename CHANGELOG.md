@@ -42,4 +42,8 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 
 - Opt-in Android caller screening, immediate allow-only response, local caller ID and best-effort foreground voice announcements. No automatic answering, blocking or call log; native/device validation pending.
 
+### M28.3 follow-up
+
+- Added exact, one-shot, local English voice commands for answering or declining one eligible ringing audio call, with a short-lived single-use Telecom call grant and lifecycle cancellation. The protected InCallService is intentionally disabled (no default-dialer role request) until the complete phone UI and device acceptance are ready. This is a non-operational integration foundation, not shipped call handling.
+
 Version remains RC.1 until the required acceptance checks and maintainer release decision.

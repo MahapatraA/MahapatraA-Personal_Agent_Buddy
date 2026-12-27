@@ -15,7 +15,7 @@ export interface VoiceDevice {
   speak(text: string, done: () => void, error: () => void): void;
   stopSpeaking(): Promise<void>;
 }
-type Session = { purpose?: 'reply' | 'caller'; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+type Session = { purpose?: 'reply' | 'caller' | 'call-control'; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
 export const MAX_DRAFT = 16000;
 export function appendDictation(draft: string, transcript: string) {
   const text = transcript.trim();
@@ -46,9 +46,9 @@ export class VoiceController {
     this.update('idle', error);
     if (transcript) s.commit?.(transcript);
   }
-  async dictate(commit: (text: string) => void) {
+  async dictate(commit: (text: string) => void, purpose?: 'call-control') {
     if (this.session) return;
-    const s: Session = { kind: 'dictation', cancelled: false, started: false, transcript: '', commit };
+    const s: Session = { purpose, kind: 'dictation', cancelled: false, started: false, transcript: '', commit };
     this.session = s; this.update('permission');
     try {
       if (!this.device.canDictate()) { this.finish(s, 'On-device dictation is unavailable. Use the keyboard.'); return; }
@@ -89,6 +89,9 @@ export class VoiceController {
       this.device.speak(text.slice(0, limit), () => { if (!s.cancelled) this.finish(s); },
         () => { if (!s.cancelled) void this.cancel('Could not play the response.'); });
     } catch { await this.cancel('Read aloud is unavailable.'); }
+  }
+  async cancelCallControl() {
+    if (this.session?.kind === 'dictation' && this.session.purpose === 'call-control') await this.cancel();
   }
   async cancelCaller() {
     if (this.session?.kind === 'playback' && this.session.purpose === 'caller') await this.cancel();

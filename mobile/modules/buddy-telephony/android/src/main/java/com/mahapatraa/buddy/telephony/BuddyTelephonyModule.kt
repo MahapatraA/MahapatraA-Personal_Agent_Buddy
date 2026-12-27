@@ -18,9 +18,25 @@ class BuddyTelephonyModule : Module() {
     Name("BuddyTelephony")
     Events("callerAnnouncement")
     OnActivityEntersForeground { CallerAnnouncements.foreground(true) }
-    OnActivityEntersBackground { CallerAnnouncements.foreground(false) }
-    OnActivityDestroys { CallerAnnouncements.disable() }
-    OnDestroy { CallerAnnouncements.disable() }
+    OnActivityEntersBackground { CallerAnnouncements.foreground(false); IncomingCallControl.cancel() }
+    OnActivityDestroys { CallerAnnouncements.disable(); IncomingCallControl.cancel() }
+    OnDestroy { CallerAnnouncements.disable(); IncomingCallControl.cancel() }
+
+    AsyncFunction("incomingCallStatus") {
+      IncomingCallControl.status(appContext.currentActivity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("beginIncomingCallControl") {
+      IncomingCallControl.begin(appContext.currentActivity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("performIncomingCallControl") { token: String, action: String ->
+      IncomingCallControl.perform(appContext.currentActivity, token, action)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("cancelIncomingCallControl") { token: String ->
+      IncomingCallControl.cancel(token)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("callerStatus") {
       val context = requireNotNull(appContext.reactContext)
