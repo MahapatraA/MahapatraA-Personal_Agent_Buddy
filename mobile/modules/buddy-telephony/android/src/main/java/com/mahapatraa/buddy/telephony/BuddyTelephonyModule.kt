@@ -12,7 +12,7 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
-/** Device-only lookup and dialer handoff. Never places a call or reads the call log. */
+/** Device-only lookup and explicit handoff to system Phone or a debug-only native preview. */
 class BuddyTelephonyModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("BuddyTelephony")
@@ -21,6 +21,16 @@ class BuddyTelephonyModule : Module() {
     OnActivityEntersBackground { CallerAnnouncements.foreground(false); IncomingCallControl.cancel() }
     OnActivityDestroys { CallerAnnouncements.disable(); IncomingCallControl.cancel() }
     OnDestroy { CallerAnnouncements.disable(); IncomingCallControl.cancel() }
+
+    AsyncFunction("dialerPreviewAvailable") {
+      DIALER_UI_READY && Build.VERSION.SDK_INT >= 29
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDialerPreview") {
+      val activity = requireNotNull(appContext.currentActivity)
+      check(DIALER_UI_READY && Build.VERSION.SDK_INT >= 29 && IncomingCallControl.foreground(activity))
+      activity.startActivity(Intent(activity, BuddyDialerActivity::class.java))
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("incomingCallStatus") {
       IncomingCallControl.status(appContext.currentActivity)
@@ -105,7 +115,7 @@ class BuddyTelephonyModule : Module() {
       require(Regex("^\\+?[0-9]{3,15}$").matches(number))
       val activity = requireNotNull(appContext.currentActivity)
       check(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus())
-      // No ACTION_CALL or CALL_PHONE permission. The system phone app owns the final call.
+      // ACTION_DIAL is prefill only. The foreground Phone UI owns confirmation.
       activity.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
     }.runOnQueue(Queues.MAIN)
   }

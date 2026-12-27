@@ -6,10 +6,28 @@ plugins {
 group = 'com.mahapatraa.buddy'
 version = '1.0.0'
 
+// Release builds never receive preview permissions, role components or readiness.
+def dialerPreview = providers.gradleProperty('buddyDialerPreview').orNull == 'true'
+
 android {
+  buildFeatures { buildConfig = true }
+  buildTypes {
+    debug {
+      buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', dialerPreview.toString()
+    }
+    release {
+      buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', 'false'
+    }
+  }
+  if (dialerPreview) {
+    sourceSets.debug.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'
+  }
+
   namespace 'com.mahapatraa.buddy.telephony'
   defaultConfig {
     versionCode 1
     versionName '1.0.0'
   }
 }
+
+dependencies { testImplementation 'junit:junit:4.13.2' }

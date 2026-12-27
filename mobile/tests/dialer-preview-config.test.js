@@ -1,0 +1,29 @@
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const { installPreviewGradle } = require('../plugins/with-dialer-preview.js');
+
+describe('dialer preview prebuild wiring', () => {
+  it('installs the app Gradle hook exactly once and preserves other configuration', () => {
+    const original = 'android { namespace "com.mahapatraa.buddy" }\n';
+    const result = installPreviewGradle(original);
+    expect(result).toContain(original.trimEnd());
+    expect(result).toContain("apply from: new File(rootProject.projectDir, '../plugins/dialer-preview.gradle')");
+    expect(installPreviewGradle(result)).toBe(result);
+  });
+  it('keeps the normal app permission blocks and explicitly scopes the overlay to debug', () => {
+    const app = require('../app.json').expo;
+    expect(app.plugins).toContain('./plugins/with-dialer-preview');
+    expect(app.android.blockedPermissions).toEqual(expect.arrayContaining([
+      'android.permission.CALL_PHONE', 'android.permission.ANSWER_PHONE_CALLS',
+      'android.permission.READ_CALL_LOG', 'android.permission.WRITE_CALL_LOG'
+    ]));
+    const gradle = readFileSync(new URL('../plugins/dialer-preview.gradle', import.meta.url), 'utf8');
+    expect(gradle).toContain("providers.gradleProperty('buddyDialerPreview').orNull == 'true'");
+    expect(gradle).toContain("permission.setAttributeNS(toolsNs, 'tools:node', 'replace')");
+    expect(gradle).toContain('android.sourceSets.debug.manifest.srcFile(target)');
+    expect(gradle).not.toContain('sourceSets.release');
+  });
+});

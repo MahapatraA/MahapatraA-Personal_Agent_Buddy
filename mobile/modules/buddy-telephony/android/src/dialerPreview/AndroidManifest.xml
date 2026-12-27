@@ -1,0 +1,36 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+  <!-- Only merged when explicitly selecting the local debug-only preview. -->
+  <uses-permission android:name="android.permission.CALL_PHONE" />
+  <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
+  <application>
+    <service android:name="com.mahapatraa.buddy.telephony.BuddyInCallService"
+             android:enabled="true" android:exported="true"
+             android:permission="android.permission.BIND_INCALL_SERVICE"
+             tools:replace="android:enabled,android:exported">
+      <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+      <!-- Telecom retains ringtone ownership. -->
+      <intent-filter><action android:name="android.telecom.InCallService" /></intent-filter>
+    </service>
+    <activity android:name="com.mahapatraa.buddy.telephony.BuddyDialerActivity"
+              android:exported="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+      <intent-filter>
+        <action android:name="android.intent.action.DIAL" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.DIAL" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="tel" />
+      </intent-filter>
+    </activity>
+    <activity android:name="com.mahapatraa.buddy.telephony.BuddyCallActivity"
+              android:exported="false" android:excludeFromRecents="true"
+              android:launchMode="singleTop" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <receiver android:name="com.mahapatraa.buddy.telephony.BuddyCallActionReceiver"
+              android:exported="false" />
+  </application>
+</manifest>

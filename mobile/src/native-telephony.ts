@@ -5,6 +5,8 @@ import type { CallerDevice, CallerStatus } from './caller-announcements';
 import { isDialNumber, validContactName, validatedContacts } from './telephony';
 
 type NativeTelephony = {
+  dialerPreviewAvailable?(): Promise<unknown>;
+  openDialerPreview?(): Promise<void>;
   incomingCallStatus?(): Promise<unknown>;
   beginIncomingCallControl?(): Promise<unknown>;
   performIncomingCallControl?(token: string, action: string): Promise<unknown>;
@@ -125,5 +127,21 @@ export const incomingCallNative: IncomingCallDevice = {
   },
   async cancel(token) {
     if (validToken(token)) await controlModule()?.cancelIncomingCallControl(token);
+  }
+};
+
+export const dialerPreview = {
+  async available() {
+    const device = native();
+    return typeof device?.openDialerPreview === 'function' &&
+      typeof device?.dialerPreviewAvailable === 'function' &&
+      await device.dialerPreviewAvailable() === true;
+  },
+  async open() {
+    const device = native();
+    if (AppState.currentState !== 'active' || !device?.openDialerPreview ||
+        !device.dialerPreviewAvailable || await device.dialerPreviewAvailable() !== true ||
+        AppState.currentState !== 'active') throw Error('Phone preview unavailable');
+    await device.openDialerPreview();
   }
 };

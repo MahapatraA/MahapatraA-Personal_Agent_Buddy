@@ -11,7 +11,7 @@ vi.mock('react-native', () => ({
   PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: mocked.native }));
-import { telephony, callerNative } from '../src/native-telephony';
+import { telephony, callerNative, dialerPreview } from '../src/native-telephony';
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -76,5 +76,32 @@ describe('caller screening adapter', () => {
     mocked.appState.currentState = 'active';
     await callerNative.requestRole();
     expect(requestRole).toHaveBeenCalledOnce();
+  });
+});
+
+describe('debug native dialer preview adapter', () => {
+  it('fails closed on old APK, iOS and normal release', async () => {
+    expect(await dialerPreview.available()).toBe(false);
+    const open = vi.fn(async () => {});
+    mocked.native.mockReturnValue({ dialerPreviewAvailable: vi.fn(async () => false), openDialerPreview: open });
+    expect(await dialerPreview.available()).toBe(false);
+    await expect(dialerPreview.open()).rejects.toThrow();
+    mocked.platform.OS = 'ios';
+    expect(await dialerPreview.available()).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+  it('opens only when the native build explicitly allows it and app stays foreground', async () => {
+    const open = vi.fn(async () => {});
+    const available = vi.fn(async () => true);
+    mocked.native.mockReturnValue({ dialerPreviewAvailable: available, openDialerPreview: open });
+    expect(await dialerPreview.available()).toBe(true);
+    await dialerPreview.open();
+    expect(open).toHaveBeenCalledOnce();
+    mocked.appState.currentState = 'background';
+    await expect(dialerPreview.open()).rejects.toThrow();
+    mocked.appState.currentState = 'active';
+    available.mockImplementationOnce(async () => { mocked.appState.currentState = 'background'; return true; });
+    await expect(dialerPreview.open()).rejects.toThrow();
+    expect(open).toHaveBeenCalledOnce();
   });
 });

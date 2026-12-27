@@ -1,0 +1,49 @@
+name: Native dialer preview CI
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'mobile/modules/buddy-telephony/**'
+      - 'mobile/app.json'
+      - 'mobile/app.config.js'
+      - 'mobile/plugins/**'
+      - 'scripts/check-dialer-merged-manifests.py'
+      - 'mobile/package*.json'
+      - '.github/workflows/native-dialer-ci.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      EXPO_PUBLIC_API_URL: https://buddy.example
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - name: Verify ordinary debug stays disabled before opting in
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:processDebugMainManifest --console=plain --max-workers=2
+          python ../../scripts/check-dialer-merged-manifests.py app/build/intermediates --default-debug
+      - name: Compile release and explicit debug preview; run native JVM tests
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew :buddy-telephony:compileReleaseKotlin :buddy-telephony:testDebugUnitTest :app:processDebugMainManifest :app:processReleaseMainManifest -PbuddyDialerPreview=true --console=plain --max-workers=2
+      - name: Verify the actual merged manifests
+        run: |
+          python ../scripts/check-dialer-merged-manifests.py android/app/build/intermediates

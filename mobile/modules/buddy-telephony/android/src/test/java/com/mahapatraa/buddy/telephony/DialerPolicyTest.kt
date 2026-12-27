@@ -1,0 +1,21 @@
+package com.mahapatraa.buddy.telephony
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DialerPolicyTest {
+  @Test fun exactCommands() {
+    listOf("answer", "Buddy, answer call", "Answer the call.").forEach { assertEquals("answer", DialerPolicy.command(it)) }
+    listOf("reject call", "Decline this call", "Buddy, reject!").forEach { assertEquals("reject", DialerPolicy.command(it)) }
+    listOf("don't answer", "answer or reject", "please answer the call", "hang up", "reject my last call", "answer? reject")
+      .forEach { assertNull(DialerPolicy.command(it)) }
+  }
+
+  @Test fun onlySafeDialPrefill() {
+    assertEquals("+919999999999", DialerPolicy.number("+919999999999"))
+    assertEquals("123", DialerPolicy.number("123"))
+    listOf("", "12;3", "*123#", "tel:123", "12,3", " 123", "123\n", "1".repeat(16))
+      .forEach { assertNull(DialerPolicy.number(it)) }
+  }
+}
