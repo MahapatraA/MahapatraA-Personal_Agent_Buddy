@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isWakePhrase, VoiceController, type VoiceDevice } from '../src/voice';
 import { VoiceConversation } from '../src/voice-conversation';
-import { MAX_WAKE_ATTEMPTS, MAX_WAKE_MS, WAKE_GAP_MS, WakeWordSession } from '../src/wake-word';
+import { MAX_WAKE_ATTEMPTS, MAX_WAKE_MS, WAKE_GAP_MS, WAKE_BUSY_GAP_MS, WakeWordSession } from '../src/wake-word';
 
 function fixture() {
   let events!: Parameters<VoiceDevice['listen']>[0];
@@ -95,8 +95,20 @@ describe('foreground wake-word activation', () => {
   it('stops on real native errors and discards a late result', async () => {
     const f = fixture(); await arm(f);
     f.events().error('network'); f.events().result('Hey Buddy'); f.events().end(); await gap();
-    expect(f.wake.snapshot().phase).toBe('off'); expect(f.device.abort).toHaveBeenCalledOnce();
+    expect(f.wake.snapshot().phase).toBe('off'); expect(f.device.abort).not.toHaveBeenCalled();
     expect(f.activate).not.toHaveBeenCalled(); expect(f.device.start).toHaveBeenCalledOnce();
+  });
+  it('backs off twice for a busy offline engine and never switches to system recognition', async () => {
+    const f = fixture(); await arm(f);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      f.events().error('busy'); f.events().end();
+      expect(f.wake.snapshot().phase).toBe('waiting');
+      await vi.advanceTimersByTimeAsync(WAKE_BUSY_GAP_MS); await flush();
+    }
+    f.events().error('busy'); f.events().end();
+    expect(f.wake.snapshot().phase).toBe('off');
+    expect(vi.mocked(f.device.start).mock.calls.every(([purpose]) => purpose === 'wake')).toBe(true);
+    expect(f.activate).not.toHaveBeenCalled();
   });
   it('disarms while permission is pending without starting capture', async () => {
     const f = fixture(); let grant!: (v: boolean) => void;

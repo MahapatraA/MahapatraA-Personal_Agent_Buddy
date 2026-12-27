@@ -25,7 +25,8 @@ import CallerAnnouncementsScreen from './CallerAnnouncementsScreen';
 import { CallerAnnouncementsController } from './caller-announcements';
 import { callerNative } from './native-telephony';
 import { parseContactCommand } from './telephony';
-import { voice } from './native-voice';
+import { voice, voiceCapabilities, setVoiceLanguage, type VoiceCapabilities } from './native-voice';
+import { waitForVoiceWindow } from './voice-window';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { VoiceConversation, MAX_VOICE_TURNS } from './voice-conversation';
 import { WakeWordSession } from './wake-word';
@@ -223,6 +224,16 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
+  const [voiceInfo, setVoiceInfo] = useState<VoiceCapabilities | null>(null);
+  const [voiceLanguage, setVoiceLanguageChoice] = useState<'device' | 'en-IN' | 'en-US' | 'en-GB'>('device');
+  const voiceLaunch = useRef(0);
+  const [voiceLaunchNotice, setVoiceLaunchNotice] = useState('');
+  useEffect(() => {
+    if (panel !== 'voice') return;
+    let current = true;
+    void voiceCapabilities().then(info => { if (current) setVoiceInfo(info); });
+    return () => { current = false; };
+  }, [panel, voiceLanguage]);
   const voiceGeneration = useRef(0);
   const focused = useRef(false);
   const lock = useRef(false);
@@ -301,12 +312,12 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
-        voiceGeneration.current++;
+        voiceGeneration.current++; voiceLaunch.current++; setVoiceLaunchNotice('');
         if (conversation.snapshot().phase !== 'inactive') conversation.end();
         else void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+    return () => { focused.current = false; voiceGeneration.current++; voiceLaunch.current++; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
   }, [id, measure, conversation, wake, charging]));
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -396,11 +407,17 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   };
   const afterVoicePanel = (run: () => void) => {
     const generation = voiceGeneration.current;
-    setPanel(null);
+    const launch = ++voiceLaunch.current;
+    setPanel(null); Keyboard.dismiss(); setError(''); setVoiceLaunchNotice('Preparing voice…');
+    // Wait one frame for React to commit the modal dismissal, then verify
+    // native activity focus and lock state instead of assuming 400 ms is enough.
+    const current = () => focused.current && generation === voiceGeneration.current && launch === voiceLaunch.current && AppState.currentState === 'active';
     setTimeout(() => {
-      if (focused.current && generation === voiceGeneration.current && AppState.currentState === 'active') run();
-      else if (focused.current) setError('Voice start was interrupted. Open Voice and try again.');
-    }, 400);
+      void waitForVoiceWindow(current, assistantNative.voiceWindowReady).then(ready => {
+        if (ready && current()) { setVoiceLaunchNotice(''); run(); }
+        else if (current()) setVoiceLaunchNotice('Voice could not start while a dialog was open. Close it, unlock your device and try again.');
+      });
+    }, 100);
   };
   const armWakeWord = () => {
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle' ||
@@ -410,22 +427,22 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
       'Buddy will use the compatible on-device English recognizer in short listening windows for up to five minutes (or 40 attempts). Only the exact phrase “Hey Buddy” activates voice chat. Other speech is discarded and is not sent or saved by Buddy. Say the phrase by itself, wait for Listening, then speak your question. Voice chat sends subsequent final transcripts automatically, saves messages and reads replies aloud; the configured AI provider and device speech engine may use network processing. Memory and action proposals start off; proposals still require approval. Anyone nearby could activate it, so do not arm it around sensitive conversations. Stop anytime. Leaving this chat, losing foreground, errors or one activation disarms it. No locked-screen or background listening.',
       [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm Hey Buddy', onPress: () => afterVoicePanel(() => {
         if (!focused.current || generation !== voiceGeneration.current || !wakeEligible.current ||
-            lock.current || AppState.currentState !== 'active') return;
+            lock.current || AppState.currentState !== 'active') { setVoiceLaunchNotice('Wake word could not start. Return to an empty, loaded chat and retry.'); return; }
         Keyboard.dismiss();
         wakeRoute.current = id;
-        if (!wake.start()) setError('Could not arm Hey Buddy. Check the empty draft and try again.');
+        if (!wake.start()) setVoiceLaunchNotice('Could not arm Hey Buddy. Check the empty draft and try again.');
       })}]);
   };
-  const startConversation = () => {
+  const startConversation = (system = false) => {
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
     Alert.alert('Start voice conversation?',
-      'While this chat is open, each final transcript is sent automatically and Buddy reads replies aloud before listening again. Speech recognition is on-device when supported; playback may use your device’s network speech engine and private replies may be audible. Messages are saved and ordinary requests may use the configured AI provider. Public web searches send public queries to configured services. Avoid speaking secrets. Memory is off. Action proposals are off unless you explicitly enable them for the current listening turn, and still need review. Stop anytime; the session also ends after 10 turns, 10 minutes, errors or leaving this screen.',
+      ('While this chat is open, each final transcript is sent automatically and Buddy reads replies aloud before listening again. ' + (system ? 'Your Android speech provider may process microphone audio online. ' : 'Speech recognition uses the on-device English recognizer. ') + 'Playback may use your device’s network speech engine and private replies may be audible. Messages are saved and ordinary requests may use the configured AI provider. Public web searches send public queries to configured services. Avoid speaking secrets. Memory is off. Action proposals are off unless you explicitly enable them for the current listening turn, and still need review. Stop anytime; the session also ends after 10 turns, 10 minutes, errors or leaving this screen.'),
       [{ text: 'Cancel', style: 'cancel' }, { text: 'Start voice chat', onPress: () => afterVoicePanel(() => {
         if (!focused.current || generation !== voiceGeneration.current || !conversationReady.current || lock.current || AppState.currentState !== 'active') return;
         setPanel(null); Keyboard.dismiss();
         sessionRoute.current = id;
-        if (!conversation.start()) setError('Could not start voice chat. Check the empty draft and try again.');
+        if (!conversation.start(system)) setVoiceLaunchNotice('Could not start voice chat. Check the empty draft and try again.');
       })}]);
   };
   const speakAndSend = () => {
@@ -456,7 +473,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
     });
     return () => { active = false; };
   }, [api, panel]);
-  const openPanel = (value: 'options' | 'voice' | 'tools') => { Keyboard.dismiss(); setPanel(value); };
+  const openPanel = (value: 'options' | 'voice' | 'tools') => { voiceLaunch.current++; setVoiceLaunchNotice(''); Keyboard.dismiss(); if (value === 'voice') setVoiceLanguage(voiceLanguage); setPanel(value); };
   const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring' | 'Applications' | 'Tools') => {
     charging.stop(); wake.stop(); conversation.end(); Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
   };
@@ -506,27 +523,26 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
         ListFooterComponent={<View style={styles.chatFooter}>
           {next !== null && <Button title="Load later messages" disabled={busy || conversationActive} onPress={() => void load(next)} />}
           <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
-          <Notice text={error} /><Notice text={voiceState.error} />
+          <Notice text={error} />
           {chargingState.notice !== '' && <Text style={styles.muted}>{chargingState.notice}</Text>}
-          {wakeState.notice !== '' && <Text style={styles.muted}>{wakeState.notice}</Text>}
-          {conversationState.notice !== '' && <Text style={styles.muted}>{conversationState.notice}</Text>}
           {pending && <Button title="Discard retry" disabled={busy || conversationActive} onPress={discardRetry} />}
           {!historyReady && !busy && <Button title="Refresh messages" onPress={() => void load()} />}
         </View>}
       />
       <View style={styles.composerArea}>
+        <Notice text={voiceLaunchNotice || voiceState.error || wakeState.notice || conversationState.notice} />
         {chargingState.phase !== 'off' && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite">{chargingState.phase === 'active' ? 'Charging mode · screen awake (15 min max)' : chargingState.phase === 'starting' ? 'Checking charging mode…' : 'Turning off charging mode…'}</Text>
           {chargingState.phase !== 'stopping' && <Button title="Turn off charging mode" onPress={() => charging.stop('Charging mode ended.')} />}
         </View>}
         {wakeActive && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite" style={styles.subheading}>Hey Buddy armed</Text>
-          <Text accessibilityLiveRegion="polite">{wakeState.phase === 'handoff' ? 'Wake phrase detected. Wait for voice chat…' : wakeState.phase === 'waiting' ? 'Preparing to listen…' : voiceState.phase === 'permission' ? 'Checking microphone…' : 'Say “Hey Buddy” by itself.'}</Text>
+          <Text accessibilityLiveRegion="polite">{wakeState.phase === 'handoff' ? 'Wake phrase detected. Wait for voice chat…' : wakeState.phase === 'waiting' ? 'Preparing to listen…' : voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : 'Say “Hey Buddy” by itself.'}</Text>
           <Button tone="danger" title="Disarm Hey Buddy" onPress={() => wake.stop('Wake word disarmed.')} />
         </View>}
         {conversationActive && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite" style={styles.subheading}>Voice chat · {conversationState.turns}/{MAX_VOICE_TURNS}</Text>
-          <Text accessibilityLiveRegion="polite" style={styles.muted}>{conversationState.phase === 'listening' ? voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : 'Listening…' : conversationState.phase === 'processing' ? 'Waiting for Buddy…' : conversationState.phase === 'speaking' ? 'Buddy is speaking…' : 'Preparing to listen…'}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.muted}>{conversationState.phase === 'listening' ? voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : 'Listening…' : conversationState.phase === 'processing' ? 'Waiting for Buddy…' : conversationState.phase === 'speaking' ? 'Buddy is speaking…' : 'Preparing to listen…'}</Text>
           {conversationState.phase === 'listening' && voiceState.phase === 'listening' && <View style={styles.row}>
             <Text style={styles.flexItem}>Allow action proposals this turn</Text>
             <Switch accessibilityLabel="Allow action proposals for this spoken turn" value={conversationState.allowActions} onValueChange={value => conversation.authorizeNextTurn(value)} />
@@ -538,7 +554,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           </View>
         </View>}
         {voiceBusy && !conversationActive && !wakeActive && <View style={styles.row}>
-          <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Voice working…'}</Text>
+          <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'permission' ? 'Checking microphone…' : 'Voice working…'}</Text>
           {voiceState.phase === 'listening' && <Button title="Finish" onPress={() => voice.stopDictation()} />}
           <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} />
         </View>}
@@ -569,12 +585,21 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           <Button title="Review approvals" onPress={() => openTool('Approvals')} />
         </>}
         {panel === 'voice' && <>
+          <Text style={styles.subheading}>Speech recognition</Text>
+          <Text>{voiceInfo ? 'Microphone: ' + (voiceInfo.microphone ? 'Allowed' : 'Not allowed') + ' · Offline service: ' + (voiceInfo.offline ? 'Available' : 'Unavailable') + ' · System: ' + (voiceInfo.system ? 'Available' : 'Unavailable') : 'Checking speech services…'}</Text>
+          <Text>English language</Text>
+          <View style={styles.row}>{(['device', 'en-IN', 'en-US', 'en-GB'] as const).map(language => <Button key={language}
+            title={language === 'device' ? 'Device default' : language === 'en-IN' ? 'India' : language === 'en-US' ? 'US' : 'UK'}
+            tone={voiceLanguage === language ? 'primary' : undefined} disabled={voiceBusy || conversationActive || wakeActive}
+            onPress={() => { setVoiceLanguageChoice(language); setVoiceLanguage(language); }} />)}</View>
+          <Text style={styles.muted}>For an installed English (India) offline model, choose India. Offline listening never switches to internet recognition automatically.</Text>
           {assistantNative.available() && <Button title="Charging mode (optional)" disabled={chargingState.phase !== 'off' || busy || voiceBusy || conversationActive || wakeActive}
             onPress={() => { afterVoicePanel(enableCharging); }} />}
-          <Button title="Arm Hey Buddy (optional)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive} onPress={() => { afterVoicePanel(armWakeWord); }} />
+          <Button title="Arm Hey Buddy (optional)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive || voiceInfo?.offline === false} onPress={() => { afterVoicePanel(armWakeWord); }} />
           <Text style={styles.muted}>Hands-free activation in this open chat only. Requires compatible offline speech recognition; use the controls below if unavailable.</Text>
-          <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive} onPress={() => { afterVoicePanel(startConversation); }} />
+          <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || voiceInfo?.offline === false} onPress={() => { afterVoicePanel(() => startConversation(false)); }} />
           <Text style={styles.muted}>Alternates listening and spoken replies until you stop. You can interrupt a reply or speak “End voice chat”.</Text>
+          {Platform.OS === 'android' && <Button title="Voice conversation (system speech)" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive || wakeActive || voiceInfo?.system === false} onPress={() => afterVoicePanel(() => startConversation(true))} />}
           <Button title="Speak and send" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={() => { afterVoicePanel(speakAndSend); }} />
           <Button title="Dictate (English)" disabled={busy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
             if (!focused.current || lock.current || pending) return;

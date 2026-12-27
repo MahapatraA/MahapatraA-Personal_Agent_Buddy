@@ -4,6 +4,8 @@ import { parseMarkdown } from './markdown';
 export const MAX_VOICE_TURNS = 10;
 export const MAX_VOICE_SESSION_MS = 10 * 60000;
 export const VOICE_TURN_GAP_MS = 600;
+export const VOICE_RECOVERY_GAP_MS = 1500;
+export const MAX_VOICE_EMPTY_RETRIES = 2;
 
 export type ConversationVoicePhase = 'inactive' | 'listening' | 'processing' | 'speaking' | 'between';
 export type ConversationVoiceState = {
@@ -47,6 +49,9 @@ export class VoiceConversation {
   private timer?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private interrupting = false;
+  private system = false;
+  private emptyRetries = 0;
+  private firstCapture = true;
   private observers = new Set<(state: ConversationVoiceState) => void>();
   constructor(private readonly port: ConversationVoicePort) {}
   snapshot() { return this.state; }
@@ -61,9 +66,10 @@ export class VoiceConversation {
   private current(generation: number) {
     return generation === this.generation && this.state.phase !== 'inactive' && this.port.foreground();
   }
-  start() {
+  start(system = false) {
     if (this.state.phase !== 'inactive' || !this.port.foreground() || !this.port.ready() || this.port.voice.snapshot().phase !== 'idle') return false;
     const generation = ++this.generation;
+    this.system = system; this.emptyRetries = 0; this.firstCapture = true;
     this.update({ phase: 'between', turns: 0, allowActions: false, notice: '' });
     this.expiry = setTimeout(() => { if (this.generation === generation) this.end('Voice session time limit reached. Start again when ready.'); }, MAX_VOICE_SESSION_MS);
     this.listen(generation);
@@ -83,16 +89,29 @@ export class VoiceConversation {
   private listen(generation: number) {
     if (!this.current(generation)) { if (this.generation === generation) this.end(); return; }
     if (!this.port.ready() || this.port.voice.snapshot().phase !== 'idle') { this.end('Voice conversation paused. Use text or start again when ready.'); return; }
-    this.update({ phase: 'listening', allowActions: false });
+    this.update({ phase: 'listening', allowActions: false, notice: '' });
     let transcript = '';
-    void this.port.voice.dictate(text => { if (this.current(generation)) transcript = text; }, 'conversation', outcome => {
+    const requestPermission = this.firstCapture; this.firstCapture = false;
+    void this.port.voice.dictate(text => { if (this.current(generation)) transcript = text; }, this.system ? 'conversation-network' : 'conversation', outcome => {
       if (!this.current(generation)) { if (this.generation === generation) this.end(); return; }
-      if (outcome.cancelled || outcome.error || !transcript.trim()) { this.end(outcome.error || 'Voice conversation ended.'); return; }
+      if (outcome.cancelled || outcome.error || !transcript.trim()) {
+        // Recover from a bounded number of empty/busy turns, never from a
+        // permission failure, a real service error or cancelled capture.
+        if (!outcome.cancelled && ['no-speech', 'speech-timeout', 'busy'].includes(outcome.code ?? '') &&
+            this.emptyRetries < MAX_VOICE_EMPTY_RETRIES) {
+          this.emptyRetries++;
+          this.update({ phase: 'between', allowActions: false, notice: 'No clear speech or service busy. Listening again shortly…' });
+          this.timer = setTimeout(() => this.listen(generation), VOICE_RECOVERY_GAP_MS);
+          return;
+        }
+        this.end(outcome.error || 'Voice conversation ended.'); return;
+      }
+      this.emptyRetries = 0;
       if (isVoiceStop(transcript)) { this.end('Voice conversation ended.'); return; }
       const allowActions = this.state.allowActions;
       this.update({ phase: 'processing', turns: this.state.turns + 1, allowActions: false });
       void this.reply(generation, transcript, allowActions);
-    }).catch(() => { if (this.generation === generation) this.end('Speech recognition failed. Use text instead.'); });
+    }, requestPermission).catch(() => { if (this.generation === generation) this.end('Speech recognition failed. Use text instead.'); });
   }
   private async reply(generation: number, text: string, allowActions: boolean) {
     try {

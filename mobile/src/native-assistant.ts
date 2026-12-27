@@ -3,6 +3,7 @@ import { requireOptionalNativeModule } from 'expo';
 
 type NativeAssistant = {
   status(): Promise<unknown>;
+  voiceWindowReady?(requireMainFocus: boolean): Promise<boolean>;
   consumeEntry(): Promise<unknown>;
   requestAssistantRole(): Promise<void>;
   manageAssistantRole(): Promise<void>;
@@ -21,6 +22,13 @@ const foreground = () => AppState.currentState === 'active';
 const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
 export const assistantNative = {
   available: () => native() !== null,
+  async voiceWindowReady(requireMainFocus = true) {
+    if (!foreground()) return false;
+    const device = native();
+    if (Platform.OS !== 'android') return true;
+    // Older native builds keep manual foreground voice available.
+    return device?.voiceWindowReady ? await device.voiceWindowReady(requireMainFocus) === true && foreground() : foreground();
+  },
   async status(): Promise<AssistantStatus> {
     try {
       const device = native();

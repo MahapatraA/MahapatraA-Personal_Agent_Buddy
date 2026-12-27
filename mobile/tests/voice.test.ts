@@ -96,8 +96,45 @@ describe('voice controls', () => {
   it('ignores final text after native recognition error', async () => {
     const { voice, device, events } = fixture(); const commit = vi.fn();
     await voice.dictate(commit); events().result('partial'); events().error();
-    expect(device.abort).toHaveBeenCalledOnce(); events().end();
+    expect(device.abort).not.toHaveBeenCalled(); events().result('late'); events().end();
     expect(commit).not.toHaveBeenCalled(); expect(voice.snapshot().error).toContain('failed');
+  });
+  it('shows startup until native readiness and ignores premature results', async () => {
+    const { voice, device, events } = fixture(); device.requiresReadyEvent = true;
+    const commit = vi.fn();
+    await voice.dictate(commit);
+    expect(voice.snapshot().phase).toBe('starting');
+    events().result('premature'); events().ready();
+    expect(voice.snapshot().phase).toBe('listening');
+    events().result('verified'); events().end();
+    expect(commit).toHaveBeenCalledExactlyOnceWith('verified');
+  });
+  it('does not open microphone when Android window never regains focus', async () => {
+    const { voice, device } = fixture();
+    device.waitForWindow = vi.fn(async () => false);
+    await voice.dictate(vi.fn());
+    expect(device.start).not.toHaveBeenCalled();
+    expect(voice.snapshot().error).toContain('interrupted');
+  });
+  it('aborts a stalled start only after the bounded readiness watchdog', async () => {
+    vi.useFakeTimers(); const { voice, device, events } = fixture();
+    device.requiresReadyEvent = true; const commit = vi.fn();
+    await voice.dictate(commit); await vi.advanceTimersByTimeAsync(10000);
+    expect(device.abort).toHaveBeenCalledOnce(); events().ready(); events().result('stale'); events().end();
+    expect(commit).not.toHaveBeenCalled(); expect(voice.snapshot().phase).toBe('idle');
+  });
+  it('recognizes native terminal permission error without restarting or forwarding text', async () => {
+    const { voice, device, events } = fixture(); const commit = vi.fn();
+    await voice.dictate(commit); events().error('service-not-allowed'); events().result('late'); events().end();
+    expect(device.abort).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled();
+    expect(voice.snapshot().error).toContain('permission denied');
+  });
+  it('releases terminal errors with lost end only after verified native idle', async () => {
+    vi.useFakeTimers(); const { voice, device, events } = fixture();
+    await voice.dictate(vi.fn()); events().error('busy');
+    expect(voice.snapshot().phase).toBe('finishing');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(device.abort).not.toHaveBeenCalled(); expect(voice.snapshot().phase).toBe('idle');
   });
   it('refuses microphone when permission completes while backgrounded', async () => {
     const { voice, device } = fixture();
