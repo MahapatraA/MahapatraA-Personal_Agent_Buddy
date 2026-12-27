@@ -1,4 +1,5 @@
 // Inspect resolved Expo native metadata without building/signing or using Firebase credentials.
+import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -33,8 +34,13 @@ try {
   const service = moduleManifest.manifest.application?.flatMap(app => app.service ?? []).find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyCallScreeningService');
   if (service?.$?.['android:permission'] !== 'android.permission.BIND_SCREENING_SERVICE' || service?.$?.['android:exported'] !== 'true' ||
       !service?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.telecom.CallScreeningService'))) throw Error('Missing protected Android call screening service.');
+  const inCall = moduleManifest.manifest.application?.flatMap(app => app.service ?? []).find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyInCallService');
+  if (inCall?.$?.['android:permission'] !== 'android.permission.BIND_INCALL_SERVICE' ||
+      inCall?.$?.['android:enabled'] !== 'false' || inCall?.$?.['android:exported'] !== 'false' ||
+      inCall?.['intent-filter']?.length || inCall?.['meta-data']?.length) throw Error('Incomplete phone interface must not expose the InCallService.');
+  if (!/internal const val DIALER_UI_READY = false\b/.test(readFileSync(new URL('../mobile/modules/buddy-telephony/android/src/main/java/com/mahapatraa/buddy/telephony/BuddyInCallService.kt', import.meta.url), 'utf8'))) throw Error('Native dialer activation gate must stay off.');
   if (moduleManifest.manifest['uses-permission']?.length) throw Error('Unexpected permissions in local telephony module.');
-  console.log('Native config metadata, protected screening service and Android autolinking checks passed (not a native build or device test).');
+  console.log('Native config metadata, protected screening service, disabled dialer service and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
 }

@@ -8,5 +8,11 @@
         <action android:name="android.telecom.CallScreeningService" />
       </intent-filter>
     </service>
+    <!-- Disabled until Buddy provides the full default-dialer experience. -->
+    <service
+      android:name="com.mahapatraa.buddy.telephony.BuddyInCallService"
+      android:enabled="false"
+      android:exported="false"
+      android:permission="android.permission.BIND_INCALL_SERVICE" />
   </application>
 </manifest>

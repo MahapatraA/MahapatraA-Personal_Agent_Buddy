@@ -1,9 +1,14 @@
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
+import type { IncomingCallDevice, CallStatus, CallResult } from './incoming-call-control';
 import type { CallerDevice, CallerStatus } from './caller-announcements';
 import { isDialNumber, validContactName, validatedContacts } from './telephony';
 
 type NativeTelephony = {
+  incomingCallStatus?(): Promise<unknown>;
+  beginIncomingCallControl?(): Promise<unknown>;
+  performIncomingCallControl?(token: string, action: string): Promise<unknown>;
+  cancelIncomingCallControl?(token: string): Promise<void>;
   findContacts(name: string): Promise<unknown>;
   openDialer(number: string): Promise<void>;
   callerStatus?(): Promise<unknown>;
@@ -79,5 +84,46 @@ export const callerNative: CallerDevice = {
   subscribe(listener) {
     const subscription = callerModule()?.addListener('callerAnnouncement', listener);
     return () => subscription?.remove();
+  }
+};
+
+function controlModule() {
+  const device = native();
+  if (!device || typeof device.incomingCallStatus !== 'function' ||
+      typeof device.beginIncomingCallControl !== 'function' ||
+      typeof device.performIncomingCallControl !== 'function' ||
+      typeof device.cancelIncomingCallControl !== 'function') return null;
+  return device as Required<NativeTelephony>;
+}
+const statuses: CallStatus[] = ['integrationPending', 'roleRequired', 'unavailable', 'noRingingCall', 'ringing'];
+const results: CallResult[] = ['requested', 'stale', 'unavailable', 'unknown'];
+const validToken = (token: unknown): token is string => typeof token === 'string' && /^[a-f0-9-]{36}$/.test(token);
+export const incomingCallNative: IncomingCallDevice = {
+  isForeground: () => AppState.currentState === 'active',
+  async status() {
+    const state = await controlModule()?.incomingCallStatus();
+    return statuses.includes(state as CallStatus) ? state as CallStatus : 'unavailable';
+  },
+  async begin() {
+    const device = controlModule();
+    if (!device || AppState.currentState !== 'active') return null;
+    const raw = await device.beginIncomingCallControl();
+    if (!raw || typeof raw !== 'object') return null;
+    const { token, expiresAt } = raw as { token?: unknown; expiresAt?: unknown };
+    if (!validToken(token) || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now() || expiresAt > Date.now() + 16000 || AppState.currentState !== 'active') {
+      if (validToken(token)) await device.cancelIncomingCallControl(token);
+      return null;
+    }
+    return { token, expiresAt };
+  },
+  async perform(token, action) {
+    const device = controlModule();
+    if (!device || !validToken(token) || !['answer', 'reject'].includes(action) || AppState.currentState !== 'active') return 'unavailable';
+    const result = await device.performIncomingCallControl(token, action);
+    return results.includes(result as CallResult) ? result as CallResult : 'unknown';
+  },
+  async cancel(token) {
+    if (validToken(token)) await controlModule()?.cancelIncomingCallControl(token);
   }
 };
