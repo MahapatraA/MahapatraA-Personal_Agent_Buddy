@@ -16,7 +16,7 @@ import { getDatabase } from '../db/client';
 import { calendarConnections } from '../db/schema';
 import { eq } from 'drizzle-orm';
 
-export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder';
+export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web';
 export type LocalCommand = { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 

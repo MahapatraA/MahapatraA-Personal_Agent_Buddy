@@ -28,7 +28,7 @@ import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
-import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks } from './ux';
+import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
 
 type Routes = { CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
@@ -308,7 +308,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const speakAndSend = () => {
     if (!focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
-    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved except local contact commands, which open the contact picker. Direct Gmail summary requests read connected inbox subjects and snippets locally. Action proposals still require review. Use Dictate instead to review your transcript first.', [
+    Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved except local contact commands, which open the contact picker. Direct Gmail summary requests read connected inbox subjects and snippets locally. Explicit web search sends your public query and retrieved excerpts to configured services; never dictate secrets. Action proposals still require review. Use Dictate instead to review your transcript first.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Speak and send', onPress: () => {
         if (!focused.current || lock.current || AppState.currentState !== 'active' || generation !== voiceGeneration.current || voice.snapshot().phase !== 'idle') return;
@@ -347,6 +347,11 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the career board.'));
     } }
   ]);
+  const openWebSource = (url: string) => Alert.alert('Open external web source?', url + '\nThis website is not independently verified by Buddy. Do not enter credentials on unfamiliar sites.', [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Open browser', onPress: () => {
+      if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the web source.'));
+    } }
+  ]);
   const discardRetry = () => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { if (lock.current) return; setPending(null); setDraft(''); setHistoryReady(false); void load(); } }
   ]);
@@ -361,7 +366,9 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           <Text style={styles.role}>{item.role === 'user' ? 'You' : 'Buddy'}</Text>{item.role === 'assistant' ? <MarkdownMessage content={item.content} /> : <Text selectable style={styles.message}>{item.content}</Text>}
           {item.role === 'assistant' && officialJobLinks(item.content, item.localCommand).map((url, i) =>
             <Button key={url} title={'Open listing ' + (i + 1)} accessibilityLabel={'Open career listing ' + (i + 1)} onPress={() => openListing(url)} />)}
-          {item.role === 'assistant' && item.localCommand && <View style={styles.row}>
+          {item.role === 'assistant' && webSourceLinks(item.content, item.localCommand).map(source =>
+            <Button key={source.url} title={'Open source [' + source.id + ']'} accessibilityLabel={'Open web source ' + source.id + ': ' + source.title} onPress={() => openWebSource(source.url)} />)}
+          {item.role === 'assistant' && item.localCommand && item.localCommand !== 'web' && <View style={styles.row}>
             {item.localCommand === 'gmail' && <Button title="Gmail" onPress={() => openTool('Gmail')} />}
             {item.localCommand === 'calendar' && <Button title="Calendar" onPress={() => openTool('Calendar')} />}
             {item.localCommand === 'jobs' && <Button title="Discover jobs" onPress={() => openTool('JobDiscovery')} />}
@@ -401,7 +408,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       <SafeAreaProvider><PageScroll allEdges>
         <Text accessibilityRole="header" style={styles.heading}>{panel === 'tools' ? 'Commands & connections' : panel === 'voice' ? 'Voice' : 'Message options'}</Text>
         {panel === 'tools' && <>
-          <Text>Choose an editable command. Nothing runs until you send it. Action proposals require opt-in in Options and approval.</Text>
+          <Text>Choose an editable command. Nothing runs until you send it. Action proposals require opt-in in Options and approval. Web search sends the public query and retrieved excerpts to configured services; do not include private information.</Text>
           {Platform.OS === 'android' && <Button title="Call a contact" onPress={() => chooseCommand('Buddy, call ')} />}
           {chatCommands.map(command => <Button key={command.label} title={command.label} onPress={() => chooseCommand(command.draft)} />)}
           <Text accessibilityRole="header" style={styles.subheading}>Connections</Text>

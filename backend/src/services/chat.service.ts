@@ -1,4 +1,6 @@
 import { classifyCommand, CommandRouter } from '../agents/commands';
+import { classifyWebCommand } from '../integrations/web-search/command';
+import { WebSearchService } from '../integrations/web-search/service';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
 import { jobsConfig } from '../jobs/config';
@@ -27,11 +29,12 @@ export function boundedHistory(items: Message[]) {
   return selected.map(({ role, content }) => ({ role, content }));
 }
 export class ChatService {
-  constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter()) {}
+  constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
+    private readonly web = new WebSearchService(providerFactory)) {}
   async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const command = classifyCommand(input.message);
+    const command = classifyWebCommand(input.message) ?? classifyCommand(input.message);
     const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, command?.kind ?? null);
     if (started.replayed) return started;
     const runId = started.run.id;
@@ -50,7 +53,16 @@ export class ChatService {
     };
     let finish: FinishRun;
     try {
-      if (command) {
+      if (command?.kind === 'web') {
+        // Public web search receives only this explicit query. No memory, private integrations,
+        // history, action proposals or credentials are supplied to the summarization model.
+        const content = await this.web.answer(command.query, input.signal, e => {
+          if (e.kind === 'search') emit({ kind: 'tool', runId, step: 1, tool: 'web_search', ok: e.ok });
+          else if (e.kind === 'provider') emit({ kind: 'step', runId, step: 1 });
+          else emit({ kind: 'usage', runId, step: 1, ...e.usage });
+        });
+        finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
+      } else if (command) {
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
         const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: input.allowActions ?? false });
@@ -72,7 +84,7 @@ export class ChatService {
       finish = { status: code === 'cancelled' ? 'cancelled' : 'failed', errorCode: code };
     }
     const usageKnown = providerCalls > 0 && usageReports === providerCalls;
-    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: command ? 0 : usageKnown ? inputTokens : null, outputTokens: command ? 0 : usageKnown ? outputTokens : null };
+    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: command && (command.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? inputTokens : null, outputTokens: command && (command.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
       const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics);
