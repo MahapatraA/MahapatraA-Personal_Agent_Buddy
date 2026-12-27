@@ -964,3 +964,21 @@ Buddy can answer current public-information questions using explicit commands su
 Each explicit turn makes at most one basic search request (no automatic retries, advanced search, raw page retrieval, scraping, or arbitrary URL fetch). The backend sends only the current public query to the search provider; it passes that query and bounded retrieved excerpts with numbered IDs to the existing LLM, with zero tools. Private connections, saved memories, prior turns, and action proposals are not available in this branch, even when chat opt-ins are on. Obvious credentials and private-account queries are rejected, but this is not a general PII detector; public queries only. Providers may process or retain queries according to their terms. The user query and returned answer are stored in the authenticated conversation like other messages, and the marked turn is excluded from subsequent LLM history. Chat rate limits and idempotent request IDs apply. Free quota is managed by the provider, not guaranteed by Buddy.
 
 A summary is accepted only when each claim references an actual retrieved source ID and includes a matching exact excerpt. This verifies citation provenance, not semantic accuracy, source credibility, publication time, or factual correctness. Buddy displays retrieval time and source links from the provider, never model-invented URLs. Sources open only after explicit user confirmation in the device browser. Search index coverage may be incomplete or stale; do not rely on it alone for high-stakes decisions, exact live prices, or availability.
+
+
+### M30.1: unified agent routing
+
+Typed requests and reviewed in-app voice transcripts enter the same bounded planner. Examples:
+
+- “What emails did I get today?” — private digest using the connected account and configured local timezone.
+- “What’s on my schedule?” — upcoming seven-day Calendar view.
+- “Summarise my recent emails and show my calendar, then find backend engineer jobs in Bengaluru” — up to three independent read-only commands in one reply. No output is passed between adapters or to the chat LLM.
+- “Show my job applications” — retained application titles, employers and statuses only, not resume facts; review and submission remain in the dedicated application workflow.
+- “Are push notifications configured?” — backend configuration status, not proof of delivery or device registration.
+- “Search the web for the Taj Mahal” — separate, explicit public search with M29 source validation.
+- “Schedule OA tomorrow at 6 pm remind me 15 minutes before” — existing action opt-in and exact proposal review, never automatic creation.
+- “Please call Mom” — device-local contact lookup and confirmation, not a cloud tool.
+
+Recognized multi-command requests containing a write, call, public web search or unrecognized clause are rejected before dispatch. Ordinary chat still uses the configured LLM with its existing bounded tools. Private/tool turns (including batches) remain excluded from later model history. Batches show text results and tool navigation; use the individual job or web tool for tappable source links. This is a deterministic, bounded planner, not unrestricted model-selected tools or cross-turn task chaining. No new API key, migration or wake-word background permission is introduced. Rebuild the mobile client with the backend update to support the new run markers.
+
+Physical-device, PostgreSQL integration and live-provider verification remain release gates.

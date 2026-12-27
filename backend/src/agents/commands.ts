@@ -15,9 +15,11 @@ import { ApprovalRepository } from '../approvals/repository';
 import { getDatabase } from '../db/client';
 import { calendarConnections } from '../db/schema';
 import { eq } from 'drizzle-orm';
+import { ApplicationRepository } from '../applications/repository';
+import { NotificationService } from '../integrations/notifications/service';
 
-export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web';
-export type LocalCommand = { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
+export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -81,6 +83,8 @@ export function classifyCommand(message: string): LocalCommand | null {
 }
 
 type Dependencies = {
+  applications: Pick<ApplicationRepository, 'list'>;
+  notifications: Pick<NotificationService, 'status'>;
   gmail: Pick<GoogleService, 'status'>;
   calendar: Pick<CalendarService, 'status' | 'list'>;
   jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
@@ -97,7 +101,7 @@ const unavailable = (name: string) => name + ' is unavailable right now. Check t
 export class CommandRouter {
   private readonly dependencies: Dependencies;
   constructor(dependencies: Partial<Dependencies> = {}) {
-    this.dependencies = { gmail: new GoogleService(), calendar: new CalendarService(), jobs: new DiscoveryService(),
+    this.dependencies = { applications: new ApplicationRepository(), notifications: new NotificationService(), gmail: new GoogleService(), calendar: new CalendarService(), jobs: new DiscoveryService(),
       monitoring: new MonitoringRepository(), jobsEnabled: () => !!jobsConfig(), briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), approvals: new ApprovalRepository(),
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
@@ -108,6 +112,20 @@ export class CommandRouter {
       return await withAbort(signal, async () => {
         const { gmail, calendar, jobs, briefings, digest, now } = this.dependencies;
         switch (command.kind) {
+          case 'applications': {
+            signal.throwIfAborted();
+            const rows = await this.dependencies.applications.list(userId);
+            const statuses = { draft: 'draft', handoff_approved: 'handoff approved', submitted_reported: 'reported submitted by you', submission_unknown: 'submission outcome unknown', submission_accepted: 'accepted by employer endpoint' };
+            return ['Saved job applications (up to ten):',
+              ...rows.slice(0, 10).map(row => '- ' + clean(row.job.title) + ' — ' + clean(row.job.company) + ': ' + statuses[row.status]),
+              ...(!rows.length ? ['No retained applications.'] : []),
+              ...(rows.length > 10 ? ['More drafts are available in Job applications.'] : []),
+              'Open Job applications to review your resume and exact submission status. No application was changed or sent.'].join('\n');
+          }
+          case 'notifications':
+            return this.dependencies.notifications.status().enabled
+              ? 'Push is configured on the backend. Open Notifications to check this device’s registration and permission or send a test. No notification was sent.'
+              : 'Push is not configured on the backend. Open Notifications for setup status. No notification was sent.';
           case 'reminder': {
             if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
             if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
@@ -221,7 +239,7 @@ export class CommandRouter {
       });
     } catch {
       parent?.throwIfAborted();
-      return unavailable({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Job discovery', briefing: 'Daily briefing', reminder: 'Reminder scheduling' }[command.kind]);
+      return unavailable({ gmail: 'Gmail', calendar: 'Calendar', jobs: 'Job discovery', briefing: 'Daily briefing', reminder: 'Reminder scheduling', applications: 'Job applications', notifications: 'Notifications' }[command.kind]);
     }
   }
 }

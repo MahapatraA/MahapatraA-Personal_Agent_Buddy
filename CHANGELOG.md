@@ -55,3 +55,9 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 - Added a native Android phone developer preview: ACTION_DIAL prefill and confirmed Telecom placement, explicit default-phone role selection, notification-based incoming/ongoing UI, touch call controls and one-shot on-device voice answer/decline for a sole eligible audio call. The preview is opt-in **debug only**; release manifest and readiness gate remain disabled. Native compilation/merged manifest CI and emulator/physical acceptance remain required. No call log, video/conference UI or emergency behavior validation yet.
 
 Version remains RC.1 until the required acceptance checks and maintainer release decision.
+
+
+### M30.1 follow-up
+
+- Unified typed/reviewed voice requests through a bounded intent planner; added common paraphrases, up to three independent read-only tool requests, application status and notification configuration readouts.
+- Preserved owner-scoped local adapters, explicit public web search, device-local call confirmation, action-proposal review, replay and private-history isolation. Compound writes, public search and mixed calls require separate requests. No hands-free or contextual multi-turn execution yet.

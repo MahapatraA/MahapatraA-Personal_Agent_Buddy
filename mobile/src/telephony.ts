@@ -9,10 +9,10 @@ export function validContactName(name: string): boolean {
 }
 
 export function parseContactCommand(input: string): ContactCommand {
-  const match = /^(?:(?:hey\s+)?buddy(?:,\s*|\s+))?(?:call|dial)(?:\s+(?:contact\s+)?([\s\S]*))?$/iu.exec(input.trim());
+  const match = /^(?:(?:hey\s+)?buddy(?:,\s*|\s+))?(?:(?:can|could|would) you (?:please )?|please )?(?:call|dial)(?:\s+(?:contact\s+)?([\s\S]*))?$/iu.exec(input.trim());
   if (!match) return { kind: 'chat' };
   const name = (match[1] ?? '').trim().replace(/\.$/, '');
-  if (!validContactName(name) || /^(?:me|a|an|the)(?:\s|$)/i.test(name)) return { kind: 'invalid' };
+  if (!validContactName(name) || /\b(?:and|then) (?:then )?(?:call|dial|send|email|show|check|read|summari[sz]e|search|find|schedule|remind|apply|submit)\b/i.test(name) || /^(?:me|a|an|the)(?:\s|$)/i.test(name)) return { kind: 'invalid' };
   return { kind: 'contact', name };
 }
 

@@ -1,5 +1,5 @@
-import { classifyCommand, CommandRouter } from '../agents/commands';
-import { classifyWebCommand } from '../integrations/web-search/command';
+import { CommandRouter } from '../agents/commands';
+import { planRequest, planMarker, executeBatch } from '../agents/planner';
 import { WebSearchService } from '../integrations/web-search/service';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
@@ -34,8 +34,9 @@ export class ChatService {
   async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const command = classifyWebCommand(input.message) ?? classifyCommand(input.message);
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, command?.kind ?? null);
+    const plan = planRequest(input.message);
+    const command = plan.kind === 'single' ? plan.command : null;
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, planMarker(plan));
     if (started.replayed) return started;
     const runId = started.run.id;
     const timer = startTimer();
@@ -53,7 +54,13 @@ export class ChatService {
     };
     let finish: FinishRun;
     try {
-      if (command?.kind === 'web') {
+      if (plan.kind === 'clarify' || plan.kind === 'batch') {
+        const content = plan.kind === 'clarify' ? plan.content : await executeBatch(plan.commands, (task, signal) => {
+          toolCalls++;
+          return this.commands.execute(task, input.userId, signal, { id: runId, allowActions: false });
+        }, input.signal);
+        finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
+      } else if (command?.kind === 'web') {
         // Public web search receives only this explicit query. No memory, private integrations,
         // history, action proposals or credentials are supplied to the summarization model.
         const content = await this.web.answer(command.query, input.signal, e => {
@@ -84,7 +91,7 @@ export class ChatService {
       finish = { status: code === 'cancelled' ? 'cancelled' : 'failed', errorCode: code };
     }
     const usageKnown = providerCalls > 0 && usageReports === providerCalls;
-    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: command && (command.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? inputTokens : null, outputTokens: command && (command.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? outputTokens : null };
+    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && (command?.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && (command?.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
       const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics);

@@ -3,7 +3,7 @@ import { isDialNumber, parseContactCommand, validContactName, validatedContacts 
 
 describe('device contact commands', () => {
   it('recognizes explicit typed and dictated commands with exact names', () => {
-    for (const input of ['Buddy, call Mom.', 'call Mom', 'Hey Buddy dial contact Mom', 'BUDDY CALL Mom']) {
+    for (const input of ['Buddy, call Mom.', 'call Mom', 'Hey Buddy dial contact Mom', 'BUDDY CALL Mom', 'Please call Mom', 'Hey Buddy, could you please call Mom']) {
       expect(parseContactCommand(input)).toEqual({ kind: 'contact', name: 'Mom' });
     }
     expect(parseContactCommand('Buddy call Anish Mahapatra')).toEqual({ kind: 'contact', name: 'Anish Mahapatra' });
@@ -14,7 +14,7 @@ describe('device contact commands', () => {
     for (const input of ['How do I call Mom?', 'What is a function call?', 'Summarize my calls', 'Tell me how to dial']) {
       expect(parseContactCommand(input)).toEqual({ kind: 'chat' });
     }
-    for (const input of ['Buddy, call', 'call me', 'call a function', 'call 123456789', 'call Mom; dial Dad', 'call Mom\nnow', 'call Mom?', 'call https://example.com']) {
+    for (const input of ['Buddy, call', 'call me', 'call a function', 'call 123456789', 'call Mom; dial Dad', 'Call Mom and show my calendar', 'Please call Mom then dial Dad', 'call Mom\nnow', 'call Mom?', 'call https://example.com']) {
       expect(parseContactCommand(input)).toEqual({ kind: 'invalid' });
     }
     expect(validContactName('a'.repeat(81))).toBe(false);
