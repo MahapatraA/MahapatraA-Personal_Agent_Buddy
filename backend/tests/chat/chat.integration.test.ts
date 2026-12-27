@@ -260,7 +260,7 @@ describe('M5 chat and conversations', () => {
       highlights: [{ category: 'career', subject: 'Private Gmail interview', excerpt: 'Confidential excerpt', actionCue: true }] }) };
     const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ gmail, digest })));
     const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
-    const data = payload(id, 'Summarise my recent emails');
+    const data = payload(id, 'Could you catch me up on my inbox please');
     expect((await request(app).post('/api/chat').set('Authorization', b.auth).send(data)).status).toBe(404);
     expect(digest.summarize).not.toHaveBeenCalled();
     const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(data);
@@ -274,7 +274,7 @@ describe('M5 chat and conversations', () => {
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke'))).status).toBe(200);
     expect(generate).toHaveBeenCalledOnce();
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential excerpt');
-    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Summarise my recent emails');
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Could you catch me up on my inbox please');
   });
 
   it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {

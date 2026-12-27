@@ -1,6 +1,7 @@
 import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
+import { commandText } from './natural-intent';
 import { publicQuery } from '../integrations/web-search/command';
 
 export const CONTEXT_TURNS = 6;
@@ -25,10 +26,7 @@ const safeRead = (command: Command): boolean =>
   command.kind !== 'reminder' && command.kind !== 'web' &&
   !(command.kind === 'calendar' && (command.eventRequest || command.draftTitle)) &&
   !(command.kind === 'jobs' && command.query === null && !command.monitorStatus);
-const normalized = (message: string) => message.trim()
-  .replace(/^(?:hey[ ,]+)?buddy[,: ]+/i, '')
-  .replace(/^(?:(?:can|could|would) you(?: please)?|please) +/i, '')
-  .replace(/[?!.,]+$/, '').trim();
+const normalized = commandText;
 
 function jobSearch(command: Command | null): command is JobSearch {
   return command?.kind === 'jobs' && command.query !== null;
@@ -100,7 +98,8 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
     if (prior?.kind === 'gmail' && prior.scope && (days?.[1].toLowerCase() !== 'tomorrow')) {
       const today = !recent && (!!days || prior.scope === 'today' || prior.scope === 'unreadToday');
       const onlyUnread = unread || prior.scope === 'unread' || prior.scope === 'unreadToday';
-      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent' });
+      if (prior.limit && !today && (onlyUnread || recent)) return missing();
+      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit } : {}) });
     }
     if (prior?.kind === 'calendar' && !prior.eventRequest && !prior.draftTitle && days)
       return single({ kind: 'calendar', window: days[1].toLowerCase() as 'today' | 'tomorrow' });
