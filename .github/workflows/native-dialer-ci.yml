@@ -6,6 +6,8 @@ on:
       - 'mobile/modules/buddy-telephony/**'
       - 'mobile/app.json'
       - 'mobile/app.config.js'
+      - 'mobile/plugins/**'
+      - 'scripts/check-dialer-merged-manifests.py'
       - 'mobile/package*.json'
       - '.github/workflows/native-dialer-ci.yml'
 permissions:
@@ -31,6 +33,12 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
       - run: npx expo prebuild --platform android --no-install
+      - name: Verify ordinary debug stays disabled before opting in
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:processDebugMainManifest --console=plain --max-workers=2
+          python ../../scripts/check-dialer-merged-manifests.py app/build/intermediates --default-debug
       - name: Compile release and explicit debug preview; run native JVM tests
         working-directory: mobile/android
         run: |
