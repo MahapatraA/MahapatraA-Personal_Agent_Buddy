@@ -84,6 +84,25 @@ class BuddyAssistantModule : Module() {
       true
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("briefingAlarmStatus") { owner: String ->
+      BriefingAlarm.status(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("configureBriefingAlarm") { owner: String, times: List<String>, zone: String, optIn: Boolean ->
+      BriefingAlarm.configure(requireNotNull(appContext.reactContext), owner, times, zone, optIn)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearBriefingAlarm") { owner: String? ->
+      BriefingAlarm.clear(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reconcileBriefingAlarm") { owner: String? ->
+      BriefingAlarm.reconcile(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("briefingAlarmPermission") { kind: String ->
+      BriefingAlarm.permission(requireNotNull(appContext.currentActivity), kind)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumeBriefingAlarm") { owner: String ->
+      BriefingAlarm.consume(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("status") {
       val activity = requireNotNull(appContext.currentActivity)
       mapOf(

@@ -22,6 +22,11 @@ def check(root, variant):
     assert attr(entry, "exported") == "true" and attr(private, "exported") == "false"
     assert any(attr(a, "name") == "android.intent.action.ASSIST" for a in entry.findall("./intent-filter/action"))
     assert attr(entry, "showWhenLocked") != "true" and attr(private, "showWhenLocked") != "true"
+    alarm = activities.get(PREFIX + "BuddyBriefingAlarmActivity")
+    assert attr(alarm, "exported") == "false", "Alarm UI must not be exported"
+    receivers = {attr(r, "name"): r for r in app.findall("receiver")}
+    receiver = receivers.get(PREFIX + "BuddyBriefingAlarmReceiver")
+    assert attr(receiver, "exported") == "false", "Alarm receiver must not be exported"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
     assert len(services) == 1, "Unexpected assistant service"
     tile = services[0]
@@ -30,6 +35,9 @@ def check(root, variant):
     assert not attr(tile, "foregroundServiceType")
     assert any(attr(a, "name") == "android.service.quicksettings.action.QS_TILE" for a in tile.findall("./intent-filter/action"))
     permissions = {attr(p, "name") for p in manifest.findall("uses-permission")}
+    assert {"android.permission.SCHEDULE_EXACT_ALARM", "android.permission.POST_NOTIFICATIONS",
+            "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.RECEIVE_BOOT_COMPLETED"} <= permissions
+    assert "android.permission.USE_EXACT_ALARM" not in permissions, "Exact alarm must require user permission"
     assert "android.permission.FOREGROUND_SERVICE_MICROPHONE" not in permissions, "Unexpected background microphone permission"
 
 if __name__ == "__main__":
