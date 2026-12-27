@@ -217,6 +217,41 @@ describe('M5 chat and conversations', () => {
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Check my Gmail and show my calendar');
   });
 
+  it('resolves recent contextual reads atomically within the owner conversation and replays without dispatch', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
+    const digest = { summarize: vi.fn().mockResolvedValue({ from: '2031-01-01T00:00:00Z', to: '2031-01-02T00:00:00Z', scanned: 1, complete: true,
+      counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+      highlights: [{ category: 'career', subject: 'Private contextual message', excerpt: 'Confidential context', actionCue: true }] }) };
+    const briefings = { settings: vi.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }), list: vi.fn() };
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ gmail, digest, briefings })));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
+    const separate = await conversation(app, a.auth), other = await conversation(app, b.auth);
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Summarise my recent emails')).expect(200);
+    const following = payload(id, 'Only unread ones');
+    await request(app).post('/api/chat').set('Authorization', b.auth).send(following).expect(404);
+    for (const [conversationId, auth] of [[separate, a.auth], [other, b.auth]]) {
+      const result = await request(app).post('/api/chat').set('Authorization', auth).send(payload(conversationId, 'Only unread ones')).expect(200);
+      expect(result.body.run).toMatchObject({ localCommand: 'agent', toolCalls: 0, providerCalls: 0 });
+    }
+    expect(digest.summarize).toHaveBeenCalledOnce();
+    const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(following).expect(200);
+    expect(result.body.run).toMatchObject({ localCommand: 'gmail', toolCalls: 1, providerCalls: 0 });
+    expect(digest.summarize.mock.calls[1][0]).toBe(a.userId);
+    expect(digest.summarize.mock.calls[1][1]).toMatchObject({ unreadOnly: true });
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'What about today?')).expect(200);
+    expect(briefings.settings).toHaveBeenCalledExactlyOnceWith(a.userId);
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(following).expect(200)).body.replayed).toBe(true);
+    expect(digest.summarize).toHaveBeenCalledTimes(3);
+    expect(generate).not.toHaveBeenCalled();
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
+    const messages = JSON.stringify(generate.mock.calls[0][0].messages);
+    for (const privateText of ['Private contextual message', 'Confidential context', 'Only unread ones', 'What about today?']) expect(messages).not.toContain(privateText);
+    const cleared = await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Only unread ones')).expect(200);
+    expect(cleared.body.run).toMatchObject({ localCommand: 'agent', toolCalls: 0, providerCalls: 0 });
+    expect(digest.summarize).toHaveBeenCalledTimes(3);
+  });
+
   it('runs private Gmail digest only for the owner and never forwards a local email turn to the model', async () => {
     const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
     const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, email: 'secondary@example.test' }) };

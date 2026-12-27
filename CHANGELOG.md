@@ -61,3 +61,9 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 
 - Unified typed/reviewed voice requests through a bounded intent planner; added common paraphrases, up to three independent read-only tool requests, application status and notification configuration readouts.
 - Preserved owner-scoped local adapters, explicit public web search, device-local call confirmation, action-proposal review, replay and private-history isolation. Compound writes, public search and mixed calls require separate requests. No hands-free or contextual multi-turn execution yet.
+
+
+### M30.2 follow-up
+
+- Added owner-locked, bounded same-conversation intent reconstruction and contextual Gmail, Calendar, job-search, monitoring and explicit public-search follow-ups, including two-turn named Calendar proposals. Added a context reset and fresh approval gating for monitoring; no private tool output is reused as an action parameter.
+- No new persistence schema or credentials; existing run markers isolate tool turns from generic model history. Database integration and real-device/provider verification remain pending.

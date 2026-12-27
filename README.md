@@ -982,3 +982,20 @@ Typed requests and reviewed in-app voice transcripts enter the same bounded plan
 Recognized multi-command requests containing a write, call, public web search or unrecognized clause are rejected before dispatch. Ordinary chat still uses the configured LLM with its existing bounded tools. Private/tool turns (including batches) remain excluded from later model history. Batches show text results and tool navigation; use the individual job or web tool for tappable source links. This is a deterministic, bounded planner, not unrestricted model-selected tools or cross-turn task chaining. No new API key, migration or wake-word background permission is introduced. Rebuild the mobile client with the backend update to support the new run markers.
 
 Physical-device, PostgreSQL integration and live-provider verification remain release gates.
+
+
+### M30.2: conversational task context
+
+Buddy can refine recent single-tool requests in the same conversation, including reviewed voice transcripts:
+
+- “Find backend engineer jobs in Bengaluru” → “Same jobs in Pune” → “Only new ones” → “Monitor these jobs daily at 8 am and notify me”. Monitoring still requires fresh per-turn action opt-in and explicit approval of the exact schedule; repeating a proposal request does not approve it.
+- “Find jobs” → “For software engineer in Bengaluru” supplies the missing search filters.
+- “Summarise my recent emails” → “Only unread ones” → “What about today?” refines the private digest. “Last 24 hours” widens the time window without removing the unread filter.
+- “Show my calendar” → “What about tomorrow?” uses the configured briefing timezone and local day boundaries.
+- “Schedule a calendar event called OA” → “Tomorrow at 6 pm, remind me 15 minutes before” collects an explicitly named event and details across turns. The second turn must authorize proposals and the user must review the exact proposal; it does not schedule an event automatically.
+- “Repeat that request” re-runs a supported read-only request; “Search the web again” re-runs only a preceding explicit, validated public query.
+- “Reset task context” ends this chain; it does not delete chat history or durable memory.
+
+Context is reconstructed from up to six preceding user messages and persisted run markers, at most 30 minutes old, under the authenticated conversation lock. It is not a cache of private tool results. Failed/cancelled turns, ordinary chat, batches, ambiguous replies and stale anchors break the chain. No previous assistant content, model output, message body, event title or job listing is used as an action parameter. All reads recheck the integration and all writes retain existing approval requirements. Vague confirmations never approve proposals. Contextual requests stay excluded from ordinary LLM history. No new migration, key, client schema or background permission is required.
+
+This is bounded intent refinement, not arbitrary open-ended referential reasoning: “apply to the first job”, “schedule the event from my email” and similar result-dependent actions are not automatically executed. Use the dedicated tools and review workflow.
