@@ -18,6 +18,9 @@ import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
 import NotificationsScreen from './NotificationsScreen';
 import ContactsScreen from './ContactsScreen';
+import CallerAnnouncementsScreen from './CallerAnnouncementsScreen';
+import { CallerAnnouncementsController } from './caller-announcements';
+import { callerNative } from './native-telephony';
 import { parseContactCommand } from './telephony';
 import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
@@ -25,7 +28,7 @@ import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } fro
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks } from './ux';
 
-type Routes = { Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
+type Routes = { CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -151,6 +154,7 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
     <NavRow title="Gmail" detail="Search and analyze approved email previews" onPress={() => navigation.navigate('Gmail')} />
     <NavRow title="Calendar" detail="View events and manage optional creation access" onPress={() => navigation.navigate('Calendar')} />
     {Platform.OS === 'android' && <NavRow title="Call contacts" detail="Find a number on this device and open the phone app" onPress={() => navigation.navigate('Contacts')} />}
+    {Platform.OS === 'android' && <NavRow title="Incoming caller announcements" detail="Optional caller ID and foreground voice alerts" onPress={() => navigation.navigate('CallerAnnouncements')} />}
     <Text style={styles.subheading} accessibilityRole="header">Job search</Text>
     <NavRow title="Discover jobs" detail="Explore permitted public job boards" onPress={() => navigation.navigate('JobDiscovery')} />
     <NavRow title="Job monitoring" detail="Configure scheduled discovery" onPress={() => navigation.navigate('JobMonitoring')} />
@@ -165,6 +169,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
     <Text style={styles.subheading} accessibilityRole="header">Account</Text>
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
+    {Platform.OS === 'android' && <NavRow title="Incoming caller announcements" detail="Manage local caller ID and voice consent" onPress={() => navigation.navigate('CallerAnnouncements')} />}
     <NavRow title="Notifications" detail="Manage device permission and test delivery" onPress={() => navigation.navigate('Notifications')} />
     <NavRow title="Saved memory" detail="Search, edit or delete your memories" onPress={() => navigation.navigate('Memory')} />
     <NavRow title="Approvals" detail="Review and control proposed actions" onPress={() => navigation.navigate('Approvals')} />
@@ -439,9 +444,11 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
+  const callerRef = useRef<CallerAnnouncementsController | null>(null);
+  const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { void pushRef.current?.signOut(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -466,8 +473,23 @@ export default function App() {
     });
     return () => { subscription.remove(); manager.close(); if (pushRef.current === manager) pushRef.current = null; };
   }, [api, user]);
+  useEffect(() => {
+    if (!user) { setCaller(null); return; }
+    const manager = new CallerAnnouncementsController(callerNative, {
+      idle: () => voice.snapshot().phase === 'idle',
+      speak: text => { void voice.speak(text, 'caller'); },
+      cancel: () => { void voice.cancelCaller(); }
+    });
+    callerRef.current = manager; setCaller(manager);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') manager.background();
+      else void manager.status().catch(() => undefined);
+    });
+    return () => { subscription.remove(); manager.close(); if (callerRef.current === manager) callerRef.current = null; };
+  }, [user]);
   const logout = async () => {
     if (!api) return;
+    callerRef.current?.close();
     setReady(false);
     try {
       const stopping = pushRef.current?.signOut();
@@ -487,6 +509,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
+          <Stack.Screen name="CallerAnnouncements" options={{ title: "Caller announcements" }}>{() => caller ? <CallerAnnouncementsScreen manager={caller} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Contacts" options={{ title: "Call contacts" }}>{({ route }) => <ContactsScreen initialName={route.params?.initialName} />}</Stack.Screen>
           <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>

@@ -15,7 +15,7 @@ export interface VoiceDevice {
   speak(text: string, done: () => void, error: () => void): void;
   stopSpeaking(): Promise<void>;
 }
-type Session = { kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+type Session = { purpose?: 'reply' | 'caller'; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
 export const MAX_DRAFT = 16000;
 export function appendDictation(draft: string, transcript: string) {
   const text = transcript.trim();
@@ -78,9 +78,9 @@ export class VoiceController {
     s.timer = setTimeout(() => void this.cancel('Dictation timed out. Try again.'), 5000);
     try { this.device.stop(); } catch { void this.cancel('Could not finish dictation. Try again.'); }
   }
-  async speak(text: string) {
+  async speak(text: string, purpose: 'reply' | 'caller' = 'reply') {
     if (this.session || !text.trim()) return;
-    const s: Session = { kind: 'playback', cancelled: false, started: true, transcript: '' };
+    const s: Session = { purpose, kind: 'playback', cancelled: false, started: true, transcript: '' };
     this.session = s; this.update('speaking');
     try {
       const limit = Math.min(MAX_READ_ALOUD, this.device.speechLimit());
@@ -89,6 +89,9 @@ export class VoiceController {
       this.device.speak(text.slice(0, limit), () => { if (!s.cancelled) this.finish(s); },
         () => { if (!s.cancelled) void this.cancel('Could not play the response.'); });
     } catch { await this.cancel('Read aloud is unavailable.'); }
+  }
+  async cancelCaller() {
+    if (this.session?.kind === 'playback' && this.session.purpose === 'caller') await this.cancel();
   }
   async cancel(error = '') {
     const s = this.session;
