@@ -30,7 +30,7 @@ const device: VoiceDevice = {
   abort: () => recognizer().abort(),
   async recognitionIdle() { return await recognizer().getStateAsync() === 'inactive'; },
   speechLimit: () => speech().maxSpeechInputLength,
-  speak: (text, done, error) => speech().speak(text, { onDone: done, onStopped: done, onError: error }),
+  speak: (text, done, error) => speech().speak(text, { onDone: done, onStopped: error, onError: error }),
   stopSpeaking: () => speech().stop()
 };
 // Single shared native session, including during navigation and teardown.

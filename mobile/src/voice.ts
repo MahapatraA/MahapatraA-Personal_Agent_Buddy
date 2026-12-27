@@ -15,7 +15,8 @@ export interface VoiceDevice {
   speak(text: string, done: () => void, error: () => void): void;
   stopSpeaking(): Promise<void>;
 }
-type Session = { purpose?: 'reply' | 'caller' | 'call-control'; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+export type VoiceOutcome = { cancelled: boolean; error: string };
+type Session = { purpose?: 'reply' | 'caller' | 'call-control' | 'conversation'; complete?: (outcome: VoiceOutcome) => void; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
 export const MAX_DRAFT = 16000;
 export function appendDictation(draft: string, transcript: string) {
   const text = transcript.trim();
@@ -44,11 +45,12 @@ export class VoiceController {
     clearTimeout(s.timer); s.off?.(); this.session = undefined;
     const transcript = !s.cancelled && !error && s.kind === 'dictation' && this.device.isForeground() ? s.transcript : '';
     this.update('idle', error);
-    if (transcript) s.commit?.(transcript);
+    try { if (transcript) s.commit?.(transcript); }
+    finally { s.complete?.({ cancelled: s.cancelled, error }); }
   }
-  async dictate(commit: (text: string) => void, purpose?: 'call-control') {
-    if (this.session) return;
-    const s: Session = { purpose, kind: 'dictation', cancelled: false, started: false, transcript: '', commit };
+  async dictate(commit: (text: string) => void, purpose?: 'call-control' | 'conversation', complete?: (outcome: VoiceOutcome) => void) {
+    if (this.session) { complete?.({ cancelled: false, error: 'Voice is busy.' }); return; }
+    const s: Session = { purpose, kind: 'dictation', cancelled: false, started: false, transcript: '', commit, complete };
     this.session = s; this.update('permission');
     try {
       if (!this.device.canDictate()) { this.finish(s, 'On-device dictation is unavailable. Use the keyboard.'); return; }
@@ -78,9 +80,9 @@ export class VoiceController {
     s.timer = setTimeout(() => void this.cancel('Dictation timed out. Try again.'), 5000);
     try { this.device.stop(); } catch { void this.cancel('Could not finish dictation. Try again.'); }
   }
-  async speak(text: string, purpose: 'reply' | 'caller' = 'reply') {
-    if (this.session || !text.trim()) return;
-    const s: Session = { purpose, kind: 'playback', cancelled: false, started: true, transcript: '' };
+  async speak(text: string, purpose: 'reply' | 'caller' | 'conversation' = 'reply', complete?: (outcome: VoiceOutcome) => void) {
+    if (this.session || !text.trim()) { complete?.({ cancelled: false, error: 'Voice is busy or the reply is empty.' }); return; }
+    const s: Session = { purpose, kind: 'playback', cancelled: false, started: true, transcript: '', complete };
     this.session = s; this.update('speaking');
     try {
       const limit = Math.min(MAX_READ_ALOUD, this.device.speechLimit());
@@ -89,6 +91,9 @@ export class VoiceController {
       this.device.speak(text.slice(0, limit), () => { if (!s.cancelled) this.finish(s); },
         () => { if (!s.cancelled) void this.cancel('Could not play the response.'); });
     } catch { await this.cancel('Read aloud is unavailable.'); }
+  }
+  async cancelConversation() {
+    if (this.session?.purpose === 'conversation') await this.cancel();
   }
   async cancelCallControl() {
     if (this.session?.kind === 'dictation' && this.session.purpose === 'call-control') await this.cancel();
