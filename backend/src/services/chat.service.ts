@@ -1,5 +1,5 @@
 import { CommandRouter } from '../agents/commands';
-import { planRequest, planMarker, executeBatch } from '../agents/planner';
+import { planRequest, executeBatch } from '../agents/planner';
 import { WebSearchService } from '../integrations/web-search/service';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
@@ -34,10 +34,10 @@ export class ChatService {
   async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const plan = planRequest(input.message);
-    const command = plan.kind === 'single' ? plan.command : null;
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, planMarker(plan));
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true);
     if (started.replayed) return started;
+    const plan = started.plan ?? planRequest(input.message);
+    const command = plan.kind === 'single' ? plan.command : null;
     const runId = started.run.id;
     const timer = startTimer();
     const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };

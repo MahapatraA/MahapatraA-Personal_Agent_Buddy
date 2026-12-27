@@ -1,6 +1,6 @@
 import { GmailDigestService } from '../integrations/gmail-digest/service';
 import { classifyDigestMessage, formatDigest } from '../integrations/gmail-digest/digest';
-import { localDayStart, localDate, validTimezone } from '../briefings/schedule';
+import { localDayStart, localDate, nextRun, validTimezone } from '../briefings/schedule';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
 import { DiscoveryService } from '../discovery/service';
@@ -19,7 +19,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday' } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -154,6 +154,9 @@ export class CommandRouter {
           case 'calendar': {
             const status = await calendar.status(userId);
             if (!status.configured || !status.connected) return 'Calendar is not connected or configured. Open Calendar in Tools to connect your account.';
+            if (command.draftTitle && !command.eventRequest) {
+              return 'To propose the event “' + command.draftTitle + '”, tell me the date, start time and reminder, for example: Tomorrow at 6 pm, remind me 15 minutes before. Enable action proposals for that next request. No event was created.';
+            }
             if (command.eventRequest) {
               if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No event was created.';
               if (!status.writeAccess) return 'Calendar writing requires separate authorization. Open Calendar in Tools to check write access. No event was created.';
@@ -168,10 +171,21 @@ export class CommandRouter {
                 '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals. No event has been created.';
             }
             signal.throwIfAborted();
-            const from = now();
-            const page = await calendar.list(userId, from, new Date(from.getTime() + 7 * 86400000), undefined, signal);
+            const current = now();
+            let from = current, to = new Date(current.getTime() + 7 * 86400000);
+            let label = 'Upcoming calendar events (next seven days):';
+            if (command.window) {
+              const zone = (await briefings.settings(userId)).timezone;
+              const today = localDayStart(zone, current);
+              const tomorrow = nextRun('00:00', zone, current);
+              from = command.window === 'today' ? today : tomorrow;
+              to = command.window === 'today' ? tomorrow : nextRun('00:00', zone, tomorrow);
+              label = 'Calendar events for ' + command.window + ' (' + localDate(zone, from) + ', ' + zone + '):';
+            }
+            signal.throwIfAborted();
+            const page = await calendar.list(userId, from, to, undefined, signal);
             const lines = page.items.map(event => '- ' + (clean(event.title) || 'Untitled event') + ' — ' + event.start + (event.allDay ? ' (all day)' : ''));
-            return ['Upcoming calendar events (next seven days):', ...lines,
+            return [label, ...lines,
               ...(lines.length ? [] : [page.nextPageToken ? 'No events on this page.' : 'No upcoming events returned.']),
               ...(page.nextPageToken ? ['More events may be available. Open Calendar for the next page.'] : []),
               'Read-only; event data was not sent to the AI provider.'].join('\n');
@@ -204,7 +218,7 @@ export class CommandRouter {
                 (fields.push ? 'Generic push for newly saved matches. ' : 'No push. ') +
                 'Boards: ' + configured.sources.map(s => clean(s.company)).join(', ') + '. Review in Approvals; this replaces the existing schedule only after approval. No schedule was changed.';
             }
-            if (command.query === null) return 'Tell me a role and optional location, for example: Find software engineer jobs in Bengaluru.';
+            if (command.query === null) return 'Tell me a role and optional location, for example: Find software engineer jobs in Bengaluru, or reply “For software engineer in Bengaluru”.';
             if (!jobs.status().configured) return 'Job sources are not configured on the backend. Open Discover jobs in Tools.';
             signal.throwIfAborted();
             const filters = { query: command.query, location: command.location };

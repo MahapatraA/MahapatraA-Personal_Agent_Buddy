@@ -3,6 +3,8 @@ import type { Database, DatabaseExecutor } from '../db/client';
 import { agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
+import { CONTEXT_TURNS, planWithContext } from '../agents/context';
+import { planMarker, type RequestPlan } from '../agents/planner';
 import type { LocalCommandKind } from '../agents/commands';
 import { DEFAULT_TITLE, conversationTitle } from '../utils/conversation-title';
 
@@ -78,8 +80,8 @@ export async function deleteConversation(db: Database, userId: string, id: strin
   });
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
-  { replayed: false; run: AgentRun; history: Message[] };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null): Promise<BeginRun> {
+  { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -103,13 +105,22 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
       .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
+    // Resolve under the same owner/conversation lock as the sequence and replay
+    // checks. Read only user-authored turns and server metadata, not assistant data.
+    const context = contextual ? await tx.select({ content: messages.content,
+      localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt })
+      .from(messages).innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
+      .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
+      .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
+    const plan = contextual ? planWithContext(content, context.reverse(), now) : null;
+    if (plan) localCommand = planMarker(plan);
     const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
     await tx.update(conversations).set({
       nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now,
       ...(row.nextSequence === 1 && row.title === DEFAULT_TITLE ? { title: conversationTitle(content) } : {})
     }).where(owner(userId, id));
-    return { replayed: false, run, history: history.map(r => r.message).reverse() };
+    return { replayed: false, run, history: history.map(r => r.message).reverse(), plan };
   });
 }
 export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }

@@ -21,6 +21,9 @@ function localIntent(message: string): Command | null {
   let text = message.trim().replace(prefix, '').replace(polite, '').replace(/[?!.,]+$/, '').trim();
   if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before))$/i, ' $1');
   text = text.replace(/’/g, "'");
+  const draft = /^(?:schedule|create|add|book) (?:an? )?(?:calendar )?event (?:called|for) ([\p{L}\p{N} ._()&'-]{1,100})$/iu.exec(text);
+  if (draft && !/\b(?:today|tomorrow|at \d|remind me|and then)\b|\d{4}-\d{2}-\d{2}$/i.test(draft[1]))
+    return { kind: 'calendar', draftTitle: draft[1].trim() };
   // Existing exact command grammar remains authoritative for actions.
   const known = classifyWebCommand(message) ?? classifyCommand(text) ?? classifyCommand(message);
   if (known) return known;
@@ -28,6 +31,8 @@ function localIntent(message: string): Command | null {
     return { kind: 'gmail', scope: 'today' };
   if (/^(?:do I have (?:any )?unread (?:emails?|mail)|what(?:'s| is) unread in my (?:inbox|gmail))$/i.test(text))
     return { kind: 'gmail', scope: 'unread' };
+  const calendarDay = /^(?:(?:show|list|check) (?:me )?(?:my )?(?:calendar|schedule|events) (?:for )?|(what(?:'s| is) on my (?:calendar|schedule) ))(today|tomorrow)$/i.exec(text);
+  if (calendarDay) return { kind: 'calendar', window: calendarDay[2].toLowerCase() as 'today' | 'tomorrow' };
   if (/^(?:what(?:'s| is) (?:on my schedule|coming up (?:on|in) my calendar)|what (?:events|appointments) do I have (?:coming up|this week))$/i.test(text))
     return { kind: 'calendar' };
   if (/^(?:give me|read me|show me) (?:my )?(?:daily |latest )?briefing$/i.test(text)) return { kind: 'briefing' };
@@ -41,7 +46,7 @@ function localIntent(message: string): Command | null {
 
 function readOnly(command: Command): command is LocalCommand {
   return command.kind !== 'web' && command.kind !== 'reminder' &&
-    !(command.kind === 'calendar' && command.eventRequest) &&
+    !(command.kind === 'calendar' && (command.eventRequest || command.draftTitle)) &&
     !(command.kind === 'jobs' && command.query === null && !command.monitorStatus);
 }
 
