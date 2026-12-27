@@ -83,6 +83,16 @@ describe('mobile API', () => {
     expect(result.run.localCommand).toBe('web');
     expect(result.message?.localCommand).toBe('web');
   });
+  it.each(['agent', 'applications', 'notifications'])('accepts unified-agent marker %s in chat replies', async marker => {
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({
+      run: { id: requestId, status: 'completed', errorCode: null, localCommand: marker },
+      message: { id: requestId, sequence: 2, role: 'assistant', content: 'Local reply', localCommand: marker }, replayed: false
+    }));
+    await f.api.signIn(user.email, 'password');
+    const result = await f.api.chat({ conversationId, requestId, message: 'Show my tools' });
+    expect(result.run.localCommand).toBe(marker);
+    expect(result.message?.localCommand).toBe(marker);
+  });
   it('retrieves and renames a conversation through authenticated endpoints', async () => {
     const item = { id: conversationId, title: 'Jobs', updatedAt: '2026-12-26T12:00:00Z' };
     const f = fixture((path, init) => {

@@ -334,7 +334,7 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     return () => { active = false; };
   }, [api, panel]);
   const openPanel = (value: 'options' | 'voice' | 'tools') => { Keyboard.dismiss(); setPanel(value); };
-  const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring') => {
+  const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring' | 'Applications' | 'Tools') => {
     Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
   };
   const chooseCommand = (value: string) => {
@@ -369,6 +369,9 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           {item.role === 'assistant' && webSourceLinks(item.content, item.localCommand).map(source =>
             <Button key={source.url} title={'Open source [' + source.id + ']'} accessibilityLabel={'Open web source ' + source.id + ': ' + source.title} onPress={() => openWebSource(source.url)} />)}
           {item.role === 'assistant' && item.localCommand && item.localCommand !== 'web' && <View style={styles.row}>
+            {item.localCommand === 'agent' && <Button title="Tools" onPress={() => openTool('Tools')} />}
+            {item.localCommand === 'applications' && <Button title="Job applications" onPress={() => openTool('Applications')} />}
+            {item.localCommand === 'notifications' && <Button title="Notifications" onPress={() => openTool('Notifications')} />}
             {item.localCommand === 'gmail' && <Button title="Gmail" onPress={() => openTool('Gmail')} />}
             {item.localCommand === 'calendar' && <Button title="Calendar" onPress={() => openTool('Calendar')} />}
             {item.localCommand === 'jobs' && <Button title="Discover jobs" onPress={() => openTool('JobDiscovery')} />}

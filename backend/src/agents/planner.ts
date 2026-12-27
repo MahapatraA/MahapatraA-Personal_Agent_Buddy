@@ -1,0 +1,114 @@
+import { classifyCommand, type LocalCommand, type LocalCommandKind } from './commands';
+import { classifyWebCommand, type WebCommand } from '../integrations/web-search/command';
+import { withAbort } from './abort';
+import { eventRequest } from '../integrations/calendar/event';
+
+type Command = LocalCommand | WebCommand;
+export type RequestPlan =
+  | { kind: 'chat' }
+  | { kind: 'single'; command: Command }
+  | { kind: 'batch'; commands: LocalCommand[] }
+  | { kind: 'clarify'; content: string };
+
+const separate = 'Please make those requests separately. Buddy can combine up to three independent read-only tools, but public web searches, phone calls and action proposals must be requested separately. Nothing was run.';
+const prefix = /^(?:hey[ ,]+)?buddy[,: ]+/i;
+const polite = /^(?:(?:can|could|would) you(?: please)?|please) +/i;
+const delimiter = /(?:\s+and\s+(?:then\s+)?|,\s*(?:and\s+)?(?:then\s+)?|\s+then\s+|;\s*)/gi;
+const reminderSuffix = /^remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before)[?!.]?$/i;
+const taskStart = /^(?:(?:can|could|would) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|add|call|dial|send|email|delete|apply|submit|tailor|cancel|enable|disable|give|what|do|tell)\b/i;
+
+function localIntent(message: string): Command | null {
+  let text = message.trim().replace(prefix, '').replace(polite, '').replace(/[?!.,]+$/, '').trim();
+  if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before))$/i, ' $1');
+  text = text.replace(/’/g, "'");
+  // Existing exact command grammar remains authoritative for actions.
+  const known = classifyWebCommand(message) ?? classifyCommand(text) ?? classifyCommand(message);
+  if (known) return known;
+  if (/^(?:what (?:emails?|mail) (?:did I (?:get|receive)|(?:have I received)) today|what(?:'s| is) (?:new )?in my (?:gmail|inbox) today)$/i.test(text))
+    return { kind: 'gmail', scope: 'today' };
+  if (/^(?:do I have (?:any )?unread (?:emails?|mail)|what(?:'s| is) unread in my (?:inbox|gmail))$/i.test(text))
+    return { kind: 'gmail', scope: 'unread' };
+  if (/^(?:what(?:'s| is) (?:on my schedule|coming up (?:on|in) my calendar)|what (?:events|appointments) do I have (?:coming up|this week))$/i.test(text))
+    return { kind: 'calendar' };
+  if (/^(?:give me|read me|show me) (?:my )?(?:daily |latest )?briefing$/i.test(text)) return { kind: 'briefing' };
+  if (/^(?:(?:show|list|check|open) (?:me )?(?:my )?(?:saved )?(?:job )?(?:applications|application drafts|application status)|what(?:'s| is) (?:the status of )?my (?:job )?applications)$/i.test(text))
+    return { kind: 'applications' };
+  if (/^(?:check|show|open) (?:my )?(?:push )?notifications?(?: status)?$/i.test(text) ||
+      /^are (?:my )?(?:push )?notifications (?:enabled|configured)$/i.test(text))
+    return { kind: 'notifications' };
+  return null;
+}
+
+function readOnly(command: Command): command is LocalCommand {
+  return command.kind !== 'web' && command.kind !== 'reminder' &&
+    !(command.kind === 'calendar' && command.eventRequest) &&
+    !(command.kind === 'jobs' && command.query === null && !command.monitorStatus);
+}
+
+/** A bounded, fail-closed planner for fresh user instructions. No model, memory,
+ * previous tool result, or external page participates in permission decisions. */
+export function planRequest(message: string): RequestPlan {
+  const text = message.trim().replace(prefix, '');
+  // Never normalize invisible characters into an executable command.
+  if (/[\p{Cc}\p{Cf}]/u.test(text) || text.length > 350) {
+    if (classifyWebCommand(text)) return { kind: 'single', command: { kind: 'web', query: null } };
+    if (/^(?:(?:can|could|would) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|call|dial)\b/i.test(text) && /\b(?:gmail|emails?|inbox|calendar|jobs?|briefing|reminder|web|online|contacts?|call|dial|notifications?|applications?)\b/i.test(text)) return { kind: 'clarify', content: 'Use a short, single-line request for Buddy tools (up to 350 characters). No tool was run.' };
+    return { kind: 'chat' };
+  }
+  // Split only at a new explicit task, not conjunctions in search terms, event
+  // titles or the existing “and notify me” / “remind me ... before” syntax.
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(delimiter)) {
+    const i = match.index!;
+    const after = i + match[0].length;
+    if (!taskStart.test(text.slice(after).trim())) continue;
+    if (eventRequest.test(text.slice(start, i).trim().replace(polite, '')) && reminderSuffix.test(text.slice(after).trim())) continue;
+    parts.push(text.slice(start, i).trim());
+    start = after;
+  }
+  parts.push(text.slice(start).trim());
+  if (parts.length > 1) {
+    const commands = parts.map(localIntent);
+    if (commands.some(Boolean)) {
+      if (parts.length > 3 || !commands.every((command): command is LocalCommand => command !== null && readOnly(command)))
+        return { kind: 'clarify', content: separate };
+      return { kind: 'batch', commands };
+    }
+  }
+  const command = localIntent(text);
+  if (command) return { kind: 'single', command };
+  // Direct dialing and application submission are intentionally not backend tools.
+  if (/^(?:call|dial)\b/i.test(text.replace(polite, '')))
+    return { kind: 'clarify', content: 'Use Buddy on your phone: say “Call Mom” or open Contacts and confirm the saved contact. No call was placed.' };
+  if (/^(?:apply (?:to|for)|submit (?:my |the )?(?:job )?application|tailor (?:my |the )?resume)\b/i.test(text.replace(polite, '')))
+    return { kind: 'clarify', content: 'Open Discover jobs, save the exact listing, then use Job applications to tailor your resume from your own facts and review the application. No application was submitted.' };
+  return { kind: 'chat' };
+}
+
+export function planMarker(plan: RequestPlan): LocalCommandKind | null {
+  return plan.kind === 'chat' ? null : plan.kind === 'single' ? plan.command.kind : 'agent';
+}
+
+const labels: Record<LocalCommand['kind'], string> = {
+  gmail: 'Gmail', calendar: 'Calendar', jobs: 'Job discovery', briefing: 'Daily briefing',
+  reminder: 'Reminder', applications: 'Job applications', notifications: 'Notifications'
+};
+
+/** Read-only batches share the authenticated owner and stop on cancellation.
+ * Each adapter has its own timeout. Never chain tool output into another tool. */
+export async function executeBatch(commands: LocalCommand[], execute: (command: LocalCommand, signal: AbortSignal) => Promise<string>, parent?: AbortSignal): Promise<string> {
+  if (!commands.length || commands.length > 3 || !commands.every(readOnly)) return separate;
+  const budget = AbortSignal.timeout(35000);
+  const signal = parent ? AbortSignal.any([parent, budget]) : budget;
+  const sections: string[] = [];
+  for (const command of commands) {
+    signal.throwIfAborted();
+    let result: string;
+    try { result = await withAbort(signal, () => execute(command, signal)); }
+    catch { signal.throwIfAborted(); result = 'Unavailable right now. Try this request separately.'; }
+    sections.push(labels[command.kind] + '\n' + result);
+  }
+  signal.throwIfAborted();
+  return sections.join('\n\n') + '\n\nFor links and detailed controls, open the corresponding tool. No action proposals were created.';
+}
