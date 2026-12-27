@@ -1,0 +1,138 @@
+package com.mahapatraa.buddy.telephony
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.DialogInterface
+import android.app.role.RoleManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.telecom.TelecomManager
+import android.text.InputType
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/** No backend, React session, call logs or automatic placement. */
+class BuddyDialerActivity : Activity() {
+  private lateinit var body: LinearLayout
+  private lateinit var number: EditText
+  private var placing = false
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    if (!DIALER_UI_READY || Build.VERSION.SDK_INT < 29) { finish(); return }
+    body = phoneBody()
+    label("Buddy phone · developer preview")
+    label("Use only on a spare device or emulator. Restore your original Phone app after testing.")
+    number = EditText(this).apply {
+      inputType = InputType.TYPE_CLASS_PHONE
+      hint = "Phone number"
+      isSaveEnabled = false
+      setSingleLine(true)
+    }
+    body.addView(number)
+    setNumberFromIntent(intent)
+    button("Place call (confirm)") { confirmCall() }
+    button("Notification access") {
+      if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2851)
+      else runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }.onFailure { message("Open notification settings manually.") }
+    }
+    if (Build.VERSION.SDK_INT >= 34) button("Incoming full-screen notification access") {
+      runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) }.onFailure { message("Open full-screen notification settings manually.") }
+    }
+    button("Choose Buddy as default Phone app") { requestRole() }
+    button("Open ongoing phone calls") {
+      if (IncomingCallControl.roleHeld(this) && IncomingCallControl.service?.items()?.isNotEmpty() == true)
+        startActivity(Intent(this, BuddyCallActivity::class.java))
+      else message("No Buddy-managed call.")
+    }
+    button("Restore previous Phone app / default apps") { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+    BuddyCallNotifications.channels(this)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent); setIntent(intent)
+    if (::number.isInitialized) setNumberFromIntent(intent)
+  }
+
+  override fun onResume() { super.onResume(); placing = false }
+
+  private fun setNumberFromIntent(intent: Intent) {
+    // ACTION_DIAL is prefill only. No other intent extras are consumed.
+    val data = intent.data
+    val value = if (intent.action == Intent.ACTION_DIAL && data?.scheme == "tel") data.schemeSpecificPart else null
+    number.setText(value?.let(DialerPolicy::number) ?: "")
+  }
+
+  private fun confirmationVisible(dialog: DialogInterface): Boolean =
+    !isFinishing && !isDestroyed && (dialog as? AlertDialog)?.window?.decorView?.hasWindowFocus() == true &&
+      getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+  private fun noCallInProgress(): Boolean =
+    runCatching { getSystemService(TelecomManager::class.java)?.isInCall == false }.getOrDefault(false)
+
+  private fun requestRole() {
+    if (!DIALER_UI_READY || !hasWindowFocus() || Build.VERSION.SDK_INT < 29) return
+    if (IncomingCallControl.roleHeld(this)) { message("Buddy is already selected."); return }
+    if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), 2854)
+      message("Allow phone state to check that no call is in progress; then tap again."); return
+    }
+    if (!noCallInProgress()) { message("End current calls using your original Phone app first."); return }
+    if (!BuddyCallNotifications.ready(this)) { message("Allow notifications, high-priority incoming alerts and full-screen access before choosing Buddy."); return }
+    val roles = getSystemService(RoleManager::class.java) ?: return
+    if (!roles.isRoleAvailable(RoleManager.ROLE_DIALER)) { message("Phone role not available."); return }
+    AlertDialog.Builder(this).setTitle("Replace default Phone app on this test device?")
+      .setMessage("This is an unvalidated developer preview. It may not support all carriers, video, conferences or emergency behavior. Keep your daily phone on its original dialer. Restore the original app after testing.")
+      .setNegativeButton("Cancel", null)
+      .setPositiveButton("Continue to Android settings") { dialog, _ ->
+        if (confirmationVisible(dialog) && BuddyCallNotifications.ready(this) &&
+          noCallInProgress())
+          runCatching { startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_DIALER), 2852) }
+            .onFailure { message("Could not open phone role settings.") }
+      }.show()
+  }
+
+  private fun confirmCall() {
+    if (placing || !IncomingCallControl.foreground(this)) return
+    val destination = DialerPolicy.number(number.text.toString()) ?: run { message("Enter a valid number."); return }
+    if (!IncomingCallControl.roleHeld(this)) { message("Select a default Phone app before placing calls."); return }
+    if (!BuddyCallNotifications.ready(this)) { message("Notifications are unavailable. Restore the original Phone app."); return }
+    if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 2853)
+      message("Grant Phone permission, then tap again."); return
+    }
+    AlertDialog.Builder(this).setTitle("Place this call?")
+      .setMessage(destination).setNegativeButton("Cancel", null)
+      .setPositiveButton("Call") { dialog, _ ->
+        if (placing || !confirmationVisible(dialog) || !IncomingCallControl.roleHeld(this) ||
+          !BuddyCallNotifications.ready(this) || checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return@setPositiveButton
+        placing = true
+        // Android Telecom routes emergency calls to the preinstalled phone app.
+        runCatching { requireNotNull(getSystemService(TelecomManager::class.java)).placeCall(Uri.fromParts("tel", destination, null), Bundle()) }
+          .onFailure { message("Call request failed or outcome unknown. Check phone status; do not retry automatically.") }
+      }.show()
+  }
+
+  private fun phoneBody(): LinearLayout {
+    val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
+    setContentView(ScrollView(this).apply { addView(column, ViewGroup.LayoutParams(-1, -2)) })
+    return column
+  }
+  private fun label(text: String) { body.addView(TextView(this).apply { this.text = text; textSize = 18f; setPadding(0, 14, 0, 14) }) }
+  private fun button(title: String, action: () -> Unit) { body.addView(Button(this).apply { text = title; setOnClickListener { action() } }) }
+  private fun message(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+}

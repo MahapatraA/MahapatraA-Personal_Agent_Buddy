@@ -1,0 +1,256 @@
+package com.mahapatraa.buddy.telephony
+
+import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.telecom.Call
+import android.telecom.CallAudioState
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/** Native in-call surface, reachable without starting JS or signing into Buddy. */
+class BuddyCallActivity : Activity() {
+  private lateinit var body: LinearLayout
+  private var unsubscribe: (() -> Unit)? = null
+  private var service: BuddyInCallService? = null
+  private var recognition: SpeechRecognizer? = null
+  private var voiceToken: String? = null
+  private var statusMessage = ""
+  private val main = Handler(Looper.getMainLooper())
+  private val expiry = Runnable {
+    stopVoice(); statusMessage = "Voice command expired. Use touch controls."; render()
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    if (!DIALER_UI_READY || Build.VERSION.SDK_INT < 29 || !IncomingCallControl.roleHeld(this)) { finish(); return }
+    setShowWhenLocked(true)
+    setTurnScreenOn(true)
+    body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 32) }
+    setContentView(ScrollView(this).apply { addView(body, ViewGroup.LayoutParams(-1, -2)) })
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (!::body.isInitialized) return
+    if (!IncomingCallControl.roleHeld(this)) { finish(); return }
+    unsubscribe?.invoke()
+    service = IncomingCallControl.service
+    unsubscribe = service?.subscribe {
+      // Any Telecom update revokes the pending grant, including call replacement.
+      if (voiceToken != null) { stopVoice(); statusMessage = "Call state changed; voice command cancelled." }
+      render()
+    }
+    render()
+  }
+
+  override fun onPause() {
+    stopVoice(); unsubscribe?.invoke(); unsubscribe = null
+    super.onPause()
+  }
+
+  override fun onDestroy() {
+    stopVoice(); unsubscribe?.invoke(); unsubscribe = null; service = null
+    super.onDestroy()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus && voiceToken != null) { stopVoice(); statusMessage = "Voice command cancelled." }
+    if (hasFocus && ::body.isInitialized) render()
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent); setIntent(intent)
+    stopVoice()
+    if (::body.isInitialized) render()
+  }
+
+  private fun label(text: String, size: Float = 18f) {
+    body.addView(TextView(this).apply {
+      this.text = text; textSize = size; setPadding(0, 12, 0, 12)
+    })
+  }
+  private fun button(title: String, action: () -> Unit) {
+    body.addView(Button(this).apply { text = title; setOnClickListener { if (hasWindowFocus()) action() } })
+  }
+
+  @Suppress("DEPRECATION")
+  private fun render() {
+    if (!::body.isInitialized || isFinishing || isDestroyed) return
+    if (!IncomingCallControl.roleHeld(this)) { stopVoice(); finish(); return }
+    body.removeAllViews()
+    label("Buddy phone preview", 24f)
+    val current = service?.items().orEmpty()
+    if (current.isEmpty()) {
+      label("No active phone call.")
+      button("Close") { finish() }
+      return
+    }
+    if (statusMessage.isNotBlank()) label(statusMessage)
+    val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
+    for ((id, call) in current) {
+      val state = when(call.state) {
+        Call.STATE_RINGING -> "Incoming call"
+        Call.STATE_ACTIVE -> "Active call"
+        Call.STATE_HOLDING -> "On hold"
+        Call.STATE_DIALING, Call.STATE_CONNECTING -> "Connecting"
+        Call.STATE_SELECT_PHONE_ACCOUNT -> "Choose SIM or calling account"
+        Call.STATE_DISCONNECTING, Call.STATE_DISCONNECTED -> "Ending call"
+        else -> "Phone call"
+      }
+      label(state, 22f)
+      // Keep lock-screen text generic; untrusted network CNAP labels are not spoken.
+      if (!locked && call.details.handlePresentation == TelecomManager.PRESENTATION_ALLOWED) {
+        call.details.handle?.takeIf { it.scheme == "tel" }?.schemeSpecificPart?.let(DialerPolicy::number)
+          ?.let { label(it) }
+      }
+      when (call.state) {
+        Call.STATE_RINGING -> {
+          button("Answer audio") { touch(id, "answer") }
+          button("Decline") { touch(id, "reject") }
+          if (service?.eligible() === call && Build.VERSION.SDK_INT >= 31 && !locked) {
+            if (voiceToken == null) button("Speak answer or decline") { startVoice() }
+            else button("Cancel voice command") { stopVoice(); statusMessage = "Voice command cancelled."; render() }
+          } else label("Use touch controls for this call.")
+        }
+        Call.STATE_ACTIVE -> {
+          button("End this call") { touch(id, "end") }
+          if (call.details.can(Call.Details.CAPABILITY_HOLD)) button("Hold this call") { touch(id, "hold") }
+          val audio = service?.callAudioState
+          if (audio != null) {
+            button(if (audio.isMuted) "Unmute microphone" else "Mute microphone") { service?.changeMute(!audio.isMuted) }
+            for ((route, title) in listOf(CallAudioState.ROUTE_EARPIECE to "Earpiece",
+              CallAudioState.ROUTE_SPEAKER to "Speaker", CallAudioState.ROUTE_BLUETOOTH to "Bluetooth",
+              CallAudioState.ROUTE_WIRED_HEADSET to "Wired headset")) {
+              if ((audio.supportedRouteMask and route) != 0) button(title + if (audio.route == route) " (selected)" else "") {
+                service?.changeRoute(route)
+              }
+            }
+          }
+          // Do not send DTMF from a locked screen.
+          if (!locked) for (digits in listOf("123", "456", "789", "*0#")) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (digit in digits) row.addView(Button(this).apply {
+              text = digit.toString()
+              setOnClickListener { if (IncomingCallControl.foreground(this@BuddyCallActivity)) service?.tone(id, digit) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(row)
+          }
+        }
+        Call.STATE_HOLDING -> {
+          button("End held call") { touch(id, "end") }
+          if (call.details.can(Call.Details.CAPABILITY_HOLD)) button("Resume this call") { touch(id, "resume") }
+        }
+        Call.STATE_DIALING, Call.STATE_CONNECTING -> button("Cancel outgoing call") { touch(id, "end") }
+        Call.STATE_SELECT_PHONE_ACCOUNT -> {
+          val accounts = (call.details.extras?.getParcelableArrayList<PhoneAccountHandle>(Call.AVAILABLE_PHONE_ACCOUNTS)
+            ?: call.details.intentExtras?.getParcelableArrayList<PhoneAccountHandle>(Call.AVAILABLE_PHONE_ACCOUNTS)).orEmpty()
+          val telecom = getSystemService(TelecomManager::class.java)
+          if (!locked) accounts.forEachIndexed { index, account ->
+            val title = runCatching { telecom?.getPhoneAccount(account)?.label?.toString() }.getOrNull() ?: "Calling account ${index + 1}"
+            button(title) {
+              if (IncomingCallControl.roleHeld(this) && service?.callFor(id) === call && call.state == Call.STATE_SELECT_PHONE_ACCOUNT &&
+                IncomingCallControl.foreground(this)) runCatching { call.phoneAccountSelected(account, false) }
+            }
+          }
+          button("Cancel outgoing call") { touch(id, "end") }
+        }
+      }
+    }
+    button("Return to phone keypad") {
+      if (!locked) startActivity(Intent(this, BuddyDialerActivity::class.java))
+      else { statusMessage = "Unlock to open the keypad."; render() }
+    }
+  }
+
+  private fun touch(id: Int, action: String) {
+    stopVoice()
+    statusMessage = if (service?.manual(id, action) == true) "Request sent to Android." else "Action unavailable. Check call state."
+    render()
+  }
+
+  private fun startVoice() {
+    if (voiceToken != null || Build.VERSION.SDK_INT < 31 || !IncomingCallControl.foreground(this)) return
+    if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+      statusMessage = "On-device recognition unavailable. Use touch controls."; render(); return
+    }
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2860)
+      statusMessage = "Grant microphone access, then tap again."; render(); return
+    }
+    val token = IncomingCallControl.begin(this)?.get("token") as? String ?: return
+    voiceToken = token
+    try {
+      val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+      recognition = recognizer
+      recognizer.setRecognitionListener(object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onError(error: Int) {
+          if (voiceToken != token) return
+          stopVoice(); statusMessage = "No voice action taken. Use touch controls."; render()
+        }
+        override fun onResults(results: Bundle?) {
+          if (voiceToken != token) return
+          // Every returned hypothesis must parse to the same exact command.
+          val hypotheses = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+          val commands = hypotheses.map(DialerPolicy::command)
+          val action = commands.firstOrNull()?.takeIf { candidate -> commands.all { it == candidate } }
+          val outcome = if (action != null && IncomingCallControl.foreground(this@BuddyCallActivity))
+            IncomingCallControl.perform(this@BuddyCallActivity, token, action) else "stale"
+          stopVoice()
+          statusMessage = when (outcome) {
+            "requested" -> "Request sent to Android. Check call state."
+            "unknown" -> "Outcome unknown. Do not retry automatically."
+            else -> "No action taken. Use an exact command or touch controls."
+          }
+          render()
+        }
+      })
+      statusMessage = "Say exactly: Buddy, answer call or Buddy, reject call."
+      main.postDelayed(expiry, 12_000L)
+      recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+      })
+      render()
+    } catch (_: Exception) {
+      stopVoice(); statusMessage = "On-device voice unavailable. Use touch controls."; render()
+    }
+  }
+
+  private fun stopVoice() {
+    val token = voiceToken
+    voiceToken = null
+    main.removeCallbacks(expiry)
+    if (token != null) IncomingCallControl.cancel(token)
+    recognition?.let { recognizer ->
+      runCatching { recognizer.cancel() }; runCatching { recognizer.destroy() }
+    }
+    recognition = null
+  }
+}

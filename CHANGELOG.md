@@ -50,4 +50,8 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 
 - Added configurable, session-local caller announcement defaults, contact-label exceptions, optional quiet hours and priority exceptions, with a text-only rule preview. Applying changes revokes announcement consent until explicitly re-enabled. Exact contact labels are not verified caller identities; no phone numbers, call history or cloud processing are added. All calls remain allowed and M28.3 call control remains disabled.
 
+### M28.5 follow-up
+
+- Added a native Android phone developer preview: ACTION_DIAL prefill and confirmed Telecom placement, explicit default-phone role selection, notification-based incoming/ongoing UI, touch call controls and one-shot on-device voice answer/decline for a sole eligible audio call. The preview is opt-in **debug only**; release manifest and readiness gate remain disabled. Native compilation/merged manifest CI and emulator/physical acceptance remain required. No call log, video/conference UI or emergency behavior validation yet.
+
 Version remains RC.1 until the required acceptance checks and maintainer release decision.

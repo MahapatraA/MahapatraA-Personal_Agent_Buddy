@@ -38,9 +38,30 @@ try {
   if (inCall?.$?.['android:permission'] !== 'android.permission.BIND_INCALL_SERVICE' ||
       inCall?.$?.['android:enabled'] !== 'false' || inCall?.$?.['android:exported'] !== 'false' ||
       inCall?.['intent-filter']?.length || inCall?.['meta-data']?.length) throw Error('Incomplete phone interface must not expose the InCallService.');
-  if (!/internal const val DIALER_UI_READY = false\b/.test(readFileSync(new URL('../mobile/modules/buddy-telephony/android/src/main/java/com/mahapatraa/buddy/telephony/BuddyInCallService.kt', import.meta.url), 'utf8'))) throw Error('Native dialer activation gate must stay off.');
+  const gradle = readFileSync(new URL('../mobile/modules/buddy-telephony/android/build.gradle', import.meta.url), 'utf8');
+  const callSource = readFileSync(new URL('../mobile/modules/buddy-telephony/android/src/main/java/com/mahapatraa/buddy/telephony/BuddyInCallService.kt', import.meta.url), 'utf8');
+  if (!/release\s*\{\s*buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', 'false'/.test(gradle) ||
+      !/providers\.gradleProperty\('buddyDialerPreview'\)\.orNull == 'true'/.test(gradle) ||
+      !gradle.includes("sourceSets.debug.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'") ||
+      !callSource.includes('get() = BuildConfig.BUDDY_DIALER_PREVIEW')) throw Error('Native dialer preview must be opt-in and debug-only.');
+  const preview = (await AndroidConfig.Manifest.readAndroidManifestAsync(fileURLToPath(new URL('../mobile/modules/buddy-telephony/android/src/dialerPreview/AndroidManifest.xml', import.meta.url)))).manifest;
+  const previewApp = preview.application?.[0];
+  const previewService = previewApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyInCallService');
+  if (previewService?.$?.['android:enabled'] !== 'true' || previewService?.$?.['android:exported'] !== 'true' ||
+      previewService?.$?.['android:permission'] !== 'android.permission.BIND_INCALL_SERVICE' ||
+      !previewService?.['meta-data']?.some(item => item.$?.['android:name'] === 'android.telecom.IN_CALL_SERVICE_UI' && item.$?.['android:value'] === 'true') ||
+      !previewService?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.telecom.InCallService'))) throw Error('Debug dialer service declaration invalid.');
+  const dial = previewApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyDialerActivity');
+  if (dial?.$?.['android:exported'] !== 'true' || !dial?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.intent.action.DIAL') && !filter.data) ||
+      !dial?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.intent.action.DIAL') && filter.data?.some(item => item.$?.['android:scheme'] === 'tel'))) throw Error('Debug dialer must handle ACTION_DIAL with and without tel URI.');
+  for (const [component, name] of [[previewApp?.activity, 'BuddyCallActivity'], [previewApp?.receiver, 'BuddyCallActionReceiver']]) {
+    if (!component?.some(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.' + name && item.$?.['android:exported'] === 'false')) throw Error('Debug call surface must be private.');
+  }
+  const previewPermissions = (preview['uses-permission'] ?? []).map(item => item.$?.['android:name']).sort();
+  if (JSON.stringify(previewPermissions) !== JSON.stringify(['CALL_PHONE', 'POST_NOTIFICATIONS', 'READ_PHONE_STATE', 'USE_FULL_SCREEN_INTENT'].map(name => 'android.permission.' + name).sort())) throw Error('Unexpected debug phone permissions.');
+
   if (moduleManifest.manifest['uses-permission']?.length) throw Error('Unexpected permissions in local telephony module.');
-  console.log('Native config metadata, protected screening service, disabled dialer service and Android autolinking checks passed (not a native build or device test).');
+  console.log('Native config metadata, protected screening service, disabled release dialer, opt-in debug declarations and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
 }
