@@ -68,12 +68,25 @@ try {
   const entry = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyAssistActivity');
   const tileEntry = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyTileEntryActivity');
   const tile = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyAssistantTile');
+  const alarm = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyBriefingAlarmActivity');
+  const alarmReceiver = assistantApp?.receiver?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyBriefingAlarmReceiver');
+  // M31.1 uses a separately opted-in alarm. Only these four permissions are permitted
+  // in the assistant module; the credential-free Expo app still has no FCM config.
+  const assistantPermissions = (assistantManifest['uses-permission'] ?? []).map(item => item.$?.['android:name']).sort();
+  const expectedAlarmPermissions = ['POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'].map(name => 'android.permission.' + name).sort();
+  const receiverActions = (alarmReceiver?.['intent-filter'] ?? []).flatMap(filter => (filter.action ?? []).map(action => action.$?.['android:name'])).sort();
+  const expectedReceiverActions = ['android.intent.action.BOOT_COMPLETED', 'android.intent.action.TIME_SET', 'android.intent.action.TIMEZONE_CHANGED', 'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED'].sort();
+  if (JSON.stringify(assistantPermissions) !== JSON.stringify(expectedAlarmPermissions) ||
+      alarm?.$?.['android:exported'] !== 'false' || alarm?.['intent-filter']?.length ||
+      alarmReceiver?.$?.['android:exported'] !== 'false' ||
+      JSON.stringify(receiverActions) !== JSON.stringify(expectedReceiverActions) ||
+      assistantApp?.activity?.length !== 3 || assistantApp?.receiver?.length !== 1) throw Error('Unexpected briefing alarm permissions or public components.');
   if (entry?.$?.['android:exported'] !== 'true' || !entry['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.intent.action.ASSIST')) ||
       tileEntry?.$?.['android:exported'] !== 'false' || tile?.$?.['android:exported'] !== 'true' ||
       tile?.$?.['android:permission'] !== 'android.permission.BIND_QUICK_SETTINGS_TILE' ||
       !tile?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.service.quicksettings.action.QS_TILE')) ||
-      assistantManifest['uses-permission']?.length || assistantApp?.service?.length !== 1) throw Error('Unexpected assistant components or background permissions.');
-  console.log('Native config metadata, protected screening service, disabled release dialer, opt-in debug declarations and Android autolinking checks passed (not a native build or device test).');
+      assistantApp?.service?.length !== 1) throw Error('Unexpected assistant components or background permissions.');
+  console.log('Native config metadata, protected screening service, disabled release dialer, opt-in debug declarations, private briefing alarm and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
 }
