@@ -66,7 +66,7 @@ class BuddyAssistActivity : Activity() {
     if (keyguard == null) { finish(); return }
     try { keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
       override fun onDismissSucceeded() {
-        if (!isFinishing && !isDestroyed && assistantRoleHeld(this) && unlocked(this@BuddyAssistActivity)) AssistantEntry.open(this@BuddyAssistActivity)
+        if (!isFinishing && !isDestroyed && assistantRoleHeld(this@BuddyAssistActivity) && unlocked(this@BuddyAssistActivity)) AssistantEntry.open(this@BuddyAssistActivity)
         else finish()
       }
       override fun onDismissCancelled() { finish() }
