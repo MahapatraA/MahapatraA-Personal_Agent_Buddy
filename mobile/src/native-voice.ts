@@ -13,6 +13,7 @@ const device: VoiceDevice = {
     try { return recognizer().supportsOnDeviceRecognition() && recognizer().isRecognitionAvailable(); } catch { return false; }
   },
   async requestMicrophone() { return (await recognizer().requestMicrophonePermissionsAsync()).granted; },
+  async microphoneGranted() { return (await recognizer().getMicrophonePermissionsAsync()).granted; },
   isForeground: () => AppState.currentState === 'active',
   listen(events) {
     const native = recognizer();
@@ -20,7 +21,7 @@ const device: VoiceDevice = {
     const off = () => { subscriptions.forEach(subscription => subscription.remove()); };
     try {
       subscriptions.push(native.addListener('result', event => { if (event.isFinal) events.result(event.results[0]?.transcript ?? ''); }));
-      subscriptions.push(native.addListener('error', events.error));
+      subscriptions.push(native.addListener('error', event => events.error(event.error)));
       subscriptions.push(native.addListener('end', events.end));
       return off;
     } catch (error) { off(); throw error; }
