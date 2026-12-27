@@ -46,4 +46,8 @@ Gmail writing/sending, unrestricted Calendar changes, unrestricted application s
 
 - Added exact, one-shot, local English voice commands for answering or declining one eligible ringing audio call, with a short-lived single-use Telecom call grant and lifecycle cancellation. The protected InCallService is intentionally disabled (no default-dialer role request) until the complete phone UI and device acceptance are ready. This is a non-operational integration foundation, not shipped call handling.
 
+### M28.4 follow-up
+
+- Added configurable, session-local caller announcement defaults, contact-label exceptions, optional quiet hours and priority exceptions, with a text-only rule preview. Applying changes revokes announcement consent until explicitly re-enabled. Exact contact labels are not verified caller identities; no phone numbers, call history or cloud processing are added. All calls remain allowed and M28.3 call control remains disabled.
+
 Version remains RC.1 until the required acceptance checks and maintainer release decision.
