@@ -28,6 +28,7 @@ class BuddyDialerActivity : Activity() {
   private lateinit var body: LinearLayout
   private lateinit var number: EditText
   private var placing = false
+  private var confirmation: AlertDialog? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -64,11 +65,17 @@ class BuddyDialerActivity : Activity() {
   }
 
   override fun onNewIntent(intent: Intent) {
+    confirmation?.dismiss(); confirmation = null
     super.onNewIntent(intent); setIntent(intent)
     if (::number.isInitialized) setNumberFromIntent(intent)
   }
 
   override fun onResume() { super.onResume(); placing = false }
+
+  override fun onStop() {
+    confirmation?.dismiss(); confirmation = null
+    super.onStop()
+  }
 
   private fun setNumberFromIntent(intent: Intent) {
     // ACTION_DIAL is prefill only. No other intent extras are consumed.
@@ -107,7 +114,7 @@ class BuddyDialerActivity : Activity() {
   }
 
   private fun confirmCall() {
-    if (placing || !IncomingCallControl.foreground(this)) return
+    if (placing || confirmation?.isShowing == true || !IncomingCallControl.foreground(this)) return
     val destination = DialerPolicy.number(number.text.toString()) ?: run { message("Enter a valid number."); return }
     if (!IncomingCallControl.roleHeld(this)) { message("Select a default Phone app before placing calls."); return }
     if (!BuddyCallNotifications.ready(this)) { message("Notifications are unavailable. Restore the original Phone app."); return }
@@ -115,12 +122,13 @@ class BuddyDialerActivity : Activity() {
       requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 2853)
       message("Grant Phone permission, then tap again."); return
     }
-    AlertDialog.Builder(this).setTitle("Place this call?")
+    confirmation = AlertDialog.Builder(this).setTitle("Place this call?")
       .setMessage(destination).setNegativeButton("Cancel", null)
       .setPositiveButton("Call") { dialog, _ ->
-        if (placing || !confirmationVisible(dialog) || !IncomingCallControl.roleHeld(this) ||
+        if (placing || confirmation !== dialog || DialerPolicy.number(number.text.toString()) != destination || !confirmationVisible(dialog) || !IncomingCallControl.roleHeld(this) ||
           !BuddyCallNotifications.ready(this) || checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return@setPositiveButton
         placing = true
+        confirmation = null
         // Android Telecom routes emergency calls to the preinstalled phone app.
         runCatching { requireNotNull(getSystemService(TelecomManager::class.java)).placeCall(Uri.fromParts("tel", destination, null), Bundle()) }
           .onFailure { message("Call request failed or outcome unknown. Check phone status; do not retry automatically.") }

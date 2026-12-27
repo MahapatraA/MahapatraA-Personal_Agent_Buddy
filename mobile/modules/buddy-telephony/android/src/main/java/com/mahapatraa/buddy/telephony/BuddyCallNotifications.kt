@@ -19,6 +19,8 @@ internal class BuddyCallNotifications(private val context: Context) {
   companion object {
     const val INCOMING = "buddy_incoming_phone_preview"
     const val ONGOING = "buddy_ongoing_phone_preview"
+    const val MISSED = "buddy_missed_phone_preview"
+    private const val MISSED_ID = 6999
     private val counter = AtomicInteger(7000)
     private val epoch = UUID.randomUUID().toString()
     fun nextId(): Int = counter.incrementAndGet()
@@ -31,13 +33,20 @@ internal class BuddyCallNotifications(private val context: Context) {
         enableVibration(false)
         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
       })
+      manager.createNotificationChannel(NotificationChannel(MISSED, "Missed phone calls (preview)", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+      })
       manager.createNotificationChannel(NotificationChannel(ONGOING, "Ongoing phone calls (preview)", NotificationManager.IMPORTANCE_LOW).apply {
         setSound(null, null)
         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
       })
     }
 
-    fun ready(context: Context): Boolean {
+    fun ready(context: Context): Boolean = runCatching {
+      readyUnchecked(context)
+    }.getOrDefault(false)
+
+    private fun readyUnchecked(context: Context): Boolean {
       if (!DIALER_UI_READY) return false
       channels(context)
       val manager = context.getSystemService(NotificationManager::class.java) ?: return false
@@ -47,7 +56,7 @@ internal class BuddyCallNotifications(private val context: Context) {
         (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())
     }
   }
-  private val posted = mutableMapOf<Int, Boolean>()
+  private val ledger = CallNotificationLedger()
 
   private fun action(id: Int, name: String): PendingIntent =
     PendingIntent.getBroadcast(context, 0, Intent(context, BuddyCallActionReceiver::class.java).apply {
@@ -68,13 +77,17 @@ internal class BuddyCallNotifications(private val context: Context) {
     if (!DIALER_UI_READY) return
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
     channels(context)
+    val visible = manager.activeNotifications.filter { it.notification.channelId in listOf(INCOMING, ONGOING) }.map { it.id }.toSet()
     val current = items.filter { it.second.state != Call.STATE_DISCONNECTED && it.second.state != Call.STATE_DISCONNECTING }
     val ids = current.map { it.first }.toSet()
-    posted.keys.filter { it !in ids }.forEach { manager.cancel(it); posted.remove(it) }
+    (ledger.obsolete(ids) + (visible - ids)).forEach { manager.cancel(it); ledger.forget(it) }
+    if (!manager.areNotificationsEnabled()) return
     for ((id, call) in current) {
       val ringing = call.state == Call.STATE_RINGING
       // Do not repeatedly present full-screen intents for state/details updates.
-      if (posted[id] == ringing) continue
+      val channel = if (ringing) INCOMING else ONGOING
+      if ((manager.getNotificationChannel(channel)?.importance ?: 0) == NotificationManager.IMPORTANCE_NONE) continue
+      if (!ledger.shouldPost(id, ringing, id in visible)) continue
       val open = view(id)
       val person = Person.Builder().setName(if (ringing) "Incoming caller" else "Phone call").build()
       val builder = Notification.Builder(context, if (ringing) INCOMING else ONGOING)
@@ -93,9 +106,9 @@ internal class BuddyCallNotifications(private val context: Context) {
           builder.addAction(Notification.Action.Builder(null, "Decline", action(id, "reject")).build())
         } else builder.addAction(Notification.Action.Builder(null, "End", action(id, "end")).build())
       }
-      if (ringing && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())) builder.setFullScreenIntent(open, true)
+      if (ledger.claimFullScreen(id, ringing, Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())) builder.setFullScreenIntent(open, true)
       // Failed posting can be retried on subsequent call changes; do not crash Telecom.
-      runCatching { manager.notify(id, builder.build()) }.onSuccess { posted[id] = ringing }
+      runCatching { manager.notify(id, builder.build()) }.onSuccess { ledger.markPosted(id, ringing) }
     }
   }
 
@@ -107,10 +120,29 @@ internal class BuddyCallNotifications(private val context: Context) {
     }
   }
 
+  // No number, name, history, or persisted counters. At most one generic notice.
+  fun missed() {
+    if (!IncomingCallControl.roleHeld(context)) return
+    runCatching {
+      val manager = context.getSystemService(NotificationManager::class.java) ?: return
+      channels(context)
+      if (!manager.areNotificationsEnabled()) return
+      manager.notify(MISSED_ID, Notification.Builder(context, MISSED)
+        .setSmallIcon(android.R.drawable.sym_call_incoming)
+        .setContentTitle("Missed phone call")
+        .setContentText("Check your phone for details.")
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setAutoCancel(true).setOnlyAlertOnce(true).build())
+    }
+  }
+
   fun clear() {
-    val manager = context.getSystemService(NotificationManager::class.java)
-    posted.keys.forEach { manager?.cancel(it) }
-    posted.clear()
+    clearStale()
+    ledger.clear()
+  }
+
+  fun clearMissed() {
+    runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(MISSED_ID) }
   }
 }
 

@@ -25,12 +25,16 @@ def check_variant(root, variant, preview=False):
     expected = "true" if preview else "false"
     assert attr(service, "enabled") == expected and attr(service, "exported") == expected, "Wrong service availability"
     dialer = next((e for e in app.findall("activity") if attr(e, "name") == PREFIX + "BuddyDialerActivity"), None)
+    call_ui = next((e for e in app.findall("activity") if attr(e, "name") == PREFIX + "BuddyCallActivity"), None)
+    actions = next((e for e in app.findall("receiver") if attr(e, "name") == PREFIX + "BuddyCallActionReceiver"), None)
     if preview:
         assert attr(dialer, "exported") == "true", "No debug dialer"
+        assert attr(call_ui, "exported") == "false", "In-call UI must be private"
+        assert attr(actions, "exported") == "false", "Call notification receiver must be private"
         missing = {"android.permission." + p for p in PREVIEW_REQUIRED} - permissions
         assert not missing, f"Preview missing permissions: {sorted(missing)}"
     else:
-        assert dialer is None, f"{variant} exposes dialer without preview"
+        assert dialer is None and call_ui is None and actions is None, f"{variant} exposes dialer components without preview"
         unexpected = {"android.permission." + p for p in RELEASE_FORBIDDEN} & permissions
         assert not unexpected, f"{variant} has phone-preview permissions: {sorted(unexpected)}"
     assert not {"android.permission.READ_CALL_LOG", "android.permission.WRITE_CALL_LOG", "android.permission.ANSWER_PHONE_CALLS"} & permissions, "Unexpected call permissions"
