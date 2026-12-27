@@ -67,3 +67,8 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 
 - Added owner-locked, bounded same-conversation intent reconstruction and contextual Gmail, Calendar, job-search, monitoring and explicit public-search follow-ups, including two-turn named Calendar proposals. Added a context reset and fresh approval gating for monitoring; no private tool output is reused as an action parameter.
 - No new persistence schema or credentials; existing run markers isolate tool turns from generic model history. Database integration and real-device/provider verification remain pending.
+
+### M30.3 follow-up
+
+- Added opt-in foreground conversational voice sessions over the existing serial on-device recognition and native speech engine, with automatic contextual turn-taking, readable narration, deliberate interruption, exact local stop commands, per-turn action-proposal opt-in, and session/time limits.
+- Preserved text, reviewed dictation, one-shot voice, contact confirmation, and approvals. Navigation, backgrounding, failures and uncertain request outcomes stop automatic listening. No wake word or background capture yet; native device acceptance remains pending.

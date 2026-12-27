@@ -26,6 +26,7 @@ import { callerNative } from './native-telephony';
 import { parseContactCommand } from './telephony';
 import { voice } from './native-voice';
 import { appendDictation, mayReadVoiceReply, MAX_DRAFT, MAX_READ_ALOUD } from './voice';
+import { VoiceConversation, MAX_VOICE_TURNS } from './voice-conversation';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
@@ -216,6 +217,24 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const [voiceState, setVoiceState] = useState(voice.snapshot());
   const voiceGeneration = useRef(0);
   const focused = useRef(false);
+  const lock = useRef(false);
+  // The long-lived session uses current render inputs, never the stale closure
+  // from the initial consent dialog or the previous spoken turn.
+  const routeScope = useRef(id);
+  routeScope.current = id;
+  const sessionRoute = useRef<string | null>(null);
+  const conversationReady = useRef(false);
+  conversationReady.current = historyReady && !busy && !pending && next === null && !draft.trim();
+  const conversationSend = useRef<(text: string, actions: boolean) => Promise<string | null>>(async () => null);
+  const conversationRef = useRef<VoiceConversation | null>(null);
+  if (!conversationRef.current) conversationRef.current = new VoiceConversation({
+    voice, foreground: () => focused.current && sessionRoute.current === routeScope.current && AppState.currentState === 'active',
+    ready: () => conversationReady.current && !lock.current,
+    send: (text, actions) => conversationSend.current(text, actions)
+  });
+  const conversation = conversationRef.current;
+  const [conversationState, setConversationState] = useState(conversation.snapshot());
+  const conversationActive = conversationState.phase !== 'inactive';
   useFocusEffect(useCallback(() => {
     focused.current = true;
     const updateKeyboard = (top: number | null) => {
@@ -227,15 +246,17 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     const keyboardShow = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidShow', event => updateKeyboard(event.endCoordinates.screenY));
     const keyboardHide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => updateKeyboard(null));
     const unsubscribe = voice.subscribe(setVoiceState);
+    const unsubscribeConversation = conversation.subscribe(setConversationState);
     const appState = AppState.addEventListener('change', state => {
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
         voiceGeneration.current++;
-        void voice.cancel();
+        if (conversation.snapshot().phase !== 'inactive') conversation.end();
+        else void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); unsubscribe(); appState.remove(); void voice.cancel(); };
-  }, [id, measure]));
+    return () => { focused.current = false; voiceGeneration.current++; keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+  }, [id, measure, conversation]));
   useFocusEffect(useCallback(() => {
     let active = true;
     void api.getConversation(id).then(conversation => { if (active) navigation.setParams({ title: conversation.title }); }).catch(() => undefined);
@@ -244,7 +265,6 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   const voiceBusy = voiceState.phase !== 'idle';
   const latestResponse = messages.filter(message => message.role === 'assistant').at(-1);
   const list = useRef<FlatList<Message>>(null);
-  const lock = useRef(false);
   const read = useCallback(async (after = 0) => {
     const page = await api.listMessages(id, after);
     setMessages(old => after ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
@@ -262,25 +282,27 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
     finally { lock.current = false; setBusy(false); }
   }, [read]);
   useEffect(() => { void load(); }, [load]);
-  const send = async (spoken?: { text: string; generation: number }) => {
+  const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
     const messageDraft = spoken?.text ?? draft;
-    if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return;
-    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return;
+    if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
+    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
+    if (!spoken?.conversation && conversation.snapshot().phase !== 'inactive') return null;
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
     if (!pending) {
       const command = parseContactCommand(messageDraft);
       if (command.kind !== 'chat') {
-        if (!focused.current || AppState.currentState !== 'active') return;
-        if (command.kind === 'invalid') { setError('Use a saved contact name, for example: Buddy, call Mom.'); return; }
+        if (!focused.current || AppState.currentState !== 'active') return null;
+        if (command.kind === 'invalid') { setError('Use a saved contact name, for example: Buddy, call Mom.'); return null; }
         setError(''); setDraft(''); setPanel(null); setAllowActions(false); setUseMemory(false);
+        conversation.end();
         navigation.navigate('Contacts', { initialName: command.name });
-        return;
+        return null;
       }
     }
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
-    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory, allowActions };
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions };
     setPending(input); setUseMemory(false); setAllowActions(false); setPanel(null);
     try {
       const result = await api.chat(input);
@@ -294,19 +316,37 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
       }
       // Fetch the persisted history, not an optimistic duplicate.
       try { await read(messages.at(-1)?.sequence ?? 0); }
-      catch { setHistoryReady(false); setError(result.run.status === 'running' ? 'Still processing. Retry the same request or refresh history.' : 'Request finished, but history could not be refreshed. Refresh before sending again.'); }
+      catch { spokenReply = undefined; setHistoryReady(false); setError(result.run.status === 'running' ? 'Still processing. Retry the same request or refresh history.' : 'Request finished, but history could not be refreshed. Refresh before sending again.'); }
     } catch (e) { setError(errorText(e) + ' Retry checks the same request.'); }
     finally {
       lock.current = false; setBusy(false); setSending(false);
-      if (spoken && spokenReply && mayReadVoiceReply({
+      if (spoken && !spoken.conversation && spokenReply && mayReadVoiceReply({
         authorizedGeneration: spoken.generation, currentGeneration: voiceGeneration.current, focused: focused.current,
         foreground: AppState.currentState === 'active', completed: true, replayed: false,
         voiceIdle: voice.snapshot().phase === 'idle'
       })) void voice.speak(spokenReply);
     }
+    return spokenReply ?? null;
+  };
+  conversationSend.current = (text, actions) => {
+    if (conversation.snapshot().phase !== 'processing' || sessionRoute.current !== id || !focused.current || !conversationReady.current || lock.current || AppState.currentState !== 'active') return Promise.resolve(null);
+    setDraft(text);
+    return send({ text, generation: voiceGeneration.current, conversation: true, actions });
+  };
+  const startConversation = () => {
+    if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle') return;
+    const generation = voiceGeneration.current;
+    Alert.alert('Start voice conversation?',
+      'While this chat is open, each final transcript is sent automatically and Buddy reads replies aloud before listening again. Speech recognition is on-device when supported; playback may use your device’s network speech engine and private replies may be audible. Messages are saved and ordinary requests may use the configured AI provider. Public web searches send public queries to configured services. Avoid speaking secrets. Memory is off. Action proposals are off unless you explicitly enable them for the current listening turn, and still need review. Stop anytime; the session also ends after 10 turns, 10 minutes, errors or leaving this screen.',
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Start voice chat', onPress: () => {
+        if (!focused.current || generation !== voiceGeneration.current || !conversationReady.current || lock.current || AppState.currentState !== 'active') return;
+        setAllowActions(false); setUseMemory(false); setPanel(null); Keyboard.dismiss();
+        sessionRoute.current = id;
+        conversation.start();
+      }}]);
   };
   const speakAndSend = () => {
-    if (!focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
+    if (conversation.snapshot().phase !== 'inactive' || !focused.current || lock.current || busy || pending || draft.trim() || !historyReady || next !== null || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
     Alert.alert('Speak and send?', 'Your next final transcript will be sent to Buddy immediately. A reply may be read aloud by your device speech engine, which may use network processing. Chat messages are saved except local contact commands, which open the contact picker. Direct Gmail summary requests read connected inbox subjects and snippets locally. Explicit web search sends your public query and retrieved excerpts to configured services; never dictate secrets. Action proposals still require review. Use Dictate instead to review your transcript first.', [
       { text: 'Cancel', style: 'cancel' },
@@ -335,23 +375,23 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
   }, [api, panel]);
   const openPanel = (value: 'options' | 'voice' | 'tools') => { Keyboard.dismiss(); setPanel(value); };
   const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring' | 'Applications' | 'Tools') => {
-    Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
+    conversation.end(); Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
   };
   const chooseCommand = (value: string) => {
     const apply = () => { if (!focused.current || lock.current || pending) return; setDraft(value); setPanel(null); };
     if (draft.trim()) Alert.alert('Replace draft?', 'Your unsent text will be replaced by this editable example.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Replace', onPress: apply }]);
     else apply();
   };
-  const openListing = (url: string) => Alert.alert('Open career board?', url + '\nListing availability is not verified.', [
+  const openListing = (url: string) => { conversation.end(); Alert.alert('Open career board?', url + '\nListing availability is not verified.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Open', onPress: () => {
       if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the career board.'));
     } }
-  ]);
-  const openWebSource = (url: string) => Alert.alert('Open external web source?', url + '\nThis website is not independently verified by Buddy. Do not enter credentials on unfamiliar sites.', [
+  ]); };
+  const openWebSource = (url: string) => { conversation.end(); Alert.alert('Open external web source?', url + '\nThis website is not independently verified by Buddy. Do not enter credentials on unfamiliar sites.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Open browser', onPress: () => {
       if (focused.current && AppState.currentState === 'active') void Linking.openURL(url).catch(() => setError('Could not open the web source.'));
     } }
-  ]);
+  ]); };
   const discardRetry = () => Alert.alert('Discard retry?', 'The message may already have been saved. Reload history before sending again.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { if (lock.current) return; setPending(null); setDraft(''); setHistoryReady(false); void load(); } }
   ]);
@@ -381,29 +421,43 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
         </View>}
         ListEmptyComponent={!busy && historyReady && !error ? <View style={styles.chatEmpty}><Text style={styles.heading}>How can I help?</Text><Text style={styles.muted}>Ask Buddy a question, or choose a command below.</Text></View> : undefined}
         ListFooterComponent={<View style={styles.chatFooter}>
-          {next !== null && <Button title="Load later messages" disabled={busy} onPress={() => void load(next)} />}
+          {next !== null && <Button title="Load later messages" disabled={busy || conversationActive} onPress={() => void load(next)} />}
           <Busy visible={busy} label={sending ? "Waiting for Buddy…" : "Loading messages…"} />
           <Notice text={error} /><Notice text={voiceState.error} />
-          {pending && <Button title="Discard retry" disabled={busy} onPress={discardRetry} />}
+          {conversationState.notice !== '' && <Text style={styles.muted}>{conversationState.notice}</Text>}
+          {pending && <Button title="Discard retry" disabled={busy || conversationActive} onPress={discardRetry} />}
           {!historyReady && !busy && <Button title="Refresh messages" onPress={() => void load()} />}
         </View>}
       />
       <View style={styles.composerArea}>
-        {voiceBusy && <View style={styles.row}>
+        {conversationActive && <View style={styles.voiceSession}>
+          <Text accessibilityLiveRegion="polite" style={styles.subheading}>Voice chat · {conversationState.turns}/{MAX_VOICE_TURNS}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.muted}>{conversationState.phase === 'listening' ? voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : 'Listening…' : conversationState.phase === 'processing' ? 'Waiting for Buddy…' : conversationState.phase === 'speaking' ? 'Buddy is speaking…' : 'Preparing to listen…'}</Text>
+          {conversationState.phase === 'listening' && voiceState.phase === 'listening' && <View style={styles.row}>
+            <Text style={styles.flexItem}>Allow action proposals this turn</Text>
+            <Switch accessibilityLabel="Allow action proposals for this spoken turn" value={conversationState.allowActions} onValueChange={value => conversation.authorizeNextTurn(value)} />
+          </View>}
+          <View style={styles.row}>
+            {conversationState.phase === 'listening' && voiceState.phase === 'listening' && <Button title="Finish speaking" onPress={() => voice.stopDictation()} />}
+            {conversationState.phase === 'speaking' && <Button title="Interrupt reply" onPress={() => void conversation.interrupt()} />}
+            <Button tone="danger" title="End voice chat" onPress={() => conversation.end('Voice conversation ended. An already sent message may still finish.')} />
+          </View>
+        </View>}
+        {voiceBusy && !conversationActive && <View style={styles.row}>
           <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : 'Voice working…'}</Text>
           {voiceState.phase === 'listening' && <Button title="Finish" onPress={() => voice.stopDictation()} />}
           <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} />
         </View>}
-        {!keyboardOpen && !voiceBusy && <View style={styles.row}>
+        {!keyboardOpen && !voiceBusy && !conversationActive && <View style={styles.row}>
           <Button title="Commands" disabled={busy || !!pending} onPress={() => openPanel('tools')} />
           <Button title="Voice" disabled={busy} onPress={() => openPanel('voice')} />
           <Button title="Options" disabled={busy} onPress={() => openPanel('options')} />
         </View>}
-        <Text style={styles.consent} accessibilityLiveRegion="polite">{consentSummary(pending ? !!pending.useMemory : useMemory, pending ? !!pending.allowActions : allowActions)}</Text>
-        <View style={styles.composerRow}>
-          <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy} onChangeText={setDraft} />
-          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={!canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
-        </View>
+        <Text style={styles.consent} accessibilityLiveRegion="polite">{consentSummary(pending ? !!pending.useMemory : conversationActive ? false : useMemory, pending ? !!pending.allowActions : conversationActive ? conversationState.allowActions : allowActions)}</Text>
+        {!conversationActive && <View style={styles.composerRow}>
+          <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={setDraft} />
+          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
+        </View>}
       </View>
       </View>
     </View>
@@ -421,6 +475,8 @@ function Chat({ api, route, navigation }: { api: BuddyApi } & NativeStackScreenP
           <Button title="Review approvals" onPress={() => openTool('Approvals')} />
         </>}
         {panel === 'voice' && <>
+          <Button tone="primary" title="Start voice conversation" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null || voiceBusy || conversationActive} onPress={() => { setPanel(null); startConversation(); }} />
+          <Text style={styles.muted}>Alternates listening and spoken replies until you stop. You can interrupt a reply or speak “End voice chat”.</Text>
           <Button title="Speak and send" disabled={busy || !!pending || !!draft.trim() || !historyReady || next !== null} onPress={() => { setPanel(null); speakAndSend(); }} />
           <Button title="Dictate (English)" disabled={busy || !!pending || draft.length >= MAX_DRAFT} onPress={() => {
             if (!focused.current || lock.current || pending) return;
@@ -557,6 +613,7 @@ const styles = StyleSheet.create({
   chatContent: { padding: 12, gap: 6, flexGrow: 1 },
   chatEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
   chatFooter: { gap: 8 },
+  voiceSession: { gap: 6, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.primarySoft },
   composerArea: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, flexShrink: 0, backgroundColor: palette.surface, borderTopWidth: 1, borderColor: palette.border },
   consent: { fontSize: 12, color: palette.muted, lineHeight: 16 },
   homeHeader: { gap: 12, paddingBottom: 12 },
