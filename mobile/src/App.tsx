@@ -16,6 +16,7 @@ import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
 import BriefingsScreen from './BriefingsScreen';
+import { briefingAlarm, type AlarmInvitation } from './briefing-alarm';
 import NotificationsScreen from './NotificationsScreen';
 import ContactsScreen from './ContactsScreen';
 import IncomingCallControlScreen from './IncomingCallControlScreen';
@@ -35,7 +36,7 @@ import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } fro
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
 
-type Routes = { HandsFree: undefined; CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string; initialVoice?: boolean } };
+type Routes = { HandsFree: undefined; CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string; alarm?: AlarmInvitation } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string; initialVoice?: boolean } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -630,7 +631,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void briefingAlarm.clear(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -643,7 +644,7 @@ export default function App() {
       if (event?.kind !== 'briefing_voice') { if (!event?.opened) Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
       const open = () => {
         if (pushRef.current !== manager || !nav.isReady() || AppState.currentState !== 'active') return;
-        nav.navigate('Briefings', { invite: Crypto.randomUUID() });
+        nav.navigate('Briefings', { invite: Crypto.randomUUID(), alarm: undefined });
       };
       if (event.opened && nav.isReady() && AppState.currentState === 'active') open();
       else Alert.alert('Buddy briefing ready', 'Open Buddy to answer and listen.', [{ text: 'Dismiss', style: 'cancel' }, { text: 'Open briefing', onPress: open }]);
@@ -674,6 +675,11 @@ export default function App() {
     if (!account || entryBusy.current || !nav.isReady() || AppState.currentState !== 'active') return;
     entryBusy.current = true;
     try {
+      const alarm = await briefingAlarm.consume(account);
+      if (alarm && entryAccount.current === account && nav.isReady() && AppState.currentState === 'active') {
+        nav.navigate('Briefings', { invite: undefined, alarm });
+        return;
+      }
       if (await assistantNative.consumeEntry() && entryAccount.current === account && nav.isReady() && AppState.currentState === 'active')
         nav.navigate('HandsFree');
     } catch { /* Missing or unsupported native module: no automatic action. */ }
@@ -686,12 +692,31 @@ export default function App() {
     void openAssistantEntry();
     return () => { off(); sub.remove(); };
   }, [user, openAssistantEntry]);
+  useEffect(() => {
+    if (!ready || !api) return;
+    const owner = user?.id ?? null;
+    let active = true;
+    const sync = async () => {
+      try {
+        await briefingAlarm.reconcile(owner);
+        if (!owner || !active || entryAccount.current !== owner) return;
+        const status = await briefingAlarm.status(owner);
+        if (!status.enabled) return;
+        const config = await api.briefingSettings();
+        if (active && entryAccount.current === owner) await briefingAlarm.sync(owner, config);
+      } catch { /* Keep bounded native schedule when offline; no private data in alarms. */ }
+    };
+    void sync();
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') void sync(); });
+    return () => { active = false; subscription.remove(); };
+  }, [api, ready, user]);
   const logout = async () => {
     if (!api) return;
     callerRef.current?.close();
     entryAccount.current = null;
     setReady(false);
     try {
+      await briefingAlarm.clear(user?.id ?? null).catch(() => undefined);
       const stopping = pushRef.current?.signOut();
       const revoked = await api.logout();
       if (stopping) await Promise.race([stopping, new Promise<void>(resolve => setTimeout(resolve, 5000))]);
@@ -726,7 +751,7 @@ export default function App() {
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} invite={route.params?.invite} openChat={async question => {
+          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} owner={user.id} alarm={route.params?.alarm} invite={route.params?.invite} openChat={async question => {
             const item = await api.createConversation();
             if (navigation.isFocused() && AppState.currentState === 'active') navigation.navigate('Chat', { id: item.id, title: item.title, initialDraft: question });
           }} />}</Stack.Screen>
