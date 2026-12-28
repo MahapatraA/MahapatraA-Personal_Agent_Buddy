@@ -73,7 +73,12 @@ export function stepEventDraft(raw: string, previous: EventDraft | undefined, no
   const start = startPattern.exec(text);
   if (!start && !previous) return null;
   // Leave generic reminder/monitoring commands to their existing routes.
-  if (start && /^(?:an? |the )?(?:generic )?reminder\b/i.test(text.slice(start[0].length))) return null;
+  if (start) {
+    const remainder = text.slice(start[0].length);
+    if (/^(?:an? |the )?(?:generic )?reminder\b/i.test(remainder) ||
+        (!/\b(?:calendar|event)\b/i.test(remainder) &&
+         /^(?:[\p{L}\p{N}'-]+ ){1,5}reminder$/iu.test(remainder))) return null;
+  }
   const draft: EventDraft = start ? {} : { ...previous };
   let details = text;
   if (start) {

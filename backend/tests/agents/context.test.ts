@@ -9,6 +9,11 @@ const turn = (content: string, localCommand: string | null, fields: Partial<Cont
 const job = turn('Find backend engineer jobs in Bengaluru', 'jobs');
 
 describe('same-conversation contextual task planning', () => {
+  it('preserves the existing generic reminder route even with a calendar draft', () => {
+    expect(planWithContext('Schedule fixture reminder', [], now)).toEqual({ kind: 'chat' });
+    expect(planWithContext('Schedule fixture reminder', [turn('Schedule interview tomorrow', 'agent')], now)).toEqual({ kind: 'chat' });
+    expect(planWithContext('Schedule a calendar event called Medication reminder', [], now).kind).toBe('clarify');
+  });
   it('refines a search and chains explicit follow-ups from user filters only', () => {
     expect(planWithContext('Same jobs in Pune', [job], now)).toEqual({ kind: 'single', command: { kind: 'jobs', query: 'backend engineer', location: 'Pune' } });
     expect(planWithContext('Only new ones', [job, turn('Same jobs in Pune', 'jobs')], now))
