@@ -3,6 +3,10 @@ import { requireOptionalNativeModule } from 'expo';
 
 type NativeAssistant = {
   status(): Promise<unknown>;
+  handsFreeWakeStatus?(owner: string): Promise<unknown>;
+  armHandsFreeWake?(owner: string, chargingOnly: boolean, language: string): Promise<boolean>;
+  stopHandsFreeWake?(): Promise<void>;
+  reconcileHandsFreeWake?(owner: string | null): Promise<void>;
   voiceWindowReady?(requireMainFocus: boolean): Promise<boolean>;
   consumeEntry(): Promise<unknown>;
   requestAssistantRole(): Promise<void>;
@@ -20,7 +24,24 @@ export type AssistantStatus = { available: boolean; roleAvailable: boolean; role
 const unavailable: AssistantStatus = { available: false, roleAvailable: false, roleHeld: false, tilePromptAvailable: false, plugged: false, unlocked: false };
 const foreground = () => AppState.currentState === 'active';
 const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean };
 export const assistantNative = {
+  async wakeStatus(owner: string): Promise<WakeStatus | null> {
+    try {
+      const raw = await native()?.handsFreeWakeStatus?.(owner);
+      if (!raw || typeof raw !== 'object') return null;
+      const r = raw as Partial<WakeStatus>;
+      if (typeof r.supported !== 'boolean' || typeof r.microphone !== 'boolean' || typeof r.notifications !== 'boolean' ||
+        typeof r.phase !== 'string' || typeof r.reason !== 'string' || typeof r.remainingSeconds !== 'number' ||
+        !Number.isFinite(r.remainingSeconds) || typeof r.chargingOnly !== 'boolean') return null;
+      return r as WakeStatus;
+    } catch { return null; }
+  },
+  async armWake(owner: string, chargingOnly: boolean, language: string) {
+    return foreground() && await native()?.armHandsFreeWake?.(owner, chargingOnly, language) === true;
+  },
+  async stopWake() { await native()?.stopHandsFreeWake?.(); },
+  async reconcileWake(owner: string | null) { await native()?.reconcileHandsFreeWake?.(owner); },
   available: () => native() !== null,
   async voiceWindowReady(requireMainFocus = true) {
     if (!foreground()) return false;

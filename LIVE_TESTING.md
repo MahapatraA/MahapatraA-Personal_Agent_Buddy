@@ -202,3 +202,23 @@ Use a single rebuilt native APK after the backend and worker have been updated t
 - In chat/voice with action proposals enabled, say “Hey Buddy, my interview is tomorrow at 10 am, remind me 15 minutes before,” or “Schedule interview on 29 December 2026 at 10 am and remind me 15 minutes before” (use a future date). The current phone timezone is used when supplied, otherwise the briefing timezone. Verify the approval preview and choose Approve + Buddy alarm. No Calendar event or local alarm before confirmation. Voice chat still needs supported speech recognition; locked-screen wake-word support is not part of M31.5.
 - Enable Android exact alarm and notifications in Calendar, optionally full-screen intent. Test a future alarm while app is foregrounded, in background, locked, in airplane mode, and after normal reboot/unlock; confirm sound, visibility, dismissal and five-minute snooze (only if the new alarm will still be before or at the event start). Test concurrent events, permission revocation, silent channel, DND, cancelled alarms, snooze then cancel, signout/account switch and Calendar disconnect. No private title/audio appears on the lock screen. Ordinary Google Calendar reminders remain independent. Android/OEM settings, force-stop and power-off can prevent local alarms; a notification rather than full-screen UI is possible.
 - Local alarms are one-shot, independent of Google changes and FCM. If an event is edited/deleted elsewhere or a remote session revoked, cancel/recreate on this device; local signout/disconnect clears alarms. A pending alarm stores only opaque owner/event IDs and timestamps. Lost API response, permission failure or leaving the app before local scheduling can leave a confirmed Google event without a Buddy alarm; add one explicitly from Calendar. At most 32 device alarms; exact scheduling up to one year. Native Kotlin/JUnit and merged-manifest CI, then real-device tests, are required before marking the feature verified.
+
+### M31.6: Optional locked-screen wake-word session (physical Android device required)
+
+- With a supported Android 12+ device, install an offline English model (India, US or UK).
+  From Hands-free assistant, select that language, explicitly arm while charging or for
+  a temporary 15-minute session on battery, grant microphone and notifications, and
+  wait for actual Listening status. Verify the ongoing microphone notification and Stop action.
+- Lock the display, say unrelated speech (no alert or chat history change), then say
+  "Hey Buddy" alone. Expect a generic wake notification, not an automatic activity launch,
+  microphone conversation or private audio on the lock screen. Tap and authenticate,
+  then choose New voice chat. Verify a second wake does not trigger without rearming.
+- Test both charging and battery sessions: unplug during charging-only listening,
+  timeout, notification Stop, return to Buddy, navigate away, switch account/sign out,
+  revoke microphone/notifications, remove app from recents and reboot. No automatic restart.
+  Confirm the microphone indicator disappears; manual dictation remains usable.
+- Test missing offline recognizer/language, disabled channels, recognition busy/errors,
+  and Samsung battery/background restrictions. Do not claim support if no wake notification
+  arrives with the display locked. Manual voice, Quick Settings and the device-assistant
+  shortcut remain available. Android's foreground microphone and keyguard restrictions
+  still apply; no always-on or direct locked-screen private command execution.

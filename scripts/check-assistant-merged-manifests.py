@@ -33,8 +33,14 @@ def check(root, variant):
     assert attr(event_receiver, "exported") == "false", "Calendar alarm receiver must not be exported"
     assert not event_alarm.findall("./intent-filter"), "Calendar alarm activity must be explicit-only"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
-    assert len(services) == 1, "Unexpected assistant service"
-    tile = services[0]
+    assert len(services) == 2, "Unexpected assistant service"
+    tile = next(s for s in services if attr(s, "name") == PREFIX + "BuddyAssistantTile")
+    wake = next(s for s in services if attr(s, "name") == PREFIX + "BuddyHandsFreeWakeService")
+    wake_entry = activities.get(PREFIX + "BuddyWakeEntryActivity")
+    assert attr(wake, "exported") == "false" and attr(wake, "foregroundServiceType") == "microphone"
+    assert not wake.findall("./intent-filter"), "Wake service must be explicit-only"
+    assert attr(wake_entry, "exported") == "false" and not wake_entry.findall("./intent-filter")
+    assert attr(wake_entry, "showWhenLocked") != "true", "Only fresh invitations may display unlock prompt"
     assert attr(tile, "name") == PREFIX + "BuddyAssistantTile"
     assert attr(tile, "exported") == "true" and attr(tile, "permission") == "android.permission.BIND_QUICK_SETTINGS_TILE"
     assert not attr(tile, "foregroundServiceType")
@@ -43,7 +49,8 @@ def check(root, variant):
     assert {"android.permission.SCHEDULE_EXACT_ALARM", "android.permission.POST_NOTIFICATIONS",
             "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.RECEIVE_BOOT_COMPLETED"} <= permissions
     assert "android.permission.USE_EXACT_ALARM" not in permissions, "Exact alarm must require user permission"
-    assert "android.permission.FOREGROUND_SERVICE_MICROPHONE" not in permissions, "Unexpected background microphone permission"
+    assert {"android.permission.FOREGROUND_SERVICE_MICROPHONE", "android.permission.FOREGROUND_SERVICE",
+            "android.permission.RECORD_AUDIO", "android.permission.WAKE_LOCK"} <= permissions
 
 if __name__ == "__main__":
     root = pathlib.Path(sys.argv[1])
