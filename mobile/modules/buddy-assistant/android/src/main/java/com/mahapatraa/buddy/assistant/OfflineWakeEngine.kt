@@ -14,11 +14,14 @@ import org.vosk.Recognizer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A separate offline recognition path. Only a positive wake event leaves this engine. */
+/** Offline recognition. Wake mode only emits a boolean; command mode requires
+ * explicit public voice opt-in and emits only a bounded final transcript. */
 internal class OfflineWakeEngine(
   private val context: Context,
   private val ready: () -> Unit,
-  private val finished: (Boolean) -> Unit
+  private val finished: (Boolean) -> Unit,
+  // Only supplied after explicit public voice activation; wake mode still emits a boolean.
+  private val command: ((String?) -> Unit)? = null
 ) {
   companion object {
     private const val ASSET = "buddy-wake-model-v1"
@@ -86,11 +89,12 @@ internal class OfflineWakeEngine(
   @SuppressLint("MissingPermission")
   private fun listen() {
     var detected = false
+    var transcript: String? = null
     try {
       val dir = modelPath(context, cancelled)
       if (cancelled.get()) return
       Model(dir.absolutePath).use { model ->
-        Recognizer(model, RATE.toFloat(), "[\"hey buddy\", \"[unk]\"]").use { recognizer ->
+        (if (command == null) Recognizer(model, RATE.toFloat(), "[\"hey buddy\", \"[unk]\"]") else Recognizer(model, RATE.toFloat())).use { recognizer ->
           recognizer.setWords(true)
           val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
           check(min > 0)
@@ -106,15 +110,29 @@ internal class OfflineWakeEngine(
             }
             main.post { if (!cancelled.get()) ready() }
             val samples = ShortArray(1600)
-            while (!cancelled.get()) {
-              val count = audio.read(samples, 0, samples.size)
-              check(count > 0)
-              if (recognizer.acceptWaveForm(samples, count) && matches(recognizer.result)) {
-                detected = true
-                break
+            try {
+              var recorded = 0
+              while (!cancelled.get()) {
+                val count = audio.read(samples, 0, samples.size)
+                check(count > 0)
+                if (command != null) recorded += count
+                if (recognizer.acceptWaveForm(samples, count)) {
+                  val result = recognizer.result
+                  if (command == null && matches(result)) {
+                    detected = true
+                    break
+                  } else if (command != null) {
+                    val text = JSONObject(result).optString("text").trim()
+                    if (text.isNotEmpty()) {
+                      if (text.length <= 350) transcript = text
+                      break
+                    }
+                  }
+                }
+                // No partial hypotheses are sent, even when time runs out.
+                if (command != null && recorded >= RATE * 12) break
               }
-            }
-            samples.fill(0)
+            } finally { samples.fill(0) }
           } finally {
             synchronized(lock) {
               recorder = null
@@ -126,11 +144,17 @@ internal class OfflineWakeEngine(
       }
     } catch (_: Exception) {
       detected = false
+      transcript = null
     } catch (_: LinkageError) {
       detected = false
+      transcript = null
     } finally {
-      // Only signal once all native resources are released. Never emit audio or text.
-      main.post { if (!cancelled.get()) finished(detected) }
+      // Signal only after native resources are released. Never emit audio or partial text.
+      main.post {
+        if (!cancelled.get()) {
+          if (command != null) command.invoke(transcript) else finished(detected)
+        }
+      }
     }
   }
 }

@@ -14,6 +14,20 @@ function fixture(handler: (path: string, init?: RequestInit) => Response | Promi
   return { api: new BuddyApi('https://buddy.example', store, expired, fetcher as typeof fetch), saved: () => saved, expired, fetcher };
 }
 describe('mobile API', () => {
+  it('requests a dedicated HTTPS voice capability without exposing the account access token', async () => {
+    const token = 'x'.repeat(43);
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/locked-voice/lease');
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      expect(JSON.parse(String(init?.body))).toEqual({ consent: true });
+      return json({ token, expiresInSeconds: 900 });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.issueLockedVoice()).toEqual({ origin: 'https://buddy.example', token });
+    const insecure = new BuddyApi('http://127.0.0.1:3000', { read: async () => null, write: async () => {}, clear: async () => {} }, vi.fn(), f.fetcher as typeof fetch);
+    await expect(insecure.issueLockedVoice()).rejects.toThrow('requires HTTPS');
+  });
   it('only permits HTTPS outside local development and rejects URL credentials', () => {
     expect(validateBaseUrl('http://10.0.2.2:3000', true)).toBe('http://10.0.2.2:3000');
     expect(() => validateBaseUrl('http://10.0.2.2:3000', false)).toThrow();

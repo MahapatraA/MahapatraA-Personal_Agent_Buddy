@@ -1,0 +1,92 @@
+import express from 'express';
+import request from 'supertest';
+import { createLockedVoiceRouter } from '../../src/routes/locked-voice.routes';
+import { errorHandler } from '../../src/middleware/error.middleware';
+import { describe, expect, it, vi } from 'vitest';
+import { LockedVoiceService, requiresUnlock } from '../../src/voice/locked-voice';
+import { verifyAccessToken } from '../../src/utils/jwt';
+import type { AIRequest, AIResponse } from '../../src/ai/types';
+
+const fixture = () => {
+  let now = 1000;
+  const generate = vi.fn<(r: AIRequest) => Promise<AIResponse>>().mockResolvedValue({ content: 'The answer.', toolCalls: [] });
+  const active = vi.fn().mockResolvedValue(true);
+  const service = new LockedVoiceService(() => ({ generate }), active, () => now);
+  const { token } = service.issue('owner', 'family');
+  return { service, generate, active, token, advance: (ms: number) => { now += ms; } };
+};
+describe('public voice capability', () => {
+  it('enforces the dedicated HTTP route, refuses anonymous issuance and supports revocation', async () => {
+    const f = fixture();
+    const app = express();
+    app.use(express.json());
+    app.use('/api/locked-voice', createLockedVoiceRouter(f.service));
+    app.use(errorHandler);
+    const base = '/api/locked-voice';
+    expect((await request(app).post(base + '/lease').send({ consent: true })).status).toBe(401);
+    expect((await request(app).post(base + '/answer').send({ question: 'Hello' })).status).toBe(401);
+    const header = 'Bearer ' + f.token;
+    expect((await request(app).post(base + '/lease').set('Authorization', header).send({ consent: true })).status).toBe(401);
+    expect((await request(app).post(base + '/answer').set('Authorization', header).send({ question: 'x'.repeat(351) })).status).toBe(400);
+    const res = await request(app).post(base + '/answer').set('Authorization', header).send({ question: 'Hello' });
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({ reply: 'The answer.' });
+    expect((await request(app).delete(base + '/lease').set('Authorization', header)).status).toBe(204);
+    expect((await request(app).post(base + '/answer').set('Authorization', header).send({ question: 'Hello' })).status).toBe(401);
+  });
+  it('uses an opaque credential that the main API cannot accept and sends no tools or account context', async () => {
+    const f = fixture();
+    expect(f.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(() => verifyAccessToken(f.token)).toThrow();
+    expect(await f.service.answer(f.token, 'What is the Taj Mahal?')).toBe('The answer.');
+    expect(f.active).toHaveBeenCalledWith('owner', 'family');
+    expect(f.generate.mock.calls[0]![0].tools).toEqual([]);
+    expect(JSON.stringify(f.generate.mock.calls[0]![0].messages)).not.toContain('owner');
+    await f.service.answer(f.token, 'Who built it?');
+    expect(f.generate.mock.calls[1]![0].messages.map(m => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    f.service.revoke(f.token);
+    await expect(f.service.answer(f.token, 'Again?')).rejects.toMatchObject({ status: 401 });
+  });
+  it('does not send recognized account requests to the model', async () => {
+    const f = fixture();
+    for (const text of ['Call Maa', 'Can you call Maa', 'Summarise Gmail', 'What is on my calendar?', 'Set alarm for seven']) {
+      expect(requiresUnlock(text)).toBe(true);
+      expect(await f.service.answer(f.token, text)).toContain('unlock');
+    }
+    expect(f.generate).not.toHaveBeenCalled();
+    expect(requiresUnlock('What is the Taj Mahal?')).toBe(false);
+    f.service.revoke(f.token);
+  });
+  it('rejects after expiry, replacement or account logout', async () => {
+    const f = fixture();
+    f.advance(900001);
+    await expect(f.service.answer(f.token, 'Hello')).rejects.toMatchObject({ status: 401 });
+    const next = f.service.issue('owner', 'family').token;
+    const replacement = f.service.issue('owner', 'family').token;
+    await expect(f.service.answer(next, 'Hello')).rejects.toMatchObject({ status: 401 });
+    f.active.mockResolvedValue(false);
+    await expect(f.service.answer(replacement, 'Hello')).rejects.toMatchObject({ status: 401 });
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('enforces turn limits and never executes provider tool calls', async () => {
+    const f = fixture();
+    f.generate.mockResolvedValue({ content: 'done', toolCalls: [{ id: '1', name: 'call', arguments: '{}' }] });
+    for (let i = 0; i < 12; i++) expect(await f.service.answer(f.token, 'Hello')).toContain('unlock');
+    await expect(f.service.answer(f.token, 'Hello')).rejects.toMatchObject({ status: 429 });
+    f.service.revoke(f.token);
+  });
+  it('rejects overlapping questions, and revoking aborts/discards the in-flight response', async () => {
+    const f = fixture();
+    let resolve!: (r: AIResponse) => void;
+    f.generate.mockReturnValue(new Promise(r => { resolve = r; }));
+    const request = f.service.answer(f.token, 'Hello');
+    await vi.waitFor(() => expect(f.generate).toHaveBeenCalledOnce());
+    await expect(f.service.answer(f.token, 'Again?')).rejects.toMatchObject({ status: 429 });
+    f.service.revoke(f.token);
+    expect(f.generate.mock.calls[0]![0].signal.aborted).toBe(true);
+    const rejected = expect(request).rejects.toMatchObject({ status: 401 });
+    resolve({ content: 'Late reply', toolCalls: [] });
+    await rejected;
+  });
+});
