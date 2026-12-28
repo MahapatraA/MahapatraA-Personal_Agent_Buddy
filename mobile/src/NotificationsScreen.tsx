@@ -1,9 +1,9 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Platform, StyleSheet } from 'react-native';
 import { Button, Text, Notice, PageScroll } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
-import type { PushManager } from './push-manager';
+import { describeBackgroundRun, type PushManager } from './push-manager';
 
 export default function NotificationsScreen({ manager }: { manager: PushManager }) {
   const [status, setStatus] = useState<Awaited<ReturnType<PushManager['status']>> | null>(null);
@@ -11,6 +11,14 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
   const [notice, setNotice] = useState('');
   const [failed, setFailed] = useState(false);
   const lock = useRef(false);
+  const [test, setTest] = useState(manager.diagnostics());
+  const [receipt, setReceipt] = useState(manager.receivedAt());
+  const [scheduler, setScheduler] = useState<Awaited<ReturnType<PushManager['schedulerDiagnostics']>> | null>(null);
+  useEffect(() => manager.subscribeDiagnostics(() => { setTest(manager.diagnostics()); setReceipt(manager.receivedAt()); }), [manager]);
+  const refresh = async () => {
+    try { await manager.sync(); }
+    finally { setScheduler(await manager.schedulerDiagnostics()); }
+  };
   const perform = async (fn: () => Promise<void>, success = '') => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setNotice(''); setFailed(false);
@@ -21,26 +29,45 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
       lock.current = false; setBusy(false);
     }
   };
-  useFocusEffect(useCallback(() => { void perform(async () => { await manager.sync(); }); }, [manager]));
+  useFocusEffect(useCallback(() => { void perform(async () => { await refresh(); }); }, [manager]));
   return <PageScroll contentContainerStyle={styles.screen}>
     <Text style={styles.heading}>Push notifications</Text>
     <Text>Opt in to generic Buddy alerts on this device. Email and chat text are never included in push messages.</Text>
     <Notice text={notice} success={!failed} />
     {busy && <ActivityIndicator accessibilityLabel="Loading notification settings" />}
     {!status ? (busy ? null : <Text>Notification status unavailable. Refresh to retry.</Text>) :
+      status.backend === 'unavailable' ? <Text>Backend notification status unavailable. Check server connectivity.</Text> :
       !status.enabled ? <Text>FCM is not configured on the backend.</Text> :
       !status.available ? <Text>Push requires a Firebase-configured native Android or iOS build, not Expo Go.</Text> :
       <Text>{status.registered ? 'Notifications enabled on this device.' : status.optedIn ? 'Registration unavailable; refresh or enable again.' : 'Notifications disabled.'}</Text>}
+    {status?.permission === false && <Text>Android/iOS notification permission is blocked. Enable it in device settings.</Text>}
     {status?.channels && <>
       <Text>Android notification permission: {status.channels.systemEnabled ? 'Allowed' : 'Blocked'}</Text>
       <Text>Update alerts: {status.channels.updates} · Briefing alerts: {status.channels.briefings}</Text>
-      <Button title="Open device notification settings" onPress={() => void Linking.openSettings().catch(() => setNotice('Open Android Settings → Apps → Buddy → Notifications.'))} />
     </>}
+    <Button title="Open device notification settings" onPress={() => void Linking.openSettings().catch(() => setNotice('Open Android Settings → Apps → Buddy → Notifications.'))} />
     <Button tone="primary" title="Enable notifications" disabled={busy || !status?.enabled || !status.available || status.registered} onPress={() => void perform(() => manager.enable(), 'Notifications enabled.')} />
     <Button title="Disable notifications" disabled={busy} onPress={() => void perform(() => manager.disable(), 'Notifications disabled.')} />
-    <Button title="Send test notification" disabled={busy || !status?.registered} onPress={() => void perform(async () => { await manager.test(); }, 'FCM accepted the test; delivery is not guaranteed.')} />
-    <Text>{manager.receivedAt() ? 'Last message observed by this app: ' + new Date(manager.receivedAt()!).toLocaleString() : 'No message receipt observed by this app session yet. OS-displayed alerts while Buddy is closed may not appear here.'}</Text>
-    <Button title="Refresh status" disabled={busy} onPress={() => void perform(() => manager.sync())} />
+    <Button title="Repair notification registration" disabled={busy || !status?.optedIn || !status.enabled} onPress={() => void perform(() => manager.repair(), 'Current device registration refreshed.')} />
+    <Button title="Send test notification" disabled={busy || !status?.optedIn || !status.enabled} onPress={() => void perform(async () => { await manager.test(); })} />
+    {test && <>
+      <Text>FCM test: {test.acceptance === 'accepted' ? 'Accepted by Firebase' : test.acceptance === 'sending' ? 'Sending…' : 'Acceptance unconfirmed'}</Text>
+      <Text>{test.receivedAt ? 'Matching device receipt: ' + new Date(test.receivedAt).toLocaleTimeString() : test.acceptance === 'accepted' && !test.correlated ? 'Backend did not confirm test correlation. Update the backend.' : 'Matching device receipt not observed yet. Open a background test alert to confirm receipt.'}</Text>
+      {test.receivedAt && <Text>{test.display === 'posted' ? 'Android accepted the foreground alert; visibility and sound are not guaranteed.' : test.display === 'blocked' ? 'Android blocked the foreground alert. Check channel settings.' : test.display === 'unavailable' ? 'Foreground alert helper unavailable or failed.' : test.display === 'system_opened' ? 'Notification opened from the system tray.' : 'Message received; display not confirmed.'}</Text>}
+    </>}
+    <Text>{receipt ? 'Last message observed by this app: ' + new Date(receipt).toLocaleString() : 'No message receipt observed in this session. Background notifications may not be observed until opened.'}</Text>
+    {Platform.OS === 'android' && <>
+      <Text style={styles.heading}>Local Android tests</Text>
+      <Text>Test the phone's notification channels without Firebase or the backend. Look in the notification shade and check sound settings.</Text>
+      <Button title="Test update alert locally" disabled={busy} onPress={() => void perform(() => manager.localTest(false), 'Android accepted local update alert. Check the notification shade.')} />
+      <Button title="Test briefing alert locally" disabled={busy} onPress={() => void perform(() => manager.localTest(true), 'Android accepted local briefing alert. Check the notification shade.')} />
+    </>}
+    <Text style={styles.heading}>Background scheduling</Text>
+    <Text>{scheduler?.enabled === true ? 'Scheduling configured. A running worker and Redis are still required.' : scheduler?.enabled === false ? 'Background scheduling is disabled.' : 'Scheduler status unavailable.'}</Text>
+    {scheduler?.runs?.map(run => <Text key={run.id}>{run.kind === 'briefing' ? 'Briefing' : 'Reminder'} · {new Date(run.scheduledAt).toLocaleString()} — {describeBackgroundRun(run)}</Text>)}
+    {scheduler?.runs?.length === 0 && <Text>No recent reminder or briefing jobs recorded.</Text>}
+    {scheduler?.runs === null && <Text>Job history unavailable.</Text>}
+    <Button title="Refresh status" disabled={busy} onPress={() => void perform(refresh)} />
   </PageScroll>;
 }
 const styles = StyleSheet.create({

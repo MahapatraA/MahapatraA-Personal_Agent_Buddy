@@ -74,7 +74,20 @@ describe('FCM notifications', () => {
     fetcher.mockResolvedValueOnce(json({ error: { details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'INVALID_ARGUMENT' }] } }, 400));
     expect(await client.send(token, 'update')).toBe('failed');
     fetcher.mockResolvedValueOnce(json({ error: { message: 'private details' } }, 401));
-    expect(await client.send(token, 'update')).toBe('failed');
+    expect(await client.send(token, 'update')).toBe('authorization_failed');
+  });
+  it('correlates only valid test UUIDs and classifies Firebase failures safely', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ name: 'projects/buddy-test/messages/test' }));
+    const client = new FcmClient(cfg, async () => 'access', fetcher);
+    const testId = randomUUID();
+    expect(await client.send(token, 'test', testId)).toBe('accepted');
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).message.data).toEqual({ kind: 'test', testId });
+    fetcher.mockResolvedValueOnce(json({ error: { details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'SENDER_ID_MISMATCH' }] } }, 403));
+    expect(await client.send(token, 'test', testId)).toBe('sender_mismatch');
+    fetcher.mockResolvedValueOnce(json({}, 429));
+    expect(await client.send(token, 'test')).toBe('quota');
+    fetcher.mockResolvedValueOnce(json({}, 503));
+    expect(await client.send(token, 'test')).toBe('unavailable');
   });
   it('encrypts registrations and restricts test/updates to authorized devices', async () => {
     const f = fixture();
@@ -116,5 +129,17 @@ describe('FCM notifications', () => {
     expect(res.status).toBe(200); expect(res.body).toEqual({ registered: true }); expect(res.headers['cache-control']).toBe('no-store');
     expect((await request(app).post(path + '/test').set('Authorization', auth).send({ body: 'custom' })).status).toBe(400);
     expect((await request(app).post(path + '/test').set('Authorization', auth).send({})).body).toEqual({ accepted: true });
+    const testId = randomUUID();
+    expect((await request(app).post(path + '/test').set('Authorization', auth).send({ testId })).body).toEqual({ accepted: true, testId });
+    expect(f.send).toHaveBeenLastCalledWith(token, 'test', testId);
+    const other = { userId: randomUUID(), familyId: randomUUID() };
+    const otherAuth = 'Bearer ' + signAccessToken(other.userId, other.familyId);
+    await f.service.register(other, id, { token, platform: 'android' });
+    expect((await request(app).post(path + '/test').set('Authorization', otherAuth).send({ testId: 'bad' })).status).toBe(400);
+    f.send.mockResolvedValueOnce('sender_mismatch');
+    const failure = await request(app).post(path + '/test').set('Authorization', otherAuth).send({ testId });
+    expect(failure.body.diagnostic).toBe('sender_mismatch');
+    expect(failure.body).not.toHaveProperty('token');
+    expect(f.store.prune).not.toHaveBeenCalled();
   });
 });

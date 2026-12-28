@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PushManager, type PushApi, type PushNative, type PushStorage } from '../src/push-manager';
+import { PushManager, describeBackgroundRun, type PushApi, type PushNative, type PushStorage } from '../src/push-manager';
 
 const user = 'user-a', id = '11111111-1111-4111-8111-111111111111';
 function fixture(owner: string | null = null) {
@@ -122,5 +122,41 @@ describe('notification session transition reliability', () => {
     await f.manager.enable();
     vi.mocked(f.api.testNotification).mockResolvedValueOnce({ accepted: false });
     await expect(f.manager.test()).rejects.toThrow('did not confirm acceptance');
+  });
+});
+
+describe('delivery diagnostics', () => {
+  it('matches the exact test and keeps a receipt arriving before FCM acceptance', async () => {
+    const f = fixture(); f.native.testId = () => id;
+    await f.manager.enable();
+    const message = vi.mocked(f.native.subscribe).mock.calls[0][1];
+    const observer = vi.fn(); const off = f.manager.subscribeDiagnostics(observer);
+    vi.mocked(f.api.testNotification).mockImplementationOnce(async () => {
+      message({ kind: 'test', opened: false, testId: 'other', display: 'posted' });
+      expect(f.manager.diagnostics()?.receivedAt).toBeNull();
+      message({ kind: 'test', opened: false, testId: id, display: 'blocked' });
+      return { accepted: true, testId: id };
+    });
+    await f.manager.test();
+    expect(f.manager.diagnostics()).toMatchObject({ acceptance: 'accepted', correlated: true, display: 'blocked' });
+    expect(f.manager.diagnostics()?.receivedAt).not.toBeNull();
+    expect(observer).toHaveBeenCalled();
+    off();
+  });
+  it('local test does not require Firebase or backend registration', async () => {
+    const f = fixture(); f.native.available = () => false;
+    f.native.localTest = vi.fn(async () => true);
+    await f.manager.localTest(true);
+    expect(f.native.localTest).toHaveBeenCalledWith(true);
+    expect(f.api.registerNotification).not.toHaveBeenCalled();
+    expect(f.api.testNotification).not.toHaveBeenCalled();
+  });
+  it('coalesces concurrent refreshes and reports overdue job without claiming delivery', async () => {
+    const f = fixture(user);
+    await Promise.all([f.manager.sync(), f.manager.sync(), f.manager.sync()]);
+    expect(f.api.registerNotification).toHaveBeenCalledOnce();
+    const run = { id, kind: 'reminder' as const, status: 'queued' as const, scheduledAt: '2026-01-01T00:00:00Z', finishedAt: null, errorCode: null };
+    expect(describeBackgroundRun(run, Date.parse('2026-01-01T00:03:00Z'))).toContain('Overdue');
+    expect(describeBackgroundRun({ ...run, status: 'completed' })).toContain('device delivery unconfirmed');
   });
 });

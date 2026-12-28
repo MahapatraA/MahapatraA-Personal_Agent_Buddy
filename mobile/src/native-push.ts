@@ -2,7 +2,7 @@ import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { requireOptionalNativeModule } from 'expo';
-import type { PushNative, PushStorage, PushChannels } from './push-manager';
+import type { PushNative, PushStorage, PushChannels, PushDisplay } from './push-manager';
 
 type MessagingModule = typeof import('@react-native-firebase/messaging');
 // Load only when invoked; Expo Go and non-Firebase builds keep the rest of Buddy usable.
@@ -47,6 +47,12 @@ export const pushNative: PushNative = {
     const helper = requireOptionalNativeModule<{ notificationChannelsStatus?: () => Promise<PushChannels> }>('BuddyAssistant');
     return await helper?.notificationChannelsStatus?.() ?? null;
   },
+  testId: () => Crypto.randomUUID(),
+  async localTest(briefing) {
+    const helper = requireOptionalNativeModule<{ postLocalNotificationTest?: (briefing: boolean) => Promise<boolean> }>('BuddyAssistant');
+    if (!helper?.postLocalNotificationTest) throw Error('Local test requires the updated Android build.');
+    return helper.postLocalNotificationTest(briefing);
+  },
   async token() {
     const { sdk, instance } = messaging();
     if (Platform.OS === 'android') {
@@ -74,18 +80,24 @@ export const pushNative: PushNative = {
     const seen = new Set<string>();
     const deliver = (event: { messageId?: string; sentTime?: number; data?: Record<string, unknown> }, opened: boolean) => {
       if (!subscribed) return;
-      const kind = event.data?.kind === 'briefing_voice' ? 'briefing_voice' : 'update';
-
-      if (kind === 'briefing_voice' && (!event.sentTime || Date.now() - event.sentTime > 300000 || event.sentTime > Date.now() + 60000)) return;
+      const testId = event.data?.kind === 'test' && typeof event.data.testId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(event.data.testId) ? event.data.testId : undefined;
+      const kind = testId ? 'test' : event.data?.kind === 'briefing_voice' ? 'briefing_voice' : 'update';
+      if (kind !== 'update' && (!event.sentTime || Date.now() - event.sentTime > 300000 || event.sentTime > Date.now() + 60000)) return;
       if (event.messageId && seen.has(event.messageId)) return;
       if (event.messageId) { if (seen.size >= 100) seen.clear(); seen.add(event.messageId); }
+      const dispatch = (display: PushDisplay) => { if (subscribed) message({ kind, opened, testId, display }); };
       if (!opened && Platform.OS === 'android' && AppState.currentState === 'active') {
         try {
-          const helper = requireOptionalNativeModule<{ postForegroundNotification?: (briefing: boolean) => Promise<boolean> }>('BuddyAssistant');
-          void helper?.postForegroundNotification?.(kind === 'briefing_voice').catch(() => undefined);
-        } catch { /* In-app notice remains available when the native helper is absent. */ }
-      }
-      message({ kind, opened });
+          const helper = requireOptionalNativeModule<{ postForegroundNotification?: (briefing: boolean) => Promise<boolean>; postPushTestNotification?: () => Promise<boolean> }>('BuddyAssistant');
+          const posted = kind === 'test' ? helper?.postPushTestNotification?.() : helper?.postForegroundNotification?.(kind === 'briefing_voice');
+          if (posted) {
+            void posted.then(ok => dispatch(ok ? 'posted' : 'blocked'), () => dispatch('unavailable'));
+            return;
+          }
+        } catch { /* Receipt is still observable. */ }
+        dispatch('unavailable');
+      } else dispatch(opened ? 'system_opened' : 'unknown');
     };
     const offMessage = sdk.onMessage(instance, event => deliver(event, false));
     const offOpened = sdk.onNotificationOpenedApp(instance, event => deliver(event, true));

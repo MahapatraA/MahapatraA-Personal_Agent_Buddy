@@ -441,3 +441,25 @@ describe('scheduled job monitoring API', () => {
     await f.api.disableMonitoring();
   });
 });
+
+describe('notification delivery diagnostics', () => {
+  it('sends the test UUID, validates echo and maps only known safe provider errors', async () => {
+    let fail = false;
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(JSON.parse(String(init?.body))).toEqual({ testId: requestId });
+      return fail ? json({ diagnostic: 'sender_mismatch', message: 'secret provider details' }, 409) : json({ accepted: true, testId: requestId });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.testNotification(conversationId, requestId)).toEqual({ accepted: true, testId: requestId });
+    fail = true;
+    await expect(f.api.testNotification(conversationId, requestId)).rejects.toThrow('Firebase project mismatch');
+  });
+  it('validates owner-scoped background status and history responses', async () => {
+    const row = { id: requestId, kind: 'briefing', status: 'completed', scheduledAt: '2026-12-28T10:00:00.000Z', finishedAt: '2026-12-28T10:00:01.000Z', errorCode: null };
+    const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : path.endsWith('/status') ? json({ enabled: true }) : json({ items: [row] }));
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.backgroundStatus()).toEqual({ enabled: true });
+    expect(await f.api.backgroundHistory()).toEqual({ items: [row] });
+  });
+});
