@@ -55,6 +55,11 @@ class BuddyDialerActivity : Activity() {
       runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) }.onFailure { message("Open full-screen notification settings manually.") }
     }
     button("Choose Buddy as default Phone app") { requestRole() }
+    button("Enable hands-free incoming commands for 15 min") { authorizeIncomingVoice() }
+    button("Disable hands-free incoming commands") {
+      IncomingCallControl.setAutomaticVoice(this, false)
+      message("Automatic incoming voice commands are off.")
+    }
     button("Open ongoing phone calls") {
       if (IncomingCallControl.roleHeld(this) && IncomingCallControl.service?.items()?.isNotEmpty() == true)
         startActivity(Intent(this, BuddyCallActivity::class.java))
@@ -110,6 +115,31 @@ class BuddyDialerActivity : Activity() {
           noCallInProgress())
           runCatching { startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_DIALER), 2852) }
             .onFailure { message("Could not open phone role settings.") }
+      }.show()
+  }
+
+  private fun authorizeIncomingVoice() {
+    if (!IncomingCallControl.foreground(this) || !IncomingCallControl.roleHeld(this) ||
+      Build.VERSION.SDK_INT < 31 || !BuddyCallNotifications.ready(this)) {
+      message("Select Buddy on a test device and enable phone alerts first."); return
+    }
+    val needed = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_PHONE_STATE)
+      .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    if (needed.isNotEmpty()) {
+      requestPermissions(needed.toTypedArray(), 2860)
+      message("Grant microphone and phone-state access, then tap again."); return
+    }
+    AlertDialog.Builder(this).setTitle("Enable incoming voice commands for 15 minutes?")
+      .setMessage("While Buddy's incoming call screen is visible, it may listen once for up to 12 seconds, even when locked. Anyone nearby can say Hey Buddy, answer call or Hey Buddy, reject call. No speaker authentication, recording or online recognition. Use touch if it fails. Test only on a spare device.")
+      .setNegativeButton("Cancel", null)
+      .setPositiveButton("Enable") { dialog, _ ->
+        if (confirmationVisible(dialog)) {
+          // Dialog currently owns focus; apply only once the original unlocked activity regains it.
+          window.decorView.postDelayed({
+            if (IncomingCallControl.setAutomaticVoice(this, true)) message("Incoming voice enabled for 15 minutes.")
+            else message("Incoming voice unavailable. Try again while unlocked.")
+          }, 350L)
+        }
       }.show()
   }
 

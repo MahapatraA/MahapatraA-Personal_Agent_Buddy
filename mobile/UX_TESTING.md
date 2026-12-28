@@ -103,7 +103,7 @@ From a clean Windows mobile checkout with the configured Android SDK, run `npm c
 - First verify normal release and default debug manifests have disabled InCallService and no preview activities or extra phone permissions. Debug preview manifest must enable only the protected Telecom service and exported ACTION_DIAL activity; internal in-call Activity and notification receiver are non-exported.
 - Before choosing Buddy, deny notification access, high importance channel, full-screen permission or READ_PHONE_STATE; role selection must be refused. Confirm declining role does not change the default. Verify launcher/role status and restore previous default app with settings.
 - On emulator, use simulated incoming calls (e.g. `adb emu gsm call 5551234`, `adb emu gsm cancel 5551234`) and consenting test numbers only. Test phone with app closed, locked, foreground, offline, process recreation, UI from notification, tap answer/decline, remote disconnect, active call end/mute/hold/resume, audio routing, DTMF and dual-SIM/account selection. Confirm outgoing intent only prefills, invalid number rejected, cancel confirmation does not dial, valid explicit action routes through Telecom. Never dial actual emergency services as a test.
-- Unlock and tap “Speak answer or decline”. Test exact commands, conflicting hypotheses, microphone denial, unavailable offline model, timeout, focus/background/lock, call replacement, concurrent/held/video/conference and emergency callback fixtures. Only the sole eligible incoming audio call gets a single-use 15-second grant, with no automatic retry; voice is not allowed at lock screen or without a fresh tap. Touch controls exist separately. Verify no raw transcript, number, audio or call data leaves the native UI or enters chat/logs. Check notification content stays generic.
+- Unlock and tap “Speak answer or decline”. Test exact commands, conflicting hypotheses, microphone denial, unavailable offline model, timeout, focus/background/lock, call replacement, concurrent/held/video/conference and emergency callback fixtures. Only the sole eligible incoming audio call gets a single-use 15-second grant, with no automatic retry; manual voice requires an unlocked screen and fresh tap. M32.6 separately allows a 15-minute, process-local opt-in for one automatic wake-prefixed command on a visible locked ringing screen (developer preview only). Touch controls exist separately. Verify no raw transcript, number, audio or call data leaves the native UI or enters chat/logs. Check notification content stays generic.
 - Validate Android 10+ touch; voice requires Android 12+ with on-device recognition. Test Android 16 on a spare Samsung device only after emulator tests. Video rendering, conferences/merge, RTT, call history, OEM/carrier-specific routing, notification loss after role assignment and emergency behavior are NOT validated/complete; restore the original dialer if anything fails. Release activation requires separate owner decision and complete device acceptance. The new GitHub native CI job is a compile/JVM/manifest check, not a device call test.
 
 ### M28.6 dialer reliability acceptance (debug opt-in only)
@@ -114,7 +114,7 @@ Automated JVM/manifest checks are not live call tests. No daily-use phone role c
 | --- | --- | --- |
 | Incoming, screen unlocked / locked / off | Correct call-specific controls; generic lock-screen text; no duplicate ringtone; answer/reject result follows Telecom state. | Not run |
 | Outgoing prefill + confirmation | No placement on prefill, cancel, replaced intent, backgrounding or repeated tap; one request after fresh approval. | Not run |
-| Voice | Exact unambiguous commands only, with unlocked focused screen; timeout, role loss, call replacement, permission revocation and ambiguous recognition cannot dispatch. | Not run |
+| Voice | Exact unambiguous commands only, with focused screen and either manual unlocked activation or M32.6 explicit 15-minute preview consent; timeout, role loss, call replacement, permission revocation and ambiguous recognition cannot dispatch. | Not run |
 | Notification recovery | Remove/dismiss an ongoing alert when Android permits; it returns on a subsequent reconciliation, without another full-screen launch. Disable then re-enable notification access; warnings appear and eligible alerts recover when allowed. | Not run |
 | Missed call | Let consenting caller ring out; Telecom MISSED creates one generic alert; declined, answered elsewhere and unknown outcomes do not. No caller identity or call history stored. | Not run |
 | Process / service lifecycle | On emulator or spare device, background and recreate the call UI and exercise OS process recreation in a controlled test. Screen reattaches when Telecom reconnects, old actions do not affect new calls; check whether Telecom itself restores the call. Do not force-stop during important calls. | Not run |
@@ -127,3 +127,18 @@ Automated JVM/manifest checks are not live call tests. No daily-use phone role c
 | Release/default debug | No preview dialer activity, private call UI, action receiver, answering or call-log permissions; optional outgoing-call permissions are present; ordinary Buddy tools still work. | CI pending |
 
 Record build commit, APK variant, Android version, OEM/model, carrier or emulator, API level, each case PASS/FAIL/BLOCKED, and sanitized observations; do not share phone numbers, transcripts, screenshots with identities or device tokens. On a failure, stop testing, restore the original default Phone app, and verify a normal consenting test call before uninstalling the preview. A failed or blocked emergency/OEM case means **no production dialer activation**. Notification recovery is best effort while Telecom binds the service; it cannot override OS-level permission denial, full-screen restrictions, OEM behavior, or force-stop. Missed notifications require an observed ringing call and explicit Telecom disconnect cause, not historical recovery.
+
+
+### M32.6 isolated call/wake acceptance
+
+- With the standard Phone app, arm public voice, locked calls and auto-rearm.
+  Say the complete wake-prefixed command, confirm a consenting saved contact,
+  verify no microphone capture during the call and resumed wake only after
+  Telecom idle plus context reset; test Stop/expiry while paused and cancellation
+  before Android reports any call. No automatic retry or new lease.
+- In the debug dialer preview only, enable hands-free incoming commands from
+  the unlocked keypad for 15 minutes. Test screen-on/off, visible focused
+  ringing UI, exact wake-prefixed answer/decline, unsupported recognizer,
+  ambiguous alternatives, permission and role loss, call replacement and
+  consent expiry. Verify one automatic attempt per eligible call, no listening
+  during active calls, and touch fallback. Do not enable the preview in release.

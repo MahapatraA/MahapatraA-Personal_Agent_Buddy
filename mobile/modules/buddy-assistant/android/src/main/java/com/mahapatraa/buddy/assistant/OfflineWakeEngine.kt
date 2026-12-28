@@ -14,14 +14,15 @@ import org.vosk.Recognizer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Offline recognition. Wake mode only emits a boolean; command mode requires
- * explicit public voice opt-in and emits only a bounded final transcript. */
+/** Offline recognition. Basic wake mode emits only a boolean. Explicit public
+ * voice mode permits a bounded final command after a confident wake prefix. */
 internal class OfflineWakeEngine(
   private val context: Context,
   private val ready: () -> Unit,
   private val finished: (Boolean) -> Unit,
-  // Only supplied after explicit public voice activation; wake mode still emits a boolean.
-  private val command: ((String?) -> Unit)? = null
+  // Only supplied for explicitly opted-in public voice.
+  private val command: ((String?) -> Unit)? = null,
+  private val unifiedWake: ((String) -> Unit)? = null
 ) {
   companion object {
     private const val ASSET = "buddy-wake-model-v1"
@@ -41,6 +42,18 @@ internal class OfflineWakeEngine(
         HandsFreeWakePolicy.confidentWord(it, word.optString("word"), word.optDouble("conf", 0.0))
       }
     }.getOrDefault(false)
+
+    fun unifiedCommand(result: String): String? = runCatching {
+      val json = JSONObject(result)
+      val command = HandsFreeWakePolicy.wakeCommand(json.optString("text"), true) ?: return@runCatching null
+      val words = json.getJSONArray("result")
+      if (words.length() < 2 || (command.isEmpty() && words.length() != 2)) return@runCatching null
+      if (!(0..1).all { index ->
+          val word = words.getJSONObject(index)
+          HandsFreeWakePolicy.confidentWord(index, word.optString("word"), word.optDouble("conf", 0.0))
+        }) return@runCatching null
+      command
+    }.getOrNull()
 
     // Model extraction is app-private, bounded by packaged assets, and atomic.
     @Synchronized private fun modelPath(context: Context, cancelled: AtomicBoolean): File {
@@ -94,7 +107,7 @@ internal class OfflineWakeEngine(
       val dir = modelPath(context, cancelled)
       if (cancelled.get()) return
       Model(dir.absolutePath).use { model ->
-        (if (command == null) Recognizer(model, RATE.toFloat(), "[\"hey buddy\", \"[unk]\"]") else Recognizer(model, RATE.toFloat())).use { recognizer ->
+        (if (command == null && unifiedWake == null) Recognizer(model, RATE.toFloat(), "[\"hey buddy\", \"[unk]\"]") else Recognizer(model, RATE.toFloat())).use { recognizer ->
           recognizer.setWords(true)
           val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
           check(min > 0)
@@ -118,7 +131,10 @@ internal class OfflineWakeEngine(
                 if (command != null) recorded += count
                 if (recognizer.acceptWaveForm(samples, count)) {
                   val result = recognizer.result
-                  if (command == null && matches(result)) {
+                  if (unifiedWake != null) {
+                    val wake = unifiedCommand(result)
+                    if (wake != null) { transcript = wake; detected = true; break }
+                  } else if (command == null && matches(result)) {
                     detected = true
                     break
                   } else if (command != null) {
@@ -150,9 +166,12 @@ internal class OfflineWakeEngine(
       transcript = null
     } finally {
       // Signal only after native resources are released. Never emit audio or partial text.
+      val finalTranscript = transcript
       main.post {
         if (!cancelled.get()) {
-          if (command != null) command.invoke(transcript) else finished(detected)
+          if (command != null) command.invoke(finalTranscript)
+          else if (unifiedWake != null && detected && finalTranscript != null) unifiedWake.invoke(finalTranscript)
+          else finished(detected)
         }
       }
     }

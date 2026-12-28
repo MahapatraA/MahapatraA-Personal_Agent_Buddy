@@ -19,6 +19,17 @@ import javax.net.ssl.HttpsURLConnection
 
 internal class PublicVoiceGrant(val origin: String, val token: String, val scopes: Int = 0) {
   private val revoked = AtomicBoolean(false)
+  fun resetAfterCall(): Boolean {
+    if (revoked.get() || !PublicVoicePolicy.validGrant(origin, token)) return false
+    val conn = URL(origin + "/api/locked-voice/conversation/end").openConnection() as HttpsURLConnection
+    try {
+      conn.requestMethod = "POST"
+      conn.instanceFollowRedirects = false
+      conn.connectTimeout = 5_000; conn.readTimeout = 8_000
+      conn.setRequestProperty("Authorization", "Bearer " + token)
+      return conn.responseCode == 204 && !revoked.get()
+    } finally { conn.disconnect() }
+  }
   fun revokeAsync() {
     if (!PublicVoicePolicy.validGrant(origin, token) || !revoked.compareAndSet(false, true)) return
     Thread({
@@ -47,7 +58,8 @@ internal class PublicVoiceSession(
   private val autoRearm: Boolean,
   private val allowed: () -> Boolean,
   private val phase: (String) -> Unit,
-  private val ended: (String, Boolean) -> Unit
+  private val ended: (String, Boolean) -> Unit,
+  private val callRequested: () -> Unit
 ) {
   private val main = Handler(Looper.getMainLooper())
   private var closed = false
@@ -65,7 +77,7 @@ internal class PublicVoiceSession(
   private var connection: HttpsURLConnection? = null
 
   private fun live(g: Int) = !closed && g == generation && allowed()
-  fun start() {
+  fun start(initialCommand: String = "") {
     if (closed || !allowed()) { finish("Public voice unavailable."); return }
     phase("voice-starting")
     watch()
@@ -84,7 +96,8 @@ internal class PublicVoiceSession(
           if (status != TextToSpeech.SUCCESS || engine == null || voice == null ||
               runCatching { engine.setVoice(voice) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
             finish("Install an offline English text-to-speech voice, or use manual chat.")
-          } else speak("Yes, how can I help?", ::listen)
+          } else if (initialCommand.isNotEmpty()) heard(g, initialCommand)
+          else speak("Yes, how can I help?", ::listen)
         }
       }
       main.postDelayed({ if (live(g)) finish("Speech playback could not start.") }, 10_000L)
@@ -264,9 +277,14 @@ internal class PublicVoiceSession(
           if (!LockedCallPolicy.mayConfirm(prior, question, SystemClock.elapsedRealtime(), LockedCall.ready(context), contact)) {
             speak("Call confirmation expired or contact changed. Ask again.", ::listen)
           } else {
-            // No further microphone capture, AI request or auto-rearm after dialing.
+            // Release speech resources before dialing; the service may retain
+            // only the original timed lease while waiting for a real call to end.
+            releaseMic()
             val accepted = LockedCall.place(context, contact)
-            finish(if (accepted) "Call requested through Android. Wake listening stopped." else "Android could not request the call. Wake listening stopped.")
+            if (accepted && autoRearm) {
+              close(revoke = false)
+              callRequested()
+            } else finish(if (accepted) "Call requested through Android. Wake listening stopped." else "Android could not request the call. Wake listening stopped.")
           }
         } else {
           pendingCall = LockedCallPolicy.Pending(contact, SystemClock.elapsedRealtime() + LockedCallPolicy.CONFIRM_MS)

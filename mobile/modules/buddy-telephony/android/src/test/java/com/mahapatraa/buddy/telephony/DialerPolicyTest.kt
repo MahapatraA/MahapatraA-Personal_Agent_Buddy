@@ -12,6 +12,15 @@ class DialerPolicyTest {
       .forEach { assertNull(DialerPolicy.command(it)) }
   }
 
+  @Test fun automaticIncomingRequiresFullWakeAndExactAction() {
+    assertEquals("answer", DialerPolicy.automaticCommand("Hey Buddy, answer call."))
+    assertEquals("reject", DialerPolicy.automaticCommand("Hey Buddy decline the call"))
+    listOf("answer call", "Buddy answer call", "Hey Buddy answer", "Hey Buddy answer or reject call",
+      "Do not say Hey Buddy answer call", "Hey Buddy reject call and dial Maa").forEach {
+        assertNull(DialerPolicy.automaticCommand(it))
+      }
+  }
+
   @Test fun onlySafeDialPrefill() {
     assertEquals("+919999999999", DialerPolicy.number("+919999999999"))
     assertEquals("123", DialerPolicy.number("123"))

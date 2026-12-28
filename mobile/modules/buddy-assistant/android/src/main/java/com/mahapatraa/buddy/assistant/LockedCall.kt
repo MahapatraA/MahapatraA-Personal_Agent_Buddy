@@ -17,8 +17,12 @@ internal object LockedCall {
     context.getSystemService(TelecomManager::class.java) != null
   fun inCall(context: Context): Boolean = has(context, Manifest.permission.READ_PHONE_STATE) &&
     runCatching { context.getSystemService(TelecomManager::class.java)?.isInCall == true }.getOrDefault(true)
-  fun ready(context: Context) = supported(context) && has(context, Manifest.permission.READ_CONTACTS) &&
-    has(context, Manifest.permission.CALL_PHONE) && has(context, Manifest.permission.READ_PHONE_STATE) && !inCall(context)
+  fun state(context: Context): Boolean? =
+    if (!has(context, Manifest.permission.READ_PHONE_STATE)) null
+    else runCatching { context.getSystemService(TelecomManager::class.java)?.isInCall }.getOrNull()
+  fun authorized(context: Context) = supported(context) && has(context, Manifest.permission.READ_CONTACTS) &&
+    has(context, Manifest.permission.CALL_PHONE) && has(context, Manifest.permission.READ_PHONE_STATE)
+  fun ready(context: Context) = authorized(context) && state(context) == false
 
   fun resolve(context: Context, name: String): LockedCallPolicy.Contact? {
     if (!ready(context)) return null

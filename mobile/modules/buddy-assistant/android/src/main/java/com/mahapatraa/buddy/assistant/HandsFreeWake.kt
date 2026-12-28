@@ -204,6 +204,8 @@ class BuddyHandsFreeWakeService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var registered = false
   private var finishing = false
+  private var callPause: CallPausePolicy? = null
+  private var resettingCall = false
   private val power = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       if (current?.chargingOnly == true && !isPlugged(this@BuddyHandsFreeWakeService)) end("Charger disconnected.")
@@ -230,7 +232,7 @@ class BuddyHandsFreeWakeService : Service() {
       HandsFreeWake.channels(this)
       startForeground(HandsFreeWake.LISTENING_ID, foregroundNotification(session, false),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-      if (!allowed()) { end("Listening permission or device capability unavailable."); return START_NOT_STICKY }
+      if (!leaseAllowed() || LockedCall.inCall(this)) { end("Listening permission or device capability unavailable."); return START_NOT_STICKY }
       wakeLock = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Buddy:WakeSession")
       wakeLock?.acquire((session.until - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
       val filter = IntentFilter(Intent.ACTION_POWER_DISCONNECTED)
@@ -252,25 +254,77 @@ class BuddyHandsFreeWakeService : Service() {
     val pending = PendingIntent.getService(this, 4191, stop, PendingIntent.FLAG_IMMUTABLE)
     return Notification.Builder(this, HandsFreeWake.CHANNEL)
       .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Hey Buddy armed")
-      .setContentText(if (paused) "Listening paused while wake alert is open." else if (publicConversation != null) "Public voice session active. Tap Stop to end." else "On-device wake session active. Tap Stop to disarm.")
+      .setContentText(if (callPause != null) "Microphone off during phone call. Tap Stop to disarm." else if (paused) "Listening paused while wake alert is open." else if (publicConversation != null) "Public voice session active. Tap Stop to end." else "On-device wake session active. Tap Stop to disarm.")
       .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
       .addAction(Notification.Action.Builder(null, "Stop", pending).build()).build()
   }
   private fun showListeningState(session: HandsFreeWake.Session, paused: Boolean) {
     runCatching { HandsFreeWake.channels(this).notify(HandsFreeWake.LISTENING_ID, foregroundNotification(session, paused)) }
   }
-  private fun allowed(): Boolean {
+  private fun leaseAllowed(): Boolean {
     val active = current ?: return false
     return runCatching {
       !finishing && HandsFreeWake.session?.token == active.token &&
         HandsFreeWakePolicy.canListen(SystemClock.elapsedRealtime(), active.until, attempts, failures, active.chargingOnly, isPlugged(this), active.maxAttempts) &&
-        !LockedCall.inCall(this) && (active.publicVoice?.let { !PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) || LockedCall.ready(this) } ?: true) &&
+        (active.publicVoice?.let { !PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) || LockedCall.authorized(this) } ?: true) &&
         HandsFreeWake.microphone(this) && HandsFreeWake.notifications(this) && HandsFreeWake.supported(this)
     }.getOrDefault(false)
   }
+  private fun allowed(): Boolean {
+    if (callPause != null || !leaseAllowed()) return false
+    if (LockedCall.inCall(this)) {
+      pauseForCall(LockedCall.state(this) == true)
+      return false
+    }
+    return true
+  }
+  private fun canPause(active: HandsFreeWake.Session) = active.autoRearm &&
+    active.publicVoice?.let { PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) } == true
+  private fun pauseForCall(observedBusy: Boolean) {
+    val active = current ?: return
+    if (!canPause(active) || !leaseAllowed()) { end("Phone call active. Wake listening stopped."); return }
+    if (callPause != null) return
+    callPause = CallPausePolicy(SystemClock.elapsedRealtime(), observedBusy)
+    releaseRecognizer()
+    publicConversation?.close(revoke = false); publicConversation = null
+    HandsFreeWake.update(active.token, "voice-call-paused")
+    showListeningState(active, true)
+  }
   private fun monitorCall() {
     if (finishing) return
-    if (LockedCall.inCall(this)) { end("Phone call active. Wake listening stopped."); return }
+    val active = current ?: return
+    val pause = callPause
+    if (pause == null) {
+      if (LockedCall.inCall(this)) pauseForCall(LockedCall.state(this) == true)
+    } else {
+      when (pause.update(SystemClock.elapsedRealtime(), LockedCall.state(this), leaseAllowed())) {
+        CallPausePolicy.Result.STOP -> { end("Call ended without a verifiable rearm window, or authorization expired."); return }
+        CallPausePolicy.Result.WAIT -> {}
+        CallPausePolicy.Result.RESUME -> if (!resettingCall) {
+          resettingCall = true
+          val grant = active.publicVoice ?: run { end("Voice session unavailable."); return }
+          HandsFreeWake.update(active.token, "voice-resetting")
+          Thread({
+            val reset = runCatching { grant.resetAfterCall() }.getOrDefault(false)
+            handler.post {
+              if (finishing || callPause !== pause) return@post
+              resettingCall = false
+              if (!reset || !leaseAllowed()) { end("Could not rearm after call. Arm again manually."); return@post }
+              when (pause.update(SystemClock.elapsedRealtime(), LockedCall.state(this), leaseAllowed())) {
+                CallPausePolicy.Result.RESUME -> {
+                  callPause = null
+                  HandsFreeWake.update(active.token, "waiting")
+                  showListeningState(active, false)
+                  attempt()
+                }
+                CallPausePolicy.Result.STOP -> end("Call state or authorization unavailable.")
+                CallPausePolicy.Result.WAIT -> HandsFreeWake.update(active.token, "voice-call-paused")
+              }
+            }
+          }, "BuddyWakeCallReset").start()
+        }
+      }
+    }
     handler.postDelayed({ monitorCall() }, 500L)
   }
   private fun releaseRecognizer() {
@@ -280,7 +334,8 @@ class BuddyHandsFreeWakeService : Service() {
     runCatching { old?.cancel() }; runCatching { old?.destroy() }
   }
   private fun attempt() {
-    if (!allowed()) { end("Session ended or speech recognition unavailable. Use manual voice."); return }
+    if (finishing || callPause != null) return
+    if (!allowed()) { if (callPause == null) end("Session ended or speech recognition unavailable. Use manual voice."); return }
     val active = current ?: return
     releaseRecognizer()
     attempts++
@@ -296,15 +351,17 @@ class BuddyHandsFreeWakeService : Service() {
         }
       }, finished = { match ->
         if (g == generation && !finishing) {
-          if (match && allowed()) handleDetection(active)
+          if (match && allowed()) handleDetection(active, "")
           else if (!match) {
             // The worker has released its AudioRecord before this callback.
             tryOfflineModel = false
             if (HandsFreeWake.platformSupported(this)) retry(true)
             else end("Offline model could not listen. Check microphone permission or use manual voice.")
-          } else end("Wake session ended.")
+          } else if (callPause == null) end("Wake session ended.")
         }
-      })
+      }, unifiedWake = if (active.publicVoice != null) { command ->
+        if (g == generation && !finishing && allowed()) handleDetection(active, command)
+      } else null)
       offline = engine
       engine.start()
       handler.postDelayed({
@@ -339,8 +396,9 @@ class BuddyHandsFreeWakeService : Service() {
         override fun onResults(results: Bundle?) {
           if (g != generation || finishing) return
           // Final top hypothesis only; never forward other speech or alternatives.
-          val match = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(HandsFreeWakePolicy::matches) == true
-          if (match && allowed()) handleDetection(active) else retry(false)
+          val wake = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            ?.let { HandsFreeWakePolicy.wakeCommand(it, active.publicVoice != null) }
+          if (wake != null && allowed()) handleDetection(active, wake) else retry(false)
         }
       })
       engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -352,7 +410,7 @@ class BuddyHandsFreeWakeService : Service() {
       handler.postDelayed({ if (g == generation && !finishing) retry(true) }, 15_000L)
     } catch (_: Exception) { retry(true) }
   }
-  private fun handleDetection(active: HandsFreeWake.Session) {
+  private fun handleDetection(active: HandsFreeWake.Session, command: String) {
     releaseRecognizer()
     failures = 0
     if (active.publicVoice != null) {
@@ -365,11 +423,11 @@ class BuddyHandsFreeWakeService : Service() {
             HandsFreeWake.update(active.token, "waiting")
             showListeningState(active, false)
             handler.postDelayed({ if (!finishing) attempt() }, 750L)
-          } else end(reason)
-        })
+          } else if (callPause == null) end(reason)
+        }, callRequested = { pauseForCall(LockedCall.state(this) == true) })
       publicConversation = conversation
       showListeningState(active, false)
-      conversation.start()
+      conversation.start(command)
       return
     }
     if (!HandsFreeWake.detected(this, active)) {
@@ -385,10 +443,10 @@ class BuddyHandsFreeWakeService : Service() {
     }, HandsFreeWakePolicy.ENTRY_MS + 250L)
   }
   private fun retry(failure: Boolean) {
-    if (finishing) return
+    if (finishing || callPause != null) return
     releaseRecognizer()
     failures = if (failure) failures + 1 else 0
-    if (!allowed()) { end("Listening ended after timeout, repeated speech errors, or permission change."); return }
+    if (!allowed()) { if (callPause == null) end("Listening ended after timeout, repeated speech errors, or permission change."); return }
     current?.let { HandsFreeWake.update(it.token, "waiting") }
     handler.postDelayed({ attempt() }, HandsFreeWakePolicy.retryDelay(failures))
   }
