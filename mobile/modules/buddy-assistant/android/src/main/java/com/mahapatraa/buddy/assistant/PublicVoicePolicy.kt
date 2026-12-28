@@ -28,7 +28,8 @@ internal object PublicVoicePolicy {
     autoRearm && allowed && resetSucceeded
   const val WEB = 1
   const val CALENDAR = 2
-  fun validScopes(scopes: Int) = scopes in 0..3
+  const val CALL = 4
+  fun validScopes(scopes: Int) = scopes in 0..7
   fun hasScope(scopes: Int, scope: Int) = validScopes(scopes) && (scopes and scope) != 0
   private fun cleanCommand(text: String) = text.trim().replace(Regex("^(?:hey[ ,]+)?buddy[,: ]+", RegexOption.IGNORE_CASE), "").replace(Regex("[.!?]+$"), "").trim()
   fun confirmsEvent(text: String) = Regex("^(?:confirm(?: the)? event|yes confirm(?: the)? event)$", RegexOption.IGNORE_CASE).matches(cleanCommand(text))

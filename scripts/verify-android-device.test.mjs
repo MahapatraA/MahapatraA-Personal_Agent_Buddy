@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectBadging, inspectManifest, selectDevice, installedApkPath, sha256, assertInstalledMatches } from './verify-android-device.mjs';
 
-const permissions = ['RECORD_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'];
+const permissions = ['CALL_PHONE', 'READ_PHONE_STATE', 'READ_CONTACTS', 'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'];
 const badging = [
   "package: name='com.mahapatraa.buddy' versionCode='1' versionName='1.0.0'",
   "launchable-activity: name='com.mahapatraa.buddy.MainActivity'",
@@ -36,7 +36,7 @@ test('wrong version/package/debug permissions or incomplete build fail', () => {
     badging.replace('1.0.0', '0.9.0'),
     badging.replace('com.mahapatraa.buddy', 'com.other.app'),
     badging + '\napplication-debuggable',
-    badging + "\nuses-permission: name='android.permission.CALL_PHONE'",
+    badging + "\nuses-permission: name='android.permission.ANSWER_PHONE_CALLS'",
     badging.replace("uses-permission: name='android.permission.FOREGROUND_SERVICE_MICROPHONE'", ''),
   ]) assert.throws(() => inspectBadging(invalid, '1.0.0'));
 });

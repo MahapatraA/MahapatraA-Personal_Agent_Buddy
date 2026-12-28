@@ -30,7 +30,7 @@ export type AssistantStatus = { available: boolean; roleAvailable: boolean; role
 const unavailable: AssistantStatus = { available: false, roleAvailable: false, roleHeld: false, tilePromptAvailable: false, plugged: false, unlocked: false };
 const foreground = () => AppState.currentState === 'active';
 const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
-export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean; extended?: boolean; engine?: string; publicVoiceSupported?: boolean; persistentVoiceSupported?: boolean; lockedToolsSupported?: boolean; autoRearm?: boolean; manufacturer?: string; batterySaver?: boolean; batteryUnrestricted?: boolean };
+export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean; extended?: boolean; engine?: string; publicVoiceSupported?: boolean; persistentVoiceSupported?: boolean; lockedToolsSupported?: boolean; lockedCallsSupported?: boolean; autoRearm?: boolean; manufacturer?: string; batterySaver?: boolean; batteryUnrestricted?: boolean };
 export const assistantNative = {
   async wakeStatus(owner: string): Promise<WakeStatus | null> {
     try {

@@ -78,7 +78,7 @@ internal object HandsFreeWake {
   fun status(context: Context, owner: String): Map<String, Any> {
     val own = session?.takeIf { it.owner == owner }
     val power = context.getSystemService(PowerManager::class.java)
-    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
+    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "lockedCallsSupported" to (supported(context) && LockedCall.supported(context)), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
       "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
@@ -111,7 +111,7 @@ internal object HandsFreeWake {
     if (current.owner.isBlank() || current.owner.length > 128 || current.language !in setOf("en-IN", "en-US", "en-GB") ||
       current.until <= SystemClock.elapsedRealtime() ||
       !unlocked(activity) || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed ||
-      !supported(activity) || !microphone(activity) || !notifications(activity) ||
+      !supported(activity) || LockedCall.inCall(activity) || !microphone(activity) || !notifications(activity) ||
       (current.chargingOnly && !isPlugged(activity)) || microphoneBusy) return false
     clearInvitation(activity)
     session = current
@@ -241,6 +241,7 @@ class BuddyHandsFreeWakeService : Service() {
       }
       registered = true
       handler.postDelayed({ end("Wake-word session expired.") }, (session.until - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+      monitorCall()
       attempt()
     } catch (_: Exception) { end("Android could not start on-device listening.") }
     return START_NOT_STICKY
@@ -263,8 +264,14 @@ class BuddyHandsFreeWakeService : Service() {
     return runCatching {
       !finishing && HandsFreeWake.session?.token == active.token &&
         HandsFreeWakePolicy.canListen(SystemClock.elapsedRealtime(), active.until, attempts, failures, active.chargingOnly, isPlugged(this), active.maxAttempts) &&
+        !LockedCall.inCall(this) && (active.publicVoice?.let { !PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) || LockedCall.ready(this) } ?: true) &&
         HandsFreeWake.microphone(this) && HandsFreeWake.notifications(this) && HandsFreeWake.supported(this)
     }.getOrDefault(false)
+  }
+  private fun monitorCall() {
+    if (finishing) return
+    if (LockedCall.inCall(this)) { end("Phone call active. Wake listening stopped."); return }
+    handler.postDelayed({ monitorCall() }, 500L)
   }
   private fun releaseRecognizer() {
     generation++

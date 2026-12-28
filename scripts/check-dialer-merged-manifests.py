@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PREFIX = "com.mahapatraa.buddy.telephony."
-RELEASE_FORBIDDEN = {"CALL_PHONE", "READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "READ_CALL_LOG", "WRITE_CALL_LOG"}
+RELEASE_FORBIDDEN = {"ANSWER_PHONE_CALLS", "READ_CALL_LOG", "WRITE_CALL_LOG"}
 PREVIEW_REQUIRED = {"CALL_PHONE", "READ_PHONE_STATE", "POST_NOTIFICATIONS", "USE_FULL_SCREEN_INTENT"}
 
 def attr(node, name):
@@ -35,6 +35,7 @@ def check_variant(root, variant, preview=False):
         assert not missing, f"Preview missing permissions: {sorted(missing)}"
     else:
         assert dialer is None and call_ui is None and actions is None, f"{variant} exposes dialer components without preview"
+        assert {"android.permission.CALL_PHONE", "android.permission.READ_PHONE_STATE", "android.permission.READ_CONTACTS"} <= permissions, "Missing optional outgoing call permissions"
         unexpected = {"android.permission." + p for p in RELEASE_FORBIDDEN} & permissions
         assert not unexpected, f"{variant} has phone-preview permissions: {sorted(unexpected)}"
         # M31.1 is a user-opted-in briefing alarm, not a release phone/dialer preview.

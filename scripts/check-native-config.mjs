@@ -17,7 +17,8 @@ try {
   if (ios?.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false || Object.keys(ios.NSAppTransportSecurity.NSExceptionDomains ?? {}).length) throw Error('Unexpected iOS transport exceptions.');
   if (!ios.NSMicrophoneUsageDescription || !ios.NSSpeechRecognitionUsageDescription || !permissions.includes('android.permission.RECORD_AUDIO')) throw Error('Missing native voice permission metadata.');
   if (!permissions.includes('android.permission.READ_CONTACTS')) throw Error('Missing Android contact lookup permission.');
-  if (['CALL_PHONE', 'ANSWER_PHONE_CALLS', 'READ_CALL_LOG', 'WRITE_CALL_LOG'].some(name => permissions.includes('android.permission.' + name))) throw Error('Unexpected direct call or call log permission.');
+  if (!['CALL_PHONE', 'READ_PHONE_STATE'].every(name => permissions.includes('android.permission.' + name))) throw Error('Missing opted-in locked outgoing call permissions.');
+  if (['ANSWER_PHONE_CALLS', 'READ_CALL_LOG', 'WRITE_CALL_LOG'].some(name => permissions.includes('android.permission.' + name))) throw Error('Unexpected incoming-call or call log permission.');
   if (android?.application?.[0]?.$?.['android:allowBackup'] !== 'false') throw Error('Android backups must be disabled.');
   const mainActivity = android?.application?.[0]?.activity?.find(activity => activity.$?.['android:name'] === '.MainActivity');
   if (mainActivity?.$?.['android:windowSoftInputMode'] !== 'adjustResize') throw Error('Android chat requires keyboard resize.');
