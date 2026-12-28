@@ -109,3 +109,7 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 - Add bounded inbox sender/subject filters, yesterday/rolling seven-day windows, and action, deadline, reply, interview, assessment, offer, finance and importance focus.
 - Preserve filters in contextual refinements, validate Gmail candidates locally, and extract literal action/timing evidence before ranking highlights.
 - Surface action cues in written and spoken opted-in briefings without new OAuth scopes, model disclosure, or automatic writes.
+
+### F5 — Natural Calendar scheduling
+- Resolve supported relative days, weekdays, explicit named dates, spoken times and fractional duration/reminder phrases through shared validated Calendar parsing.
+- Reuse bounded multi-turn drafts and approval-controlled chat/locked voice, with exact timezone-aware reminder previews, no inferred missing date or time, and no new permissions. Clarify unsupported or ambiguous inputs and test rollover, DST, consent and mixed requests.

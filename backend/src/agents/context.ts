@@ -3,7 +3,7 @@ import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
 import { commandText, naturalReadIntent } from './natural-intent';
 import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
-import { orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
+import { orphanEventDateTime, orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
 import { recoverSemanticRead } from './semantic-intent';
 import { freshnessCandidate, publicQuery } from '../integrations/web-search/command';
 
@@ -153,8 +153,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
   }
   // A stray reminder/time fragment after a completed or expired local event
   // must not enter the general model (which can propose generic reminders).
-  const fragment = normalized(message);
-  if (direct.kind === 'chat' && ((precedingLocal && /^(?:at \d|(?:today|tomorrow|\d{4}-\d{2}-\d{2}) at )/i.test(fragment)) ||
+  if (direct.kind === 'chat' && ((precedingLocal && orphanEventDateTime(message)) ||
       orphanEventOffset(message)))
     return { plan: missing() };
   return { plan: resolve(message, prior, precedingLocal) };

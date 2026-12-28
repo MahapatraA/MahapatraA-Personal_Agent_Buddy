@@ -43,7 +43,8 @@ internal object PublicVoicePolicy {
     val generic = Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:i want to )?schedule (?:an? |the )?(?:generic )?reminder\\b", RegexOption.IGNORE_CASE)
     val number = "(?:[0-9]{1,5}|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)"
     val units = "(?:minutes?|mins?|hours?|hrs?)"
-    val fragment = Regex("^remind me (?:before $number $units|$number $units(?: before)?)$", RegexOption.IGNORE_CASE)
+    val amount = "(?:$number $units|half an hour|an hour(?: and a half)?|one and a half hours?|(?:a|one) quarter of an hour)"
+    val fragment = Regex("^remind me (?:before $amount|$amount(?: before(?: (?:it|the event) starts)?| earlier| prior)?|at (?:the )?(?:event )?start time|at the time of (?:the )?event|when (?:the )?event starts)$", RegexOption.IGNORE_CASE)
     return confirmsEvent(text) || Regex("^(?:cancel(?: the)? event|no|cancel|do not create(?: the)? event)$", RegexOption.IGNORE_CASE).matches(clean) ||
       (partial.containsMatchIn(clean) && !generic.containsMatchIn(clean)) || fragment.matches(clean) ||
       (event.containsMatchIn(clean) && Regex("\\b(?:remind me|calendar event)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean))

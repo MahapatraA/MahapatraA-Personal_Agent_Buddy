@@ -165,3 +165,14 @@ describe('same-conversation contextual task planning', () => {
     expect(planMarker(planWithContext('Same jobs in Pune', [], now))).toBe('agent');
   });
 });
+
+it('F5 keeps natural date/time followups bound to an active draft only', () => {
+  const prior = [turn('Schedule interview', 'agent'), turn('Next Friday', 'agent'), turn('At ten in the morning', 'agent')];
+  const plan = planWithContext('Half an hour before', prior, now);
+  expect(plan).toEqual({ kind: 'single', command: { kind: 'calendar', draftDayEnteredAt: +now,
+    eventRequest: 'Schedule a calendar event called interview next friday at 10 am remind me 30 minutes before' } });
+  const completed = [...prior, turn('Half an hour before', 'calendar')];
+  expect(planWithContext('Next Monday at noon', completed, now).kind).toBe('clarify');
+  expect(planWithContext('Half an hour before', completed, now).kind).toBe('clarify');
+  expect(planWithContext('Remind me in 20 minutes', prior, now).kind).toBe('single');
+});

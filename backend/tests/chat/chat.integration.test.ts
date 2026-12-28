@@ -334,6 +334,31 @@ describe('M5 chat and conversations', () => {
     expect(propose).toHaveBeenCalledOnce();
   });
 
+  it('F5 resolves spoken relative dates with fresh consent and proposes the exact event only', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const calendar = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, writeAccess: true }), list: vi.fn() };
+    const propose = vi.fn().mockResolvedValue(undefined);
+    const now = new Date(), connectionId = randomUUID();
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ calendar, approvals: { propose },
+      now: () => now, connection: async () => connectionId })));
+    const a = await account(app), id = await conversation(app, a.auth);
+    const phrase = 'My interview is in two days at ten in the morning for an hour, remind me half an hour before';
+    const send = (allowActions: boolean) => request(app).post('/api/chat').set('Authorization', a.auth)
+      .send({ ...payload(id, phrase), allowActions, deviceTimezone: 'Asia/Kolkata' }).expect(200);
+    expect((await send(false)).body.message.content).toContain('Enable action proposals');
+    expect(propose).not.toHaveBeenCalled();
+    const response = await send(true);
+    const day = new Date(+now + 330 * 60000 + 2 * 86400000).toISOString().slice(0, 10);
+    expect(response.body.run).toMatchObject({ localCommand: 'calendar', providerCalls: 0, toolCalls: 1 });
+    expect(response.body.message.content).toContain('No event has been created');
+    expect(propose).toHaveBeenCalledExactlyOnceWith(a.userId, response.body.run.id, 'calendar-event', 'calendar_create', {
+      title: 'interview', start: day + 'T04:30:00.000Z', end: day + 'T05:30:00.000Z', timezone: 'Asia/Kolkata',
+      reminderMinutes: 30, connectionId
+    });
+    expect(calendar.list).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it('runs private Gmail digest only for the owner and never forwards a local email turn to the model', async () => {
     const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
     const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, email: 'secondary@example.test' }) };

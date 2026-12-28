@@ -67,7 +67,7 @@ describe('locked tool execution', () => {
     expect(parseLockedEvent('Schedule coding test tomorrow at six thirty pm and remind me twenty minutes before', now, zone, connectionId)).toMatchObject({ start: '2026-12-29T13:00:00.000Z', reminderMinutes: 20 });
     expect(parseLockedEvent('Schedule interview on 3 January 2027 at 10 am remind me 15 minutes before', now, zone, connectionId)?.start).toBe('2027-01-03T04:30:00.000Z');
     for (const text of ['schedule interview tomorrow at 10 remind me 15 minutes before','schedule interview at 10 am remind me 15 minutes before',
-      'schedule interview next Tuesday at 10 am remind me 15 minutes before','schedule interview yesterday at 10 am remind me 15 minutes before',
+      'schedule interview yesterday at 10 am remind me 15 minutes before',
       'schedule interview tomorrow at 10 am','schedule interview tomorrow at 10 am invite others remind me 15 minutes before'])
       expect(parseLockedEvent(text, now, zone, connectionId), text).toBeNull();
     expect(parseLockedEvent('schedule interview 2027-03-14 at 2:30 am remind me 15 minutes before', now, 'America/New_York', connectionId)).toBeNull();
@@ -231,4 +231,25 @@ describe('locked tool execution', () => {
     expect(f.previewVoice).not.toHaveBeenCalled();
     expect(f.generate).not.toHaveBeenCalled();
   });
+});
+
+it('F5 previews natural weekday/time/reminder slots and creates an alarm only after matching consent', async () => {
+  const f = fixture();
+  expect((await f.ask('Schedule my interview for next Friday')).reply).toContain('exact start time');
+  expect((await f.ask('At ten in the morning')).reply).toContain('How many minutes');
+  const preview = await f.ask('Remind me half an hour before');
+  expect(preview).toMatchObject({ confirmationRequired: true, reply: expect.stringContaining('09:30') });
+  expect(f.generate).not.toHaveBeenCalled();
+  expect(f.createVoice).not.toHaveBeenCalled();
+  expect((await f.ask('confirm event')).alarm).toEqual({ eventId: 'abc123',
+    start: Date.parse('2027-01-08T04:30:00Z'), at: Date.parse('2027-01-08T04:00:00Z') });
+  expect(f.createVoice).toHaveBeenCalledOnce();
+  expect((await f.ask('confirm event')).alarm).toBeUndefined();
+  const disabled = fixture(false);
+  expect((await disabled.ask('Schedule interview next Friday at noon remind me half an hour before')).confirmationRequired).toBeUndefined();
+  expect(disabled.previewVoice).not.toHaveBeenCalled();
+  expect(disabled.createVoice).not.toHaveBeenCalled();
+  const mixed = fixture();
+  expect((await mixed.ask('Schedule interview next Friday at noon remind me half an hour before and send email')).confirmationRequired).toBeUndefined();
+  expect(mixed.previewVoice).not.toHaveBeenCalled();
 });

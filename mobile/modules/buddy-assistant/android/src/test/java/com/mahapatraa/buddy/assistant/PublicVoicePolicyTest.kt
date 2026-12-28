@@ -43,7 +43,8 @@ class PublicVoicePolicyTest {
 
   @Test fun scopedCalendarClarificationPassesOnlyIntendedPartialCommands() {
     for (command in listOf("Schedule my interview", "Schedule interview tomorrow", "Create an event", "Arrange an interview",
-      "Remind me fifteen minutes before", "Remind me 15 minutes", "Remind me before 2 hours"))
+      "Remind me fifteen minutes before", "Remind me 15 minutes", "Remind me before 2 hours", "Remind me half an hour before", "Remind me at the start time",
+      "My interview is next Friday at noon remind me half an hour before"))
       assertTrue(command, PublicVoicePolicy.calendarUtterance(command))
     for (command in listOf("Schedule a reminder in 15 minutes", "Set alarm for 10 am", "Remind me in 20 minutes",
       "Remind me to send email", "Read my calendar", "Call Maa", "Send an email"))
