@@ -1,5 +1,7 @@
 package com.mahapatraa.buddy.telephony
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -48,6 +50,36 @@ internal object IncomingCallControl {
       activity.hasWindowFocus() &&
       activity.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
 
+  // Explicit process-local test consent only. No persistence, boot start or
+  // ability to enable from a locked call screen or a model response.
+  private var autoVoiceUntil = 0L
+  fun automaticEnabled(context: Context): Boolean {
+    if (!roleHeld(context) || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
+      context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+      autoVoiceUntil = 0L
+      return false
+    }
+    return SystemClock.elapsedRealtime() < autoVoiceUntil
+  }
+  fun setAutomaticVoice(activity: Activity, enabled: Boolean): Boolean {
+    if (!enabled) { autoVoiceUntil = 0L; service?.cancel(); return true }
+    if (!foreground(activity) || !roleHeld(activity) || Build.VERSION.SDK_INT < 31 ||
+      activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
+      activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED ||
+      !BuddyCallNotifications.ready(activity)) return false
+    autoVoiceUntil = SystemClock.elapsedRealtime() + 15 * 60_000L
+    return true
+  }
+  fun automaticForeground(activity: Activity?): Boolean =
+    activity is BuddyCallActivity && !activity.isFinishing && !activity.isDestroyed &&
+      activity.hasWindowFocus() && automaticEnabled(activity) && BuddyCallNotifications.ready(activity)
+  fun beginAutomatic(activity: Activity?): Map<String, Any>? =
+    if (automaticForeground(activity)) service?.beginAutomatic() else null
+  fun performAutomatic(activity: Activity?, token: String, action: String): String {
+    if (!automaticForeground(activity)) { service?.cancel(token); return "unavailable" }
+    return service?.perform(token, action) ?: "unavailable"
+  }
+
   fun status(activity: Activity?): String = when {
     Build.VERSION.SDK_INT < 29 -> "unavailable"
     !DIALER_UI_READY -> "integrationPending"
@@ -76,6 +108,7 @@ class BuddyInCallService : InCallService() {
   private var grant: Grant? = null
   private val callbacks = IdentityHashMap<Call, Call.Callback>()
   private val attempted = IdentityHashMap<Call, Boolean>()
+  private val automaticAttempted = IdentityHashMap<Call, Boolean>()
   private val ids = IdentityHashMap<Call, Int>()
   private val ringingRequests = IdentityHashMap<Call, Long>()
   private val listeners = linkedSetOf<() -> Unit>()
@@ -312,6 +345,7 @@ class BuddyInCallService : InCallService() {
     missedCalls.remove(call)
     callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
     attempted.remove(call)
+    automaticAttempted.remove(call)
     ringingRequests.remove(call)
     ids.remove(call)
     super.onCallRemoved(call)
@@ -328,6 +362,7 @@ class BuddyInCallService : InCallService() {
     callbacks.forEach { (call, callback) -> runCatching { call.unregisterCallback(callback) } }
     callbacks.clear()
     attempted.clear()
+    automaticAttempted.clear()
     ringingRequests.clear()
     ids.clear()
     if (DIALER_UI_READY && IncomingCallControl.service === this) runCatching {
@@ -358,6 +393,13 @@ class BuddyInCallService : InCallService() {
         !d.hasProperty(Call.Details.PROPERTY_NETWORK_IDENTIFIED_EMERGENCY_CALL) &&
         !d.hasProperty(Call.Details.PROPERTY_CONFERENCE)
     }
+  }
+
+  internal fun canBeginAutomatic(): Boolean = eligible()?.let { !automaticAttempted.containsKey(it) } == true
+  internal fun beginAutomatic(): Map<String, Any>? {
+    val call = eligible() ?: return null
+    if (automaticAttempted.put(call, true) != null) return null
+    return begin()
   }
 
   internal fun begin(): Map<String, Any>? {

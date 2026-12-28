@@ -13,6 +13,31 @@ class HandsFreeWakePolicyTest {
     assertFalse(HandsFreeWakePolicy.matches(""))
   }
 
+  @Test fun unifiedCommandsOnlyInPublicVoiceWithExactPrefix() {
+    assertEquals("", HandsFreeWakePolicy.wakeCommand("Hey Buddy!", true))
+    assertEquals("Call Maa", HandsFreeWakePolicy.wakeCommand("Hey Buddy, Call Maa", true))
+    assertEquals("schedule an interview tomorrow", HandsFreeWakePolicy.wakeCommand("hey buddy schedule an interview tomorrow", true))
+    assertNull(HandsFreeWakePolicy.wakeCommand("hey buddy call Maa", false))
+    assertNull(HandsFreeWakePolicy.wakeCommand("say hey buddy call Maa", true))
+    assertNull(HandsFreeWakePolicy.wakeCommand("hey buddyx call Maa", true))
+    assertNull(HandsFreeWakePolicy.wakeCommand("hey buddy [unk]", true))
+    assertNull(HandsFreeWakePolicy.wakeCommand("hey buddy " + "x".repeat(351), true))
+  }
+
+  @Test fun callPauseNeedsObservedBusyStableIdleAndOriginalConsent() {
+    val paused = CallPausePolicy(0L, false)
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(1_000, false, true))
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(2_000, true, true))
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(3_000, false, true))
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(4_999, false, true))
+    assertEquals(CallPausePolicy.Result.RESUME, paused.update(5_000, false, true))
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(5_001, true, true))
+    assertEquals(CallPausePolicy.Result.WAIT, paused.update(5_002, false, true))
+    assertEquals(CallPausePolicy.Result.STOP, paused.update(6_000, null, true))
+    assertEquals(CallPausePolicy.Result.STOP, paused.update(7_000, false, false))
+    assertEquals(CallPausePolicy.Result.STOP, CallPausePolicy(0L, false).update(20_000, false, true))
+  }
+
   @Test fun offlineWakeRequiresExactConfidentWords() {
     assertTrue(HandsFreeWakePolicy.confidentWord(0, "hey", 0.85))
     assertTrue(HandsFreeWakePolicy.confidentWord(1, "buddy", 1.0))

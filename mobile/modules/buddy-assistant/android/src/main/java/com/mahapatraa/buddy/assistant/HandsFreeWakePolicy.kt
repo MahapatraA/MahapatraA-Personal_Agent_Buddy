@@ -15,6 +15,15 @@ internal object HandsFreeWakePolicy {
   fun matches(text: String): Boolean =
     text.lowercase(Locale.ROOT).trim().replace(Regex("[.!?,]+$"), "")
       .replace(Regex("\\s+"), " ").trim() == "hey buddy"
+  /** Null = no wake; empty = standalone wake; otherwise a bounded, local final command. */
+  fun wakeCommand(text: String, unified: Boolean): String? {
+    if (matches(text)) return ""
+    if (!unified || text.length > 370 || text.any { it.isISOControl() }) return null
+    val command = Regex("^hey\\s+buddy(?:[,:]\\s*|\\s+)(.+)$", RegexOption.IGNORE_CASE)
+      .matchEntire(text.trim())?.groupValues?.get(1)?.trim() ?: return null
+    return command.takeIf { it.length in 1..350 && it.first().isLetterOrDigit() && "[unk]" !in it.lowercase(Locale.ROOT) }
+  }
+
   fun confidentWord(index: Int, word: String, confidence: Double): Boolean =
     word == listOf("hey", "buddy").getOrNull(index) && confidence in 0.85..1.0
   fun canListen(now: Long, until: Long, attempts: Int, failures: Int, chargingOnly: Boolean, plugged: Boolean, maxAttempts: Int = MAX_ATTEMPTS) =
@@ -32,5 +41,24 @@ internal class WakeVoiceEntryLease {
     val valid = owner == account && now < until && unlocked
     clear()
     return valid
+  }
+}
+
+/** Wait for a real call to be observed, then a stable idle period. Unknown state
+ * or missing call observation must never cause microphone reactivation. */
+internal class CallPausePolicy(private val started: Long, observedBusy: Boolean) {
+  enum class Result { WAIT, RESUME, STOP }
+  private var sawBusy = observedBusy
+  private var idleSince: Long? = null
+  fun update(now: Long, busy: Boolean?, authorized: Boolean): Result {
+    if (!authorized || busy == null) return Result.STOP
+    if (busy) {
+      sawBusy = true
+      idleSince = null
+      return Result.WAIT
+    }
+    if (!sawBusy) return if (now - started >= 20_000L) Result.STOP else Result.WAIT
+    val since = idleSince ?: now.also { idleSince = it }
+    return if (now - since >= 2_000L) Result.RESUME else Result.WAIT
   }
 }

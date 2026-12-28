@@ -1,4 +1,4 @@
-# M32.2–M32.5 — Optional locked-screen voice and authorized tools
+# M32.2–M32.6 — Optional locked-screen voice and authorized tools
 
 ## Try on an Android device
 
@@ -13,8 +13,8 @@ recommended; a compatible Android on-device speech recognizer is the fallback.
 2. Choose charging-only or battery/charger operation. Enable **Locked public
    voice** and arm Hey Buddy while the app is unlocked. Accept the explicit
    consent prompt and grant microphone/notification permissions.
-3. Wait until Listening, lock the screen, say "Hey Buddy" alone, then wait
-   for the spoken greeting.
+3. Wait until Listening, lock the screen, say "Hey Buddy, what is the Taj Mahal?"
+   or say "Hey Buddy" alone and wait for the spoken greeting.
 4. Ask "What is the Taj Mahal?" Follow with "Who built it?" The app listens
    again after speaking, without opening an activity or dismissing keyguard.
 5. For automatic rearming, enable **Automatically rearm** before arming.
@@ -118,8 +118,8 @@ scope, stop the session and arm again without it.
   **Locked phone calls**, then arm. Android requests Contacts, Phone (direct
   calling) and phone-state access only for this optional scope. Decline or
   turn this scope off to retain manual chat and other voice tools.
-- Lock the device, say "Hey Buddy" by itself, wait for the greeting, then say
-  "Call Maa" (the exact name saved in Contacts). Buddy asks for confirmation
+- Lock the device, say "Hey Buddy, call Maa" (or say the wake phrase
+  and then "Call Maa") (the exact name saved in Contacts). Buddy asks for confirmation
   with the last four digits. Say **confirm call** within 60 seconds, or
   **cancel call**. Silence, any intervening command, expiry, account change,
   permission loss or stopping the wake session invalidates the preview.
@@ -133,9 +133,10 @@ scope, stop the session and arm again without it.
 - Android Telecom handles the confirmed outgoing request and retains control
   of the existing Phone app, SIM choice, lock screen, carrier and call UI.
   Buddy does not promise that a submitted call connected. The wake microphone
-  session stops after a call request (including failed submission), and when
-  an active/ringing call is detected with phone-state permission. Arm again
-  manually after the call. No automatic callback, retry, or redial.
+  capture stops after a call request and when an active/ringing call is
+  detected with phone-state permission. If Automatically rearm is off,
+  rearm manually; if it is on see M32.6. Failed requests disarm. No
+  automatic callback, retry, or redial.
 - This mode is not speaker authentication: anyone nearby can request and
   confirm a call. Carrier charges may apply; enable only in a trusted setting.
   Use the system Phone app for emergencies. Incoming answer/reject remains
@@ -143,8 +144,48 @@ scope, stop the session and arm again without it.
   it passes physical-device acceptance. Do not change the default Phone app
   just to use outgoing locked calls.
 
+## M32.6: single-utterance wake and call-aware rearming
+
+- Locked public voice now accepts one final utterance starting with the
+  exact wake phrase ("Hey Buddy, call Maa", "Hey Buddy, what is the Taj Mahal?",
+  "Hey Buddy, schedule interview tomorrow at 10 AM remind me 15 minutes before").
+  Standalone wake still works. Basic wake-only mode remains exact-phrase-only.
+  The full local recognizer in public voice mode discards non-prefixed speech;
+  Vosk requires confident wake words and Android uses the final top hypothesis.
+  No partial speech is used. Commands pass the same scope and confirmation gates.
+- Enable both **Locked phone calls** and **Automatically rearm**. After a
+  confirmed outgoing call request or detected incoming/ongoing call, the
+  microphone and TTS stop and the visible foreground service keeps only the
+  original lease. A genuine busy state must be observed, followed by two
+  seconds of stable idle. If busy is not observed within 20 seconds after
+  placement, phone state is unknown, or authority is lost, disarm. Reset
+  server conversation context before resuming. No stored contact/confirmation,
+  extra token, renewed deadline, or automatic redial. A failed reset disarms.
+- Returning to Buddy, expiry, Stop, loss of permissions, process death,
+  and unplugging in charging-only mode still disarm. Android may suspend
+  or deny capture; manual arming remains the fallback. This does not create
+  a new background microphone service after a call.
+- **Incoming voice on isolated developer preview only:** select Buddy as
+  the default Phone app using the existing test-device instructions.
+  From its unlocked keypad enable hands-free incoming commands for 15 minutes
+  and grant microphone and phone-state permissions. On the visible ringing
+  call screen, wait for listening, then say "Hey Buddy, answer call" or
+  "Hey Buddy, reject call". One bounded capture per eligible sole incoming
+  audio call; conflicting/invalid hypotheses, focus loss, stale call grants,
+  denial and expiry take no action. There is no capture after answer, no
+  background call recording, no caller identity transfer and no automatic
+  role selection. Anyone nearby can speak the command. Restore the original
+  Phone app after an isolated test. Release still uses the existing Phone app.
+
 ## Acceptance tests (pending on physical device)
 
+- Try single-utterance commands, bare wake, speech without the wake prefix,
+  cancellation, and denied Calendar/phone scopes using both recognition engines.
+- With auto-rearm enabled, verify actual outgoing and incoming calls, busy-to-idle
+  transition, a second call during recovery, SIM chooser cancellation, unknown
+  call state, lease expiry, charger loss, Stop, and reset network failure. Verify
+  no assistant microphone capture while paused. Test automatic ringing voice
+  only in debug preview with a consenting caller (including ambiguous commands).
 - With a consenting test contact and Android Phone app unchanged, verify
   permission denial, wake while locked, exact name, confirmation, cancellation,
   expiry, changed contacts, multiple numbers, no match, and a successful

@@ -34,6 +34,10 @@ class BuddyCallActivity : Activity() {
   private var voiceToken: String? = null
   private var statusMessage = ""
   private val main = Handler(Looper.getMainLooper())
+  private val autoStart = Runnable {
+    if (voiceToken == null && IncomingCallControl.automaticForeground(this) && service?.canBeginAutomatic() == true)
+      startVoice(automatic = true)
+  }
   private val expiry = Runnable {
     stopVoice(); statusMessage = "Voice command expired. Use touch controls."; render()
   }
@@ -73,12 +77,14 @@ class BuddyCallActivity : Activity() {
   }
 
   override fun onPause() {
+    main.removeCallbacks(autoStart)
     stopVoice(); unsubscribe?.invoke(); unsubscribe = null
     unsubscribeService?.invoke(); unsubscribeService = null; service = null
     super.onPause()
   }
 
   override fun onDestroy() {
+    main.removeCallbacks(autoStart)
     stopVoice(); unsubscribe?.invoke(); unsubscribe = null; service = null
     unsubscribeService?.invoke(); unsubscribeService = null
     super.onDestroy()
@@ -86,6 +92,7 @@ class BuddyCallActivity : Activity() {
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) main.removeCallbacks(autoStart)
     if (!hasFocus && voiceToken != null) { stopVoice(); statusMessage = "Voice command cancelled." }
     if (hasFocus && ::body.isInitialized) render()
   }
@@ -150,9 +157,16 @@ class BuddyCallActivity : Activity() {
         Call.STATE_RINGING -> {
           button("Answer audio") { touch(id, "answer") }
           button("Decline") { touch(id, "reject") }
-          if (service?.eligible() === call && Build.VERSION.SDK_INT >= 31 && !locked) {
-            if (voiceToken == null) button("Speak answer or decline") { startVoice() }
-            else button("Cancel voice command") { stopVoice(); statusMessage = "Voice command cancelled."; render() }
+          if (service?.eligible() === call && Build.VERSION.SDK_INT >= 31) {
+            if (voiceToken != null) button("Cancel voice command") { stopVoice(); statusMessage = "Voice command cancelled."; render() }
+            else if (!locked) button("Speak answer or decline") { startVoice() }
+            else label("Use touch controls if voice is unavailable.")
+            if (voiceToken == null && IncomingCallControl.automaticForeground(this) && service?.canBeginAutomatic() == true &&
+              runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
+              main.removeCallbacks(autoStart)
+              main.postDelayed(autoStart, 1_500L) // let the wake service release its microphone
+              label("Hands-free incoming voice enabled. Wait for listening.")
+            }
           } else label("Use touch controls for this call.")
         }
         Call.STATE_ACTIVE -> {
@@ -223,16 +237,19 @@ class BuddyCallActivity : Activity() {
     render()
   }
 
-  private fun startVoice() {
-    if (voiceToken != null || Build.VERSION.SDK_INT < 31 || !IncomingCallControl.foreground(this)) return
-    if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+  private fun startVoice(automatic: Boolean = false) {
+    main.removeCallbacks(autoStart)
+    if (voiceToken != null || Build.VERSION.SDK_INT < 31 ||
+      !(if (automatic) IncomingCallControl.automaticForeground(this) else IncomingCallControl.foreground(this))) return
+    if (!runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
+      if (automatic) IncomingCallControl.beginAutomatic(this)?.get("token")?.let { IncomingCallControl.cancel(it as? String) }
       statusMessage = "On-device recognition unavailable. Use touch controls."; render(); return
     }
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2860)
+      if (!automatic) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2860)
       statusMessage = "Grant microphone access, then tap again."; render(); return
     }
-    val token = IncomingCallControl.begin(this)?.get("token") as? String ?: return
+    val token = (if (automatic) IncomingCallControl.beginAutomatic(this) else IncomingCallControl.begin(this))?.get("token") as? String ?: return
     voiceToken = token
     try {
       val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
@@ -253,10 +270,14 @@ class BuddyCallActivity : Activity() {
           if (voiceToken != token) return
           // Every returned hypothesis must parse to the same exact command.
           val hypotheses = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-          val commands = hypotheses.map(DialerPolicy::command)
+          val commands = hypotheses.map { if (automatic) DialerPolicy.automaticCommand(it) else DialerPolicy.command(it) }
           val action = commands.firstOrNull()?.takeIf { candidate -> commands.all { it == candidate } }
-          val outcome = if (action != null && IncomingCallControl.foreground(this@BuddyCallActivity))
-            IncomingCallControl.perform(this@BuddyCallActivity, token, action) else "stale"
+          val outcome = if (action == null) "stale"
+            else if (automatic && IncomingCallControl.automaticForeground(this@BuddyCallActivity))
+              IncomingCallControl.performAutomatic(this@BuddyCallActivity, token, action)
+            else if (!automatic && IncomingCallControl.foreground(this@BuddyCallActivity))
+              IncomingCallControl.perform(this@BuddyCallActivity, token, action)
+            else "stale"
           stopVoice()
           statusMessage = when (outcome) {
             "requested" -> "Request sent to Android. Check call state."
@@ -266,11 +287,13 @@ class BuddyCallActivity : Activity() {
           render()
         }
       })
-      statusMessage = "Say exactly: Buddy, answer call or Buddy, reject call."
+      statusMessage = if (automatic) "Listening: Hey Buddy, answer call or Hey Buddy, reject call."
+        else "Say exactly: Buddy, answer call or Buddy, reject call."
       main.postDelayed(expiry, 12_000L)
       recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
       })
@@ -284,6 +307,7 @@ class BuddyCallActivity : Activity() {
     val token = voiceToken
     voiceToken = null
     main.removeCallbacks(expiry)
+    main.removeCallbacks(autoStart)
     if (token != null) IncomingCallControl.cancel(token)
     recognition?.let { recognizer ->
       runCatching { recognizer.cancel() }; runCatching { recognizer.destroy() }
