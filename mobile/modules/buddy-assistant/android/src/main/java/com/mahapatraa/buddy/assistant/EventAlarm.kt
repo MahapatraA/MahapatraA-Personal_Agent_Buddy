@@ -200,31 +200,31 @@ class BuddyEventAlarmReceiver : BroadcastReceiver() {
 
 class BuddyEventAlarmActivity : Activity() {
   private val handler = Handler(Looper.getMainLooper())
-  private var id: String? = null
-  private var at = 0L
+  private var alarmId: String? = null
+  private var alarmAt = 0L
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    id = intent.getStringExtra("id")
-    at = intent.getLongExtra("at", 0)
-    if (!EventAlarm.valid(this, id, at)) { finish(); return }
+    alarmId = intent.getStringExtra("id")
+    alarmAt = intent.getLongExtra("at", 0)
+    if (!EventAlarm.valid(this, alarmId, alarmAt)) { finish(); return }
     if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
     setContentView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32, 32, 32, 32)
       addView(TextView(context).apply { text = "Buddy Calendar reminder"; textSize = 30f; gravity = Gravity.CENTER })
       addView(TextView(context).apply { text = "You have a scheduled event. Unlock and open Buddy for details."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
-      if (EventAlarm.canSnooze(context, id)) addView(Button(context).apply {
-        text = "Snooze 5 minutes"; setOnClickListener { if (EventAlarm.valid(context, id, at)) EventAlarm.snooze(context, id); if (!EventAlarm.valid(context, id, at)) finish() }
+      if (EventAlarm.canSnooze(context, alarmId)) addView(Button(context).apply {
+        text = "Snooze 5 minutes"; setOnClickListener { if (EventAlarm.valid(context, alarmId, alarmAt)) EventAlarm.snooze(context, alarmId); if (!EventAlarm.valid(context, alarmId, alarmAt)) finish() }
       })
       addView(Button(context).apply { text = "Dismiss"; setOnClickListener { reject() } })
     })
     handler.post(object : Runnable {
       override fun run() {
-        if (!EventAlarm.valid(this@BuddyEventAlarmActivity, id, at)) { finish(); return }
+        if (!EventAlarm.valid(this@BuddyEventAlarmActivity, alarmId, alarmAt)) { finish(); return }
         handler.postDelayed(this, 1000L)
       }
     })
   }
-  private fun reject() { if (EventAlarm.valid(this, id, at)) EventAlarm.dismiss(this, id); finish() }
+  private fun reject() { if (EventAlarm.valid(this, alarmId, alarmAt)) EventAlarm.dismiss(this, alarmId); finish() }
   @Suppress("DEPRECATION")
   override fun onBackPressed() { reject() }
   override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
