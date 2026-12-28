@@ -31,6 +31,16 @@ def check(root, variant):
     event_receiver = receivers.get(PREFIX + "BuddyEventAlarmReceiver")
     assert attr(event_alarm, "exported") == "false", "Calendar alarm UI must not be exported"
     assert attr(event_receiver, "exported") == "false", "Calendar alarm receiver must not be exported"
+    expected_actions = sorted([
+        "android.intent.action.BOOT_COMPLETED",
+        "android.intent.action.MY_PACKAGE_REPLACED",
+        "android.intent.action.TIME_SET",
+        "android.intent.action.TIMEZONE_CHANGED",
+        "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+    ])
+    for alarm_receiver in (receiver, event_receiver):
+        actions = sorted(attr(a, "name") for a in alarm_receiver.findall("./intent-filter/action"))
+        assert actions == expected_actions, "Unexpected alarm recovery broadcast actions"
     assert not event_alarm.findall("./intent-filter"), "Calendar alarm activity must be explicit-only"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
     assert len(services) == 2, "Unexpected assistant service"
