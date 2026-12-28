@@ -234,6 +234,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   useEffect(() => {
     if (panel !== 'voice') return;
     let current = true;
+    setVoiceInfo(null);
     void voiceCapabilities().then(info => { if (current) setVoiceInfo(info); });
     return () => { current = false; };
   }, [panel, voiceLanguage]);
@@ -587,7 +588,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
         </View>}
         {conversationActive && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite" style={styles.subheading}>Voice chat · {conversationState.turns}/{MAX_VOICE_TURNS}</Text>
-          <Text accessibilityLiveRegion="polite" style={styles.muted}>{conversationState.phase === 'listening' ? voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : 'Listening…' : conversationState.phase === 'processing' ? 'Waiting for Buddy…' : conversationState.phase === 'speaking' ? 'Buddy is speaking…' : 'Preparing to listen…'}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.muted}>{conversationState.phase === 'listening' ? voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : voiceState.phase === 'cancelling' ? 'Stopping microphone…' : 'Listening…' : conversationState.phase === 'processing' ? 'Waiting for Buddy…' : conversationState.phase === 'speaking' ? 'Buddy is speaking…' : 'Preparing to listen…'}</Text>
           {conversationState.phase === 'listening' && voiceState.phase === 'listening' && <View style={styles.row}>
             <Text style={styles.flexItem}>Allow action proposals this turn</Text>
             <Switch accessibilityLabel="Allow action proposals for this spoken turn" value={conversationState.allowActions} onValueChange={value => conversation.authorizeNextTurn(value)} />
@@ -599,7 +600,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           </View>
         </View>}
         {voiceBusy && !conversationActive && !wakeActive && <View style={styles.row}>
-          <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'permission' ? 'Checking microphone…' : 'Voice working…'}</Text>
+          <Text style={styles.flexItem} accessibilityLiveRegion="polite">{voiceState.phase === 'listening' ? 'Listening…' : voiceState.phase === 'speaking' ? 'Reading aloud…' : voiceState.phase === 'starting' ? 'Starting speech engine…' : voiceState.phase === 'permission' ? 'Checking microphone…' : voiceState.phase === 'finishing' ? 'Finishing speech…' : voiceState.phase === 'cancelling' ? 'Stopping voice…' : 'Voice working…'}</Text>
           {voiceState.phase === 'listening' && <Button title="Finish" onPress={() => voice.stopDictation()} />}
           <Button title="Cancel" accessibilityLabel="Cancel voice" onPress={() => void voice.cancel()} />
         </View>}
@@ -631,7 +632,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
         </>}
         {panel === 'voice' && <>
           <Text style={styles.subheading}>Speech recognition</Text>
-          <Text>{voiceInfo ? 'Microphone: ' + (voiceInfo.microphone ? 'Allowed' : 'Not allowed') + ' · Offline service: ' + (voiceInfo.offline ? 'Available' : 'Unavailable') + ' · System: ' + (voiceInfo.system ? 'Available' : 'Unavailable') : 'Checking speech services…'}</Text>
+          <Text>{voiceInfo ? 'Microphone: ' + (voiceInfo.microphone ? 'Allowed' : 'Not allowed') + ' · Offline service: ' + (voiceInfo.offline ? 'Available' : 'Unavailable') + ' · System: ' + (voiceInfo.system ? 'Available' : 'Unavailable') + ' · English: ' + voiceInfo.language : 'Checking speech services…'}</Text>
           <Text>English language</Text>
           <View style={styles.row}>{(['device', 'en-IN', 'en-US', 'en-GB'] as const).map(language => <Button key={language}
             title={language === 'device' ? 'Device default' : language === 'en-IN' ? 'India' : language === 'en-US' ? 'US' : 'UK'}

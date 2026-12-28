@@ -100,11 +100,12 @@ export class VoiceConversation {
       if (!this.current(generation)) { if (this.generation === generation) this.end(); return; }
       if (outcome.cancelled || outcome.error || !transcript.trim()) {
         // Recover from a bounded number of empty/busy turns, never from a
-        // permission failure, a real service error or cancelled capture.
-        if (!outcome.cancelled && ['no-speech', 'speech-timeout', 'busy'].includes(outcome.code ?? '') &&
+        // permission failure, an unconfirmed stop or user-cancelled capture.
+        if (((!outcome.cancelled && ['no-speech', 'speech-timeout', 'busy', 'start-failed', 'client'].includes(outcome.code ?? '')) ||
+            (outcome.retryable && outcome.code === 'start-timeout')) &&
             this.emptyRetries < MAX_VOICE_EMPTY_RETRIES) {
           this.emptyRetries++;
-          this.update({ phase: 'between', allowActions: false, notice: 'No clear speech or service busy. Listening again shortly…' });
+          this.update({ phase: 'between', allowActions: false, notice: 'Speech service interrupted or no clear speech. Listening again shortly…' });
           this.timer = setTimeout(() => this.listen(generation), VOICE_RECOVERY_GAP_MS);
           return;
         }
