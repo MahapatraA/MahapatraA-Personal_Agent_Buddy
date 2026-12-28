@@ -222,3 +222,34 @@ Use a single rebuilt native APK after the backend and worker have been updated t
   arrives with the display locked. Manual voice, Quick Settings and the device-assistant
   shortcut remain available. Android's foreground microphone and keyguard restrictions
   still apply; no always-on or direct locked-screen private command execution.
+
+### M31.7: Extended authorized hands-free sessions and direct voice handoff
+
+- On Android 12+ with offline English recognition, verify the selectable durations:
+  charging-only 15 minutes, 1 hour, 4 hours; battery or charger 15/30 minutes.
+  Verify charger-only unplug cancels, the OS notification Stop disarms, and expiration
+  still uses the original elapsed-realtime deadline (not wall-clock changes).
+- Arm with direct voice **off**; lock and say the exact phrase. Leave the alert unanswered.
+  Recognition must pause for its 60-second invitation, then return to listening if the
+  session is still authorized. Check old/expired alerts cannot open a voice chat.
+  Accept the next alert and authenticate; expect the hands-free screen, not auto voice.
+- Arm with direct voice **on** after reading the opt-in. Lock, say Hey Buddy, tap the
+  alert and unlock. Expect a newly created, loaded chat to start an offline voice
+  conversation without a second consent dialog. No command or private audio before
+  unlocking. If backend/history/focus/recognition cannot be ready within the short
+  handoff window, use the visible manual voice controls. Memory and action proposals
+  start off, and approval requirements remain unchanged.
+- During the direct voice conversation say "rearm Hey Buddy" exactly. It must be
+  handled locally, end voice capture/playback and return to the hands-free screen
+  to resume only the remaining original authorization. No deadline extension,
+  no automatic rearm after ordinary stop, and no start after leaving the screen,
+  unplugging (charging-only), signing out, process death, or reboot.
+- Check that a different account, duplicate notification, canceled keyguard,
+  slow network, expired lease, app navigation or backgrounding cannot launch
+  deferred microphone capture. Test ordinary manual voice on unsupported devices.
+- Samsung: compare normal battery settings with user-chosen unrestricted operation,
+  screen off and charging; inspect Sleeping/Deep sleeping apps and power saver.
+  Verify help is shown without granting exemptions or changing settings automatically.
+  Android's intermittent speech recognizer is not an always-on hotword DSP.
+  Record observed detection success, time to wake, missed alerts, battery/heat and
+  microphone-indicator behavior before calling the extended mode production-ready.

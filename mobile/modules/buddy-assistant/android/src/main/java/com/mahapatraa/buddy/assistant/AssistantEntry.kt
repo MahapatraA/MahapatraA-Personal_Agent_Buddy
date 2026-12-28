@@ -24,17 +24,29 @@ internal fun assistantRoleHeld(context: Context): Boolean =
 
 internal object AssistantEntry {
   private val lease = AssistantEntryLease()
-  fun consume(context: Context) = lease.consume(SystemClock.elapsedRealtime(), unlocked(context))
-  fun open(activity: Activity) {
+  private val wakeVoice = WakeVoiceEntryLease()
+  fun reconcile(owner: String?) = wakeVoice.reconcile(owner)
+  fun consumeMode(context: Context, owner: String): String {
+    val ready = unlocked(context)
+    val now = SystemClock.elapsedRealtime()
+    val voice = wakeVoice.consume(owner, now, ready)
+    val entry = lease.consume(now, ready)
+    return if (entry && voice) "voice" else if (entry) "handsfree" else "none"
+  }
+  fun consume(context: Context): Boolean { wakeVoice.clear(); return lease.consume(SystemClock.elapsedRealtime(), unlocked(context)) }
+  fun open(activity: Activity, voiceOwner: String? = null) {
+    wakeVoice.clear()
     if (!unlocked(activity)) { activity.finish(); return }
     val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
     if (launch != null) {
       // Ignore all external intent extras, including Assist context/screenshot.
-      lease.issue(SystemClock.elapsedRealtime())
+      val now = SystemClock.elapsedRealtime()
+      lease.issue(now)
+      voiceOwner?.let { wakeVoice.issue(it, now) }
       try {
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         activity.startActivity(launch)
-      } catch (_: Exception) { lease.clear() }
+      } catch (_: Exception) { lease.clear(); wakeVoice.clear() }
     }
     activity.finish()
   }
