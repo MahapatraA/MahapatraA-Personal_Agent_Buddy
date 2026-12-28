@@ -71,7 +71,7 @@ export class WebSearchService {
     this.dependencies = { configuration: webConfig, search: searchTavily, now: () => new Date(), ...deps };
   }
 
-  async answer(query: string | null, parent?: AbortSignal, emit: (event: WebEvent) => void = () => undefined): Promise<string> {
+  async answer(query: string | null, parent?: AbortSignal, emit: (event: WebEvent) => void = () => undefined, format: 'text' | 'voice' = 'text'): Promise<string> {
     parent?.throwIfAborted();
     query = publicQuery(query ?? '');
     if (!query) return 'Use a short public search query, e.g. “Search the web for latest Android SDK release”. Do not include private account details or credentials. No search was sent.';
@@ -115,6 +115,11 @@ export class WebSearchService {
       }
     } catch { /* An unavailable model must not turn search excerpts into invented facts. */ }
     parent?.throwIfAborted();
+    if (format === 'voice') {
+      if (!points?.length) return 'I found public sources, but could not produce an evidence-checked answer. Try a more specific search.';
+      return ('Based on retrieved public sources: ' + points.slice(0, 2).map(p => safeDisplay(p.text)).join('. ')).slice(0, 620) +
+        ' Results may be incomplete or outdated.';
+    }
     return render(query, sources, retrieved, points);
   }
 }

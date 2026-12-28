@@ -78,7 +78,7 @@ internal object HandsFreeWake {
   fun status(context: Context, owner: String): Map<String, Any> {
     val own = session?.takeIf { it.owner == owner }
     val power = context.getSystemService(PowerManager::class.java)
-    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
+    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
       "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
@@ -349,7 +349,7 @@ class BuddyHandsFreeWakeService : Service() {
     releaseRecognizer()
     failures = 0
     if (active.publicVoice != null) {
-      val conversation = PublicVoiceSession(applicationContext, active.publicVoice, active.language,
+      val conversation = PublicVoiceSession(applicationContext, active.publicVoice, active.language, active.owner, active.token,
         autoRearm = active.autoRearm,
         allowed = { allowed() }, phase = { HandsFreeWake.update(active.token, it) },
         ended = { reason, rearm ->

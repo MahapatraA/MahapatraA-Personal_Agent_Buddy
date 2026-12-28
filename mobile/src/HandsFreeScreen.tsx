@@ -3,6 +3,7 @@ import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-na
 import { useFocusEffect } from '@react-navigation/native';
 import { assistantNative, type AssistantStatus, type WakeStatus } from './native-assistant';
 import type { BuddyApi } from './api';
+import { eventAlarm } from './event-alarm';
 import { voice, setVoiceLanguage } from './native-voice';
 import { supportsDirectVoice } from './wake-handoff';
 import { waitForVoiceWindow } from './voice-window';
@@ -23,6 +24,8 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
   const [autoVoice, setAutoVoice] = useState(false);
   const [publicVoice, setPublicVoice] = useState(false);
   const [autoRearm, setAutoRearm] = useState(false);
+  const [lockedWeb, setLockedWeb] = useState(false);
+  const [lockedCalendar, setLockedCalendar] = useState(false);
   const armed = !!wake && (['starting', 'waiting', 'listening', 'detected'].includes(wake.phase) || wake.phase.startsWith('voice-'));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -75,7 +78,7 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
     return () => { disposed = true; subscription.remove(); clearTimeout(timer); setBusy(false); };
   }, [resumeKey, resumeUntil, owner, refresh]);
   const arm = () => Alert.alert('Arm Hey Buddy?', 
-    publicVoice ? `For up to ${minutes} minutes, Buddy listens locally for Hey Buddy. After the wake phrase it automatically speaks and listens for general questions, even with the phone locked on compatible devices. Anyone nearby can trigger this mode. Final questions and follow-up context are sent to your AI provider, but Buddy does not pass your account data, memory or tools, and does not save a chat. Please do not say private information. ${autoRearm ? "Say end voice chat to finish and return to wake listening. During a conversation, say stop listening, or tap notification Stop anytime to disarm completely. Each conversation supports up to 12 questions, with up to " + Math.min(120, minutes * 2) + " AI requests across the original session." : "Say end voice chat or tap Stop anytime."} Returning to Buddy, expiry, or unplugging in charging-only mode stops the session. Offline English speech playback and HTTPS are required.` :
+    publicVoice ? `For up to ${minutes} minutes, Buddy listens locally for Hey Buddy. After the wake phrase it automatically speaks and listens for general questions, even with the phone locked on compatible devices. Anyone nearby can trigger this mode. General questions and follow-up context are sent to your AI provider. Buddy does not retrieve Calendar data for the model or save a chat. ${lockedWeb ? "Up to 12 public web searches send your query to the configured search and AI providers. " : ""}${lockedCalendar ? "Calendar permission allows anyone nearby to request and verbally confirm up to three new events in your connected calendar, with local alarms. A voice confirmation is not biometric authentication. The event name and times are sent to Buddy and Google Calendar. " : ""} Please do not say private information. ${autoRearm ? "Say end voice chat to finish and return to wake listening. During a conversation, say stop listening, or tap notification Stop anytime to disarm completely. Each conversation supports up to 12 questions, with up to " + Math.min(120, minutes * 2) + " AI requests across the original session." : "Say end voice chat or tap Stop anytime."} Returning to Buddy, expiry, or unplugging in charging-only mode stops the session. Offline English speech playback and HTTPS are required.` :
     `For up to ${minutes} minutes Buddy listens locally for the exact wake phrase, including while locked if supported. Other speech is discarded. A microphone notification stays visible. Anyone nearby can trigger it. ${wake?.extended ? 'An unanswered alert pauses listening for one minute, then listening resumes within the original time limit. ' : ''}Tap the alert and unlock. ${autoVoice ? 'By arming with direct voice enabled, you consent to automatically begin an offline voice conversation after accepting the alert and unlocking. Final transcripts are sent automatically, messages saved, and replies read aloud; the AI provider and playback engine may use network processing. Memory and action proposals start off. Say “rearm Hey Buddy” to resume listening within the original time limit, or stop anytime. ' : 'Voice chat starts only when you choose it. '}Listening ends when you accept the alert, return to Buddy, stop it, or reach the time limit. No automatic background restart. Listening uses power; charging-only mode stops when unplugged.`,
     [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm listening', onPress: () => void run(async () => {
       if (Platform.OS !== 'android') return;
@@ -91,14 +94,24 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
       const current = () => focused.current && AppState.currentState === 'active';
       let didArm = false;
       if (publicVoice) {
-        const grant = await api.issueLockedVoice(minutes, chargingOnly, autoRearm);
+        if (lockedCalendar) {
+          const [calendar, alarms] = await Promise.all([api.calendarStatus(), eventAlarm.status(owner)]);
+          if (!calendar.writeAccess) { setNotice('Connect Calendar with event creation permission first, or turn off locked Calendar.'); return; }
+          if (!alarms.supported || !alarms.exact || !alarms.notifications || !alarms.audible || alarms.items.length >= 32) {
+            setNotice('Enable exact alarms, audible Calendar alarm notifications and free an alarm slot in Calendar, or turn off locked Calendar.'); return;
+          }
+        }
+        const scopes = (lockedWeb ? 1 : 0) | (lockedCalendar ? 2 : 0);
+        const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (scopes && !timezone) { setNotice('Device time zone unavailable. Use normal chat.'); return; }
+        const grant = await api.issueLockedVoice(minutes, chargingOnly, autoRearm, scopes ? { web: lockedWeb, calendar: lockedCalendar, timezone } : undefined);
         try {
           if (!current() || !await waitForVoiceWindow(current, () => assistantNative.voiceWindowReady())) return;
-          didArm = await assistantNative.armPublicVoiceWake(owner, chargingOnly, language, grant, minutes, autoRearm);
+          didArm = await assistantNative.armPublicVoiceWake(owner, chargingOnly, language, grant, minutes, autoRearm, scopes);
         } finally { if (!didArm) void api.revokeLockedVoice(grant.token); }
       } else didArm = await assistantNative.armWake(owner, chargingOnly, language, minutes, autoVoice);
       if (!didArm) {
-        setNotice('Could not arm. Check offline speech recognition, notification channels, and charger connection.'); return;
+        setNotice('Could not arm. Check offline speech, notifications, alarm permissions (if selected), and charger connection.'); return;
       }
       if (autoVoice && !publicVoice) setVoiceLanguage(language);
       setNotice('Arming requested. Wait for Listening before locking the phone.');
@@ -122,8 +135,15 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
         <Button title={chargingOnly ? 'Charging only (selected)' : 'Charging only'} disabled={busy || chargingOnly} onPress={() => { setChargingOnly(true); setMinutes(15); }} />
         <Button title={!chargingOnly ? 'On battery or charger (selected)' : 'On battery or charger'} disabled={busy || !chargingOnly} onPress={() => { setChargingOnly(false); setMinutes(15); }} />
         {wake.publicVoiceSupported && <>
-          <Button title={publicVoice ? 'Locked public voice: On' : 'Locked public voice: Off'} disabled={busy} onPress={() => { setPublicVoice(value => !value); setAutoVoice(false); setAutoRearm(false); setMinutes(15); }} />
-          <Text>Optional no-touch general questions while locked. Account tools still require unlock. Anyone nearby can activate this mode.</Text>
+          <Button title={publicVoice ? 'Locked public voice: On' : 'Locked public voice: Off'} disabled={busy} onPress={() => { setPublicVoice(value => !value); setAutoVoice(false); setAutoRearm(false); setLockedWeb(false); setLockedCalendar(false); setMinutes(15); }} />
+          <Text>Optional no-touch questions while locked. Personal tools require unlock unless separately enabled below. Anyone nearby can activate this mode.</Text>
+        </>}
+        {publicVoice && wake.lockedToolsSupported && <>
+          <Button title={lockedWeb ? 'Locked web search: On' : 'Locked web search: Off'} disabled={busy} onPress={() => setLockedWeb(v => !v)} />
+          <Text>Public lookups only. Search queries are sent to configured providers.</Text>
+          <Button title={lockedCalendar ? 'Locked Calendar and alarms: On' : 'Locked Calendar and alarms: Off'} disabled={busy} onPress={() => setLockedCalendar(v => !v)} />
+          <Text>Allows new events and reminders only, after spoken confirmation. Anyone nearby could confirm an event. Requires Calendar write access and audible exact alarms. Email, calls and other personal tools still require unlock.</Text>
+          {lockedCalendar && <Text>Event time zone: {Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unavailable'}</Text>}
         </>}
         {publicVoice && wake.persistentVoiceSupported && <>
           <Button title={autoRearm ? 'Automatically rearm: On' : 'Automatically rearm: Off'} disabled={busy} onPress={() => { setAutoRearm(value => !value); setMinutes(15); }} />

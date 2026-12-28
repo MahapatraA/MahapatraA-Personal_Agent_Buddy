@@ -25,6 +25,21 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.canRearm(true, true, false))
   }
 
+  @Test fun lockedCalendarOnlyAllowsScopedConfirmationAndLiveAlarm() {
+    assertTrue(PublicVoicePolicy.calendarUtterance("Buddy, I have an interview tomorrow at ten am remind me before fifteen minutes"))
+    assertTrue(PublicVoicePolicy.calendarUtterance("Schedule interview tomorrow at 10 am remind me 15 minutes before"))
+    assertTrue(PublicVoicePolicy.confirmsEvent("Yes confirm event."))
+    assertFalse(PublicVoicePolicy.confirmsEvent("yes"))
+    assertFalse(PublicVoicePolicy.confirmsEvent("do not confirm event"))
+    assertFalse(PublicVoicePolicy.calendarUtterance("Read my calendar"))
+    assertFalse(PublicVoicePolicy.calendarUtterance("Call Maa"))
+    assertTrue(PublicVoicePolicy.mayScheduleAlarm(2, true, true))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(1, true, true))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(2, false, true))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(3, true, false))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(7, true, true))
+  }
+
   @Test fun exactStopAndPrivateCommandGate() {
     assertTrue(PublicVoicePolicy.stop("End voice chat."))
     assertTrue(PublicVoicePolicy.stop("Stop listening"))

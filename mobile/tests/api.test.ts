@@ -41,6 +41,18 @@ describe('mobile API', () => {
     seconds = 900;
     await expect(f.api.issueLockedVoice(60, true, true)).rejects.toThrow();
   });
+  it('requests only the explicitly chosen locked tools with the device timezone', async () => {
+    const token = 'x'.repeat(43);
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/locked-voice/lease');
+      expect(JSON.parse(String(init?.body))).toEqual({ consent: true, minutes: 15, chargingOnly: false, autoRearm: false,
+        tools: { web: true, calendar: false, timezone: 'Asia/Kolkata' } });
+      return json({ token, expiresInSeconds: 900 });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.issueLockedVoice(15, false, false, { web: true, calendar: false, timezone: 'Asia/Kolkata' })).toEqual({ origin: 'https://buddy.example', token });
+  });
   it('only permits HTTPS outside local development and rejects URL credentials', () => {
     expect(validateBaseUrl('http://10.0.2.2:3000', true)).toBe('http://10.0.2.2:3000');
     expect(() => validateBaseUrl('http://10.0.2.2:3000', false)).toThrow();

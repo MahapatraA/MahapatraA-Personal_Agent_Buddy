@@ -3,6 +3,12 @@ import { createAIProvider } from '../ai/provider.factory';
 import type { AIMessage, AIProvider } from '../ai/types';
 import { HttpError, unauthorized } from '../errors/http-error';
 import { isActiveSession } from '../services/session.service';
+import type { Transaction } from '../db/client';
+import { hasActiveRefreshFamily } from '../repositories/refresh-token.repository';
+import { CalendarService } from '../integrations/calendar/service';
+import { WebSearchService } from '../integrations/web-search/service';
+import { classifyWebCommand } from '../integrations/web-search/command';
+import { eventCancellation, eventConfirmation, eventPreview, isEventRequest, noLockedTools, pendingVoiceEvent, validLockedTools, type LockedTools, type LockedReply, type PendingVoiceEvent } from './locked-tools';
 
 const MAX_SESSIONS = 1000;
 const MAX_TURNS = 12;
@@ -10,15 +16,16 @@ const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const unlockReply = 'Please unlock Buddy to use personal information or perform an action.';
 
-export interface VoiceLeaseOptions { autoRearm: boolean; minutes: number; chargingOnly: boolean }
+export interface VoiceLeaseOptions { autoRearm: boolean; minutes: number; chargingOnly: boolean; tools?: LockedTools }
 const defaultOptions: VoiceLeaseOptions = { autoRearm: false, minutes: 15, chargingOnly: false };
 export function validVoiceLease(options: VoiceLeaseOptions): boolean {
+  if (options.tools && !validLockedTools(options.tools)) return false;
   return options.autoRearm
     ? (options.chargingOnly ? [15, 60, 240] : [15, 30]).includes(options.minutes)
     : options.minutes === 15;
 }
 interface Lease {
-  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
+  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
 export function requiresUnlock(text: string): boolean {
@@ -26,14 +33,17 @@ export function requiresUnlock(text: string): boolean {
     /^(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|dial|text|email|send|forward|delete|schedule|book|remind|set|cancel|change|apply|submit|monitor|track|open|read|summari[sz]e|summeri[sz]e)\b/i.test(text);
 }
 
-/** Ephemeral, purpose-limited bearer grants. No chat repository, tools, memory,
+/** Ephemeral, purpose-limited bearer grants. No chat repository, unrestricted tools, memory,
  * Google credentials or general API access. A restart invalidates all grants. */
 export class LockedVoiceService {
   private readonly leases = new Map<string, Lease>();
   constructor(
     private readonly provider: () => AIProvider = createAIProvider,
-    private readonly active: (owner: string, family: string) => Promise<boolean> = isActiveSession,
-    private readonly now: () => number = Date.now
+    private readonly active: (owner: string, family: string, tx?: Transaction) => Promise<boolean> = (owner, family, tx) =>
+      tx ? hasActiveRefreshFamily(tx, owner, family, new Date()) : isActiveSession(owner, family),
+    private readonly now: () => number = Date.now,
+    private readonly calendar: Pick<CalendarService, 'previewVoice' | 'createVoice'> = new CalendarService(),
+    private readonly web: Pick<WebSearchService, 'answer'> = new WebSearchService(provider)
   ) {}
   private remove(key: string) {
     const lease = this.leases.get(key);
@@ -42,6 +52,7 @@ export class LockedVoiceService {
     if (lease.timer) clearTimeout(lease.timer);
     lease.abort?.abort();
     lease.history = [];
+    lease.pending = undefined;
   }
   private sweep() {
     for (const [key, lease] of this.leases) if (lease.expires <= this.now()) this.remove(key);
@@ -58,7 +69,7 @@ export class LockedVoiceService {
     const key = hash(token);
     const timer = setTimeout(() => this.remove(key), ttl);
     timer.unref();
-    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], timer });
+    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, calendarAttempts: 0, webAttempts: 0, timer });
     return { token, expiresInSeconds: ttl / 1000 };
   }
   revoke(token: string) {
@@ -76,11 +87,15 @@ export class LockedVoiceService {
         this.remove(key); throw unauthorized();
       }
       lease.history = [];
+      lease.pending = undefined;
       lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
   }
   async answer(token: string, question: string): Promise<string> {
+    return (await this.answerResult(token, question)).reply;
+  }
+  async answerResult(token: string, question: string): Promise<LockedReply> {
     this.sweep();
     const key = tokenPattern.test(token) ? hash(token) : '';
     const lease = this.leases.get(key);
@@ -91,21 +106,70 @@ export class LockedVoiceService {
     lease.conversationTurns++;
     const current = () => this.leases.get(key) === lease && lease.expires > this.now();
     try {
-      if (!await this.active(lease.owner, lease.family) || !current()) { this.remove(key); throw unauthorized(); }
-      if (requiresUnlock(question)) return unlockReply;
-      const userMessage: AIMessage = { role: 'user', content: question };
+      const check = async (tx?: Transaction) => {
+        if (!current() || !await (tx ? this.active(lease.owner, lease.family, tx) : this.active(lease.owner, lease.family)) || !current()) {
+          this.remove(key); throw unauthorized();
+        }
+      };
+      await check();
       const controller = new AbortController();
       lease.abort = controller;
+      const pending = lease.pending;
+      // Every new utterance invalidates the previous preview, except its exact confirmation.
+      lease.pending = undefined;
+      if (eventConfirmation(question)) {
+        if (!lease.tools.calendar || !pending || pending.expires <= this.now()) return { reply: 'No active event confirmation. Ask me to schedule the event again.' };
+        if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };
+        lease.calendarAttempts++;
+        try {
+          const result = await this.calendar.createVoice(lease.owner, pending.requestId, pending.event, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]), check
+          });
+          await check();
+          const start = Date.parse(pending.event.start);
+          return { reply: 'Google Calendar event created.', alarm: { eventId: result.id, start, at: start - pending.event.reminderMinutes * 60000 } };
+        } catch {
+          await check();
+          return { reply: 'Calendar creation could not be confirmed. Check Google Calendar before trying again. No Buddy alarm was set.' };
+        }
+      }
+      if (eventCancellation(question) && pending) return { reply: 'Event cancelled. Nothing was scheduled.' };
+      if (isEventRequest(question)) {
+        if (!lease.tools.calendar) return { reply: unlockReply };
+        if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };
+        let event;
+        try { event = await this.calendar.previewVoice(lease.owner, question, lease.tools.timezone, new Date(this.now())); }
+        catch { await check(); return { reply: 'Calendar writing is unavailable. Unlock Buddy and check your Calendar connection.' }; }
+        await check();
+        if (!event) return { reply: 'Please repeat the event name, date, exact time and reminder in one sentence. For example, schedule interview tomorrow at 10 AM remind me 15 minutes before.' };
+        lease.pending = pendingVoiceEvent(event, this.now(), lease.expires);
+        return { reply: eventPreview(event), confirmationRequired: true };
+      }
+      const webCommand = classifyWebCommand(question);
+      if (webCommand) {
+        if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };
+        // Do not send conversational history, account details or other tools to web providers.
+        const query = webCommand.query;
+        if (!query || /\b(?:my|our|mine|ours|me|passwords?|credentials?|inbox|contact list|calendar events)\b/i.test(query) ||
+            /(?:\+?\d[ -]?){10,}/.test(query)) return { reply: 'Please ask a public question without personal details. No search was sent.' };
+        if (lease.webAttempts >= 12) return { reply: 'The locked web search limit is reached. Unlock Buddy for more searches.' };
+        lease.webAttempts++;
+        const reply = await this.web.answer(query, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]), undefined, 'voice');
+        await check();
+        return { reply: reply.slice(0, 700) };
+      }
+      if (requiresUnlock(question)) return { reply: unlockReply };
+      const userMessage: AIMessage = { role: 'user', content: question };
       const response = await this.provider().generate({
         messages: [{ role: 'system', content: 'You are Buddy in a public voice conversation. Answer general knowledge questions concisely in plain spoken language, in at most three short sentences. You have no account data, personal context, tools or live web access. Never claim to have performed an action. Ask the user to unlock Buddy for personal tasks, and say when you do not know current information. Do not request private details.' }, ...lease.history, userMessage],
         tools: [], signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
       });
       if (!current() || !await this.active(lease.owner, lease.family) || !current()) { this.remove(key); throw unauthorized(); }
-      if (response.toolCalls.length) return unlockReply;
+      if (response.toolCalls.length) return { reply: unlockReply };
       const reply = response.content.replace(/https?:\/\/\S+/g, '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/[*#`_]/g, '').trim().slice(0, 700);
       if (!reply) throw new HttpError(503, 'Voice answer unavailable.');
       lease.history = [...lease.history, userMessage, { role: 'assistant' as const, content: reply, toolCalls: [] }].slice(-4);
-      return reply;
+      return { reply };
     } finally { lease.abort = undefined; lease.busy = false; }
   }
 }

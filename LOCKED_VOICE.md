@@ -1,10 +1,11 @@
-# M32.2–M32.3 — Optional locked-screen public voice conversation
+# M32.2–M32.4 — Optional locked-screen voice and authorized tools
 
 ## Try on an Android device
 
 Update the backend and APK together. Use an HTTPS backend and configure the
-existing AI provider normally. No new provider key, database migration, or
-paid voice API is required for this feature. Install an offline English
+existing AI provider normally. No new database migration or paid voice API
+is required. Optional web search requires the existing Tavily configuration;
+Calendar creation requires existing Calendar OAuth write configuration. Install an offline English
 text-to-speech voice. The wake model described in OFFLINE_WAKE_WORD.md is
 recommended; a compatible Android on-device speech recognizer is the fallback.
 
@@ -26,7 +27,7 @@ at most 12 accepted questions. With automatic rearming enabled, choose 15
 or 30 minutes on battery/charger, or 15, 60 or 240 minutes charging-only.
 A conversation ending normally, two missed utterances, or its 12-question
 limit triggers a scoped server context reset, then local wake listening
-resumes without opening the screen. A separate total AI-request budget of
+resumes without opening the screen. A separate total server-question budget of
 30, 60 or 120 is shared across conversations (twice the selected minutes,
 capped at 120). Neither the deadline nor this budget is renewed on rearm. A maximum of 120
 conversation resets also bounds silent activations.
@@ -50,19 +51,66 @@ The native service receives an opaque, short-lived bearer capability scoped
 to the public voice endpoint, never an account access/refresh token. The
 backend verifies the original account session before and after generation.
 Only the last two question/answer pairs are retained in server process memory;
-no saved chats, memory, logs of transcripts, account data or tool invocation
-are used by this route. The capability has a time/turn/concurrency bound,
+no saved chats, memory, or transcript logs are used by this route. General
+question generation receives no account data or executable tools. Optional
+Calendar event previews use only the connected Calendar metadata and explicit
+utterance, and are not sent to the model. The capability has a time/turn/concurrency bound,
 can be revoked, is replaced on a new manual arm, and expires on server restart.
 The scoped reset endpoint clears context without issuing new credentials. Normal
-account APIs do not accept it. Recognizable personal/action requests receive
+account APIs do not accept it. Recognizable personal/action requests outside the selected scope receive
 an unlock instruction locally and on the backend. The phrase filter is not
 a guarantee against inadvertently speaking private information. The model
 has no tool access, regardless of what a transcript requests.
 
-Public voice currently answers general knowledge using the configured model.
-It cannot fetch current web information, read Gmail, call contacts, create
-Calendar events or schedule alarms while locked. Those integrations belong
-to subsequent milestones with their own authorization controls.
+## M32.4: optional locked tools
+
+Both switches are off unless explicitly selected while unlocked before arming.
+Anyone within microphone range can activate public voice or speak the exact
+confirmation; voice recognition is not speaker authentication. Only enable
+Calendar in an environment where this risk is acceptable. To turn off either
+scope, stop the session and arm again without it.
+
+- **Locked web search**: the existing `WEB_SEARCH_ENABLED=true` and
+  `TAVILY_API_KEY` configuration must be present on the backend. Ask
+  "Search the web for India cricket" or "What is the latest news about ISRO?"
+  Public search queries and retrieved excerpts go to configured providers;
+  conversation history and Calendar contents do not. The spoken answer uses
+  the same evidence-checked points as normal web search, or honestly reports
+  that it could not produce a supported answer. It does not read raw URLs
+  aloud or save results to chat. Up to 12 searches per armed lease.
+- **Locked Calendar and alarms**: enable `CALENDAR_WRITE_ENABLED=true` and
+  connect Calendar with event creation permission in Tools → Calendar.
+  Enable exact alarms and audible Calendar alarm notifications there.
+  Full-screen alarm access is optional; Android controls background delivery,
+  sound, DND and whether a full-screen alarm appears. Use the intended Google
+  account (the connected Calendar account, independent of Gmail).
+- Say "Hey Buddy", wait for the greeting, then say "I have an interview
+  tomorrow at ten am remind me before fifteen minutes". A preview includes
+  the title, date, device timezone captured at arming, duration (30 minutes by
+  default), reminder offset and exact alarm time. Say **confirm event** only
+  if correct, or **cancel event**. A confirmation is valid for 90 seconds
+  or until the lease ends, and is discarded by another utterance or rearm.
+  Explicit ISO dates or month names with numeric day/year also work. Missing
+  or ambiguous times are rejected; repeat the full request rather than
+  letting an LLM guess. Example: "Schedule interview on 3 January 2027 at
+  10 AM remind me 15 minutes before."
+- The capability is bound to the initiating account and fresh session.
+  The backend rechecks the exact Calendar connection, write permission and
+  parent authorization before insertion. It creates only the reviewed event
+  and Google popup reminder, with no invites, edits, deletes or event reads.
+  At most three attempted creations per lease; ambiguous outcomes are never
+  retried automatically. Stopping an in-flight Google request cannot undo a
+  write the provider already accepted. Check Calendar before retrying.
+- Once Google confirms creation, the same live native session schedules
+  the generic local Buddy event alarm at the approved time. It stores no
+  event title, only the existing alarm metadata. The native bridge's manual
+  alarm API still requires an unlocked device. If local scheduling fails,
+  Buddy reports that Calendar creation succeeded but the alarm was not set.
+  Created alarms continue after the wake session ends. If you edit or remove
+  the event in Google Calendar, update/cancel the local alarm in Buddy.
+- Standalone alarm commands, Gmail, existing Calendar reads, phone calls,
+  other account data, memory and unrestricted tool execution remain
+  unlock-first. No new credentials are issued during rearm.
 
 ## Acceptance tests (pending on physical device)
 
@@ -72,8 +120,9 @@ to subsequent milestones with their own authorization controls.
 - Stop by voice, use the notification Stop, unlock/open Buddy, unplug and
   revoke permissions in separate sessions. Verify microphone stops and late
   provider answers are neither spoken nor used.
-- Ask to call a contact, read an email and schedule an interview. Verify
-  unlock prompt and no actual call, Gmail read, or event creation.
+- With locked tools off, ask to call a contact, read an email and schedule
+  an interview. Verify unlock prompt and no actual call, Gmail read, or event
+  creation.
 - Disable network mid-question. Verify bounded failure and manual fallback.
   Deny notification/mic or remove offline TTS voice. Verify no background
   session without the applicable permissions and clear error/status.
@@ -86,3 +135,16 @@ to subsequent milestones with their own authorization controls.
 - During a reset or farewell, stop via notification or unplug in charging-only
   mode. Verify no late callback resumes listening. Disable network before reset
   and verify safe disarm. Test expiry and quota exhaustion across rearm.
+
+- Enable only web (and separately only Calendar), lock the device and verify
+  the other scope is denied. Ask a public current question; no results or
+  invalid evidence must not become invented facts.
+- With Calendar enabled, schedule a future interview, check the spoken
+  preview and exact alarm time. Cancel once, then confirm a new request.
+  Verify actual primary Calendar event, Google reminder and local Buddy
+  alarm entry; wait for the alarm while locked. Repeat on battery and charger.
+- Try confirmation without preview, after an unrelated question, after expiry,
+  after rearm, and after disconnecting/reconnecting Calendar. Verify no write.
+- Revoke exact alarm permission before confirmation; no event should be sent.
+  Revoke after confirmed creation; verify the partial success is reported.
+  Stop during provider request; never schedule an alarm from a late reply.

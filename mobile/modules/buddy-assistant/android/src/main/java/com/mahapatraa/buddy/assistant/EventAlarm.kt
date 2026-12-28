@@ -116,6 +116,22 @@ internal object EventAlarm {
   }
   fun add(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
     check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    return addAuthorized(c, owner, eventId, start, at)
+  }
+  // Only the live native voice service can use this path. Never exposed over the JS bridge.
+  fun voiceReady(c: Context, owner: String): Boolean = runCatching {
+    sessionOwner == owner && exact(c) && canNotify(c) &&
+      manager(c).getNotificationChannel(CHANNEL)?.sound != null &&
+      (prefs(c).getString("owner", null) != owner || entries(c).count { it.at > System.currentTimeMillis() || it.ringing } < MAX)
+  }.getOrDefault(false)
+  fun addFromVoice(c: Context, owner: String, wakeToken: String, eventId: String, start: Long, at: Long) {
+    val session = HandsFreeWake.session
+    check(session != null && session.owner == owner && session.token == wakeToken &&
+      android.os.SystemClock.elapsedRealtime() < session.until &&
+      PublicVoicePolicy.hasScope(session.publicVoice?.scopes ?: 0, PublicVoicePolicy.CALENDAR) && voiceReady(c, owner))
+    addAuthorized(c, owner, eventId, start, at)
+  }
+  private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
     require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
     if (prefs(c).getString("owner", null) != owner) clear(c) else restore(c)
     val old = entries(c)

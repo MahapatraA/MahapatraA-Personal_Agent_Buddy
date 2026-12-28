@@ -85,6 +85,16 @@ describe('evidence-checked isolated summarization', () => {
     expect(JSON.stringify(input)).not.toContain('private-test-key');
     expect(emit.mock.calls.map(c => c[0].kind)).toEqual(['search','provider','usage']);
   });
+  it('speaks only concise evidence-checked points without URLs or unverified excerpts', async () => {
+    const f = fixture();
+    const spoken = await f.service.answer(query, undefined, undefined, 'voice');
+    expect(spoken).toContain('Android documents SDK updates.');
+    expect(spoken).toContain('incomplete or outdated');
+    expect(spoken).not.toContain(source.url);
+    expect(spoken).not.toContain('Evidence [1]');
+    const invalid = fixture('not JSON');
+    expect(await invalid.service.answer(query, undefined, undefined, 'voice')).toContain('could not produce an evidence-checked answer');
+  });
   it('retries invalid JSON once using the same retrieved sources and records both model calls', async () => {
     const f = fixture(), emit = vi.fn();
     f.generate.mockResolvedValueOnce({ content: 'not JSON', toolCalls: [] });
