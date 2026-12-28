@@ -7,7 +7,7 @@ import { briefingAlarm } from './briefing-alarm';
 
 const statusSchema = z.object({
   supported: z.boolean(), exact: z.boolean(), notifications: z.boolean(), fullscreen: z.boolean(), audible: z.boolean(),
-  items: z.array(z.object({ id: z.uuid(), eventId: z.string().min(1).max(1024), start: z.number().int(), at: z.number().int(), ringing: z.boolean() })).max(32)
+  items: z.array(z.object({ id: z.uuid(), eventId: z.string().min(1).max(1024), start: z.number().int(), at: z.number().int(), ringing: z.boolean(), scheduled: z.boolean().optional() })).max(32)
 });
 export type EventAlarmStatus = z.infer<typeof statusSchema>;
 type NativeEventAlarm = {

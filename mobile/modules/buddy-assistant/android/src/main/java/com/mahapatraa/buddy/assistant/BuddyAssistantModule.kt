@@ -125,6 +125,32 @@ class BuddyAssistantModule : Module() {
       true
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("postScheduledNotification") { kind: String ->
+      require(kind == "briefing" || kind == "reminder")
+      val context = requireNotNull(appContext.reactContext)
+      val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+      ensureChannels(manager)
+      val channel = if (kind == "briefing") "buddy_briefings" else "buddy_updates"
+      if (!manager.areNotificationsEnabled() ||
+        (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE))
+        return@AsyncFunction false
+      @Suppress("DEPRECATION")
+      val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
+      builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(if (kind == "briefing") "Buddy briefing ready" else "Buddy reminder")
+        .setContentText(if (kind == "briefing") "Open Buddy to view your briefing." else "You have a scheduled reminder. Open Buddy to view it.")
+        .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
+      context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+        builder.setContentIntent(PendingIntent.getActivity(context, 3801, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+      }
+      if (Build.VERSION.SDK_INT < 26) {
+        @Suppress("DEPRECATION")
+        builder.setDefaults(Notification.DEFAULT_SOUND or Notification.DEFAULT_VIBRATE)
+      }
+      manager.notify(java.util.UUID.randomUUID().toString(), 3804, builder.build())
+      true
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("postLocalNotificationTest") { briefing: Boolean ->
       postDiagnostic(requireNotNull(appContext.reactContext), briefing, true)
     }.runOnQueue(Queues.MAIN)
@@ -155,6 +181,10 @@ class BuddyAssistantModule : Module() {
       BriefingAlarm.status(requireNotNull(appContext.reactContext), owner)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("configureBriefingAlarm") { owner: String, times: List<String>, zone: String, optIn: Boolean ->
+      if (optIn) {
+        val activity = requireNotNull(appContext.currentActivity)
+        check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      }
       BriefingAlarm.configure(requireNotNull(appContext.reactContext), owner, times, zone, optIn)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("clearBriefingAlarm") { owner: String? ->

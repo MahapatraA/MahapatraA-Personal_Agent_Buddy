@@ -5,12 +5,18 @@ export class JobDispatcher {
     private readonly queue: DispatchQueue, private readonly now = () => new Date()) {}
   async tick() {
     const now = this.now();
-    await this.repository.scheduleMaintenance(now);
-    await this.repository.scheduleBriefings(now);
-    await this.repository.scheduleMonitoring(now);
-    await this.repository.recover(now);
-    // No mark-as-enqueued race: PostgreSQL remains authoritative until worker claims.
+    let failed = false;
+    const attempt = async (work: () => Promise<unknown>) => {
+      try { await work(); } catch { failed = true; }
+    };
+    // A broken housekeeping/source task must not starve independent due reminders.
+    await attempt(() => this.repository.scheduleMaintenance(now));
+    await attempt(() => this.repository.scheduleBriefings(now));
+    await attempt(() => this.repository.scheduleMonitoring(now));
+    await attempt(() => this.repository.recover(now));
     const due = await this.repository.due(now);
-    for (const job of due) await this.queue.enqueue(job);
+    // No mark-as-enqueued race: PostgreSQL remains authoritative until worker claims.
+    for (const job of due) await attempt(() => this.queue.enqueue(job));
+    if (failed) throw Error('One or more scheduler operations failed');
   }
 }

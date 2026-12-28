@@ -43,7 +43,7 @@ describe('briefing scheduling', () => {
     expect(await new BriefingService(repo,gmail,notifications,()=>now,calendar).run(job)).toBe('completed');
     expect(recent).toHaveBeenCalledExactlyOnceWith(userId,now);
     expect(store.mock.calls[0][2]).toMatchObject({jobsStatus:'available',jobs:[{title:'Engineer',company:'Example',location:'Remote'}]});
-    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing_voice');
+    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing_voice',new Date(now.getTime()+300000));
     expect(gmail.search).not.toHaveBeenCalled(); expect(calendar.list).not.toHaveBeenCalled();
   });
   it('uses only selected headers and sends a fixed update only after persistence', async () => {
@@ -54,7 +54,7 @@ describe('briefing scheduling', () => {
     const notifications = { sendUpdate: vi.fn().mockResolvedValue({ attempted: 1, accepted: 1 }) };
     expect(await new BriefingService(repo, gmail, notifications, () => now).run(job)).toBe('completed');
     expect(store.mock.calls[0][2]).toEqual({ sourceStatus: 'available', emails: [{ id: 'a', from: 'x', subject: 'hello', date: 'today' }], truncated: true, calendarStatus: 'not_requested', events: [], calendarTruncated: false });
-    expect(notifications.sendUpdate).toHaveBeenCalledWith(userId);
+    expect(notifications.sendUpdate).toHaveBeenCalledWith(userId,'briefing',new Date(now.getTime()+300000));
     expect(gmail.search.mock.calls[0][0]).toBe(userId);
     store.mockResolvedValue(false);
     notifications.sendUpdate.mockClear();
@@ -74,10 +74,21 @@ describe('briefing scheduling', () => {
     expect(gmail.search).not.toHaveBeenCalled();
     expect(calendar.list).not.toHaveBeenCalled();
     expect(store.mock.calls[0][2]).toMatchObject({ gmailDigest: summary, emails: [], sourceStatus: 'available', truncated: true });
-    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId);
+    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing',new Date(now.getTime()+300000));
     active.mockResolvedValue(null);
     expect(await service.run(job)).toBe('failed');
     expect(digest.summarize).toHaveBeenCalledOnce();
+  });
+  it('stores late history without sending an expired scheduled notification', async () => {
+    const repo = new BriefingRepository();
+    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true, voiceCall: true,
+      includeGmail: false, includeGmailDigest: false, includeCalendar: false });
+    const store = vi.spyOn(repo, 'store').mockResolvedValue(true);
+    const notifications = { sendUpdate: vi.fn() };
+    const service = new BriefingService(repo, { search: vi.fn() }, notifications, () => new Date(now.getTime() + 300000));
+    expect(await service.run(job)).toBe('delivery_unconfirmed');
+    expect(store).toHaveBeenCalledOnce();
+    expect(notifications.sendUpdate).not.toHaveBeenCalled();
   });
   it('distinguishes unavailable source from empty mailbox, never reads disabled settings', async () => {
     const repo = new BriefingRepository(), active = vi.spyOn(repo, 'active').mockResolvedValue(null);

@@ -31,3 +31,11 @@ internal fun nextBriefingOccurrence(times: List<String>, timezone: String, now: 
 internal const val BRIEFING_INVITATION_MS = 5 * 60 * 1000L
 internal const val BRIEFING_LEASE_MS = 7 * 24 * 60 * 60 * 1000L
 internal fun currentBriefing(at: Long, now: Long) = at > 0 && now >= at && now - at < BRIEFING_INVITATION_MS
+
+internal enum class BriefingDisposition { INVALID, FUTURE, DUE, EXPIRED }
+internal fun briefingDisposition(at: Long, now: Long, handledAt: Long): BriefingDisposition = when {
+  at <= 0 || at <= handledAt -> BriefingDisposition.INVALID
+  now < at -> BriefingDisposition.FUTURE
+  currentBriefing(at, now) -> BriefingDisposition.DUE
+  else -> BriefingDisposition.EXPIRED
+}

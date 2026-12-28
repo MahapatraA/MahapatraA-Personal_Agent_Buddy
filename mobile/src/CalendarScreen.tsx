@@ -52,7 +52,16 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
     setItems([]); setNext(null); setWindow(null);
     if (value.connected) await load();
   };
-  useFocusEffect(useCallback(() => { void action(refresh); }, [api, owner]));
+  useFocusEffect(useCallback(() => {
+    void action(refresh);
+    let focused = true;
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active' && isCurrentOwner()) void eventAlarm.status(owner).then(value => {
+        if (focused && isCurrentOwner()) setAlarms(value);
+      }).catch(() => undefined);
+    });
+    return () => { focused = false; sub.remove(); };
+  }, [api, owner]));
   const disconnect = () => Alert.alert('Disconnect Calendar?', 'This removes the stored Calendar token, cancels Buddy Calendar alarms on this device and disables Calendar in future briefings. Existing briefing history can be deleted separately.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void action(async () => {
       const result = await api.calendarDisconnect(); await eventAlarm.clear(owner); setPreview(null); await refresh();
@@ -166,10 +175,19 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
         <Button title="Manage exact alarm permission" onPress={() => void action(() => eventAlarm.permission('exact'))} />
         <Button title="Manage alarm notification settings" onPress={() => void action(() => eventAlarm.permission('notifications'))} />
         <Button title="Manage full-screen alarm access" onPress={() => void action(() => eventAlarm.permission('fullscreen'))} />
+        <Button title="Test local alarm in 30 seconds" disabled={busy || !canAlarm} onPress={() => Alert.alert('Test Buddy alarm?', 'A generic alarm will ring in 30 seconds. No Google Calendar event is created.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Test', onPress: () => void action(async () => {
+            if (!isCurrentOwner()) return;
+            const at = new Date(Date.now() + 30000).toISOString();
+            setAlarms(await eventAlarm.add(owner, 'buddy-test:' + Crypto.randomUUID(), at, 0));
+            setNotice('Test alarm registered. Lock your phone to test device delivery.');
+          }) }
+        ])} />
         {alarms.items.length === 0 && <Text>No Buddy alarms scheduled on this device.</Text>}
         {alarms.items.map(alarm => <View key={alarm.id} style={styles.card}>
-          <Text style={styles.heading}>{items.find(item => item.id === alarm.eventId)?.title || 'Calendar event reminder'}</Text>
-          <Text>{alarm.ringing ? 'Ringing' : !canAlarm ? 'Permission required' : 'Scheduled'}: {new Date(alarm.at).toLocaleString()}</Text>
+          <Text style={styles.heading}>{alarm.eventId.startsWith('buddy-test:') ? 'Local test alarm' : items.find(item => item.id === alarm.eventId)?.title || 'Calendar event reminder'}</Text>
+          <Text>{alarm.ringing ? 'Ringing' : !canAlarm ? 'Permission required' : alarm.scheduled === false ? 'Registration pending — reopen Buddy' : alarm.scheduled ? 'Registered with Android' : 'Saved — registration unverified'}: {new Date(alarm.at).toLocaleString()}</Text>
           <Text>Event: {new Date(alarm.start).toLocaleString()}</Text>
           <Button tone="danger" title="Cancel Buddy alarm" disabled={busy} onPress={() => void action(async () => { setAlarms(await eventAlarm.cancel(owner, alarm.id)); setNotice('Buddy alarm cancelled; Google Calendar unchanged.'); })} />
         </View>)}

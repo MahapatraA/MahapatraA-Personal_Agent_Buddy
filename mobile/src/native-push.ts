@@ -82,15 +82,18 @@ export const pushNative: PushNative = {
       if (!subscribed) return;
       const testId = event.data?.kind === 'test' && typeof event.data.testId === 'string' &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(event.data.testId) ? event.data.testId : undefined;
-      const kind = testId ? 'test' : event.data?.kind === 'briefing_voice' ? 'briefing_voice' : 'update';
+      const supplied = event.data?.kind;
+      const kind = testId ? 'test' : supplied === 'briefing_voice' || supplied === 'briefing' || supplied === 'reminder' ? supplied : 'update';
       if (kind !== 'update' && (!event.sentTime || Date.now() - event.sentTime > 300000 || event.sentTime > Date.now() + 60000)) return;
       if (event.messageId && seen.has(event.messageId)) return;
       if (event.messageId) { if (seen.size >= 100) seen.clear(); seen.add(event.messageId); }
       const dispatch = (display: PushDisplay) => { if (subscribed) message({ kind, opened, testId, display }); };
       if (!opened && Platform.OS === 'android' && AppState.currentState === 'active') {
         try {
-          const helper = requireOptionalNativeModule<{ postForegroundNotification?: (briefing: boolean) => Promise<boolean>; postPushTestNotification?: () => Promise<boolean> }>('BuddyAssistant');
-          const posted = kind === 'test' ? helper?.postPushTestNotification?.() : helper?.postForegroundNotification?.(kind === 'briefing_voice');
+          const helper = requireOptionalNativeModule<{ postForegroundNotification?: (briefing: boolean) => Promise<boolean>; postPushTestNotification?: () => Promise<boolean>; postScheduledNotification?: (kind: 'briefing' | 'reminder') => Promise<boolean> }>('BuddyAssistant');
+          const posted = kind === 'test' ? helper?.postPushTestNotification?.()
+            : kind === 'briefing' || kind === 'reminder' ? (helper?.postScheduledNotification?.(kind) ?? helper?.postForegroundNotification?.(false))
+            : helper?.postForegroundNotification?.(kind === 'briefing_voice');
           if (posted) {
             void posted.then(ok => dispatch(ok ? 'posted' : 'blocked'), () => dispatch('unavailable'));
             return;

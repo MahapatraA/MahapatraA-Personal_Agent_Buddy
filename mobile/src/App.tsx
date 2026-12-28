@@ -704,7 +704,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.clear(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -796,10 +796,13 @@ export default function App() {
     let active = true;
     const sync = async () => {
       try {
-        if (!active || (owner && entryAccount.current !== owner)) return;
-        await assistantNative.reconcileWake(owner);
-        await eventAlarm.reconcile(owner);
-        await briefingAlarm.reconcile(owner);
+        const current = () => active && entryAccount.current === owner;
+        if (!current()) return;
+        await assistantNative.reconcileWake(owner).catch(() => undefined);
+        if (!current()) return;
+        await eventAlarm.reconcile(owner).catch(() => undefined);
+        if (!current()) return;
+        await briefingAlarm.reconcile(owner).catch(() => undefined);
         if (!owner || !active || entryAccount.current !== owner) return;
         const status = await briefingAlarm.status(owner);
         if (!status.enabled) return;
@@ -819,7 +822,7 @@ export default function App() {
     try {
       await assistantNative.reconcileWake(null).catch(() => undefined);
       await eventAlarm.reconcile(null).catch(() => undefined);
-      await briefingAlarm.clear(user?.id ?? null).catch(() => undefined);
+      await briefingAlarm.reconcile(null).catch(() => undefined);
       const stopping = pushRef.current?.signOut();
       const revoked = await api.logout();
       if (stopping) await Promise.race([stopping, new Promise<void>(resolve => setTimeout(resolve, 5000))]);

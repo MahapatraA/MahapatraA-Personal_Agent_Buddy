@@ -41,7 +41,7 @@ describe.skipIf(!redisUrl)('real Redis/BullMQ background dispatch', () => {
         expect((await repository.list(userId)).find(job => job.kind === 'job_monitor')?.status).toBe('completed');
       }, { timeout: 15000, interval: 200 });
       expect(monitorNotify.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId);
-      expect(notify).toHaveBeenCalledWith(userId);
+      expect(notify).toHaveBeenCalledWith(userId, new Date(now.getTime() + 86400000));
       expect(notify).toHaveBeenCalledTimes(1);
     } finally {
       await runtime.close();

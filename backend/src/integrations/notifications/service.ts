@@ -34,10 +34,10 @@ export class NotificationService {
     await this.store.remove(session, installationId);
     return { registered: false };
   }
-  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string): Promise<DeliveryResult> {
+  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string, expiresAt?: Date): Promise<DeliveryResult> {
     let token: string;
     try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); } catch { return 'failed'; }
-    const outcome = testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind);
+    const outcome = expiresAt ? await this.client(cfg).send(token, kind, undefined, expiresAt) : testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind);
     if (outcome === 'unregistered') await this.store.prune(device);
     return outcome;
   }
@@ -54,11 +54,11 @@ export class NotificationService {
     return { accepted: true, ...(testId ? { testId } : {}) };
   }
   /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
-  async sendUpdate(userId: string, kind: 'update' | 'briefing_voice' = 'update') {
+  async sendUpdate(userId: string, kind: Exclude<NotificationKind, 'test'> = 'update', expiresAt?: Date) {
     const cfg = this.configuration();
-    if (!cfg) return { attempted: 0, accepted: 0 }; // Disabled: definitely no delivery attempt.
+    if (!cfg || (expiresAt && expiresAt <= this.now())) return { attempted: 0, accepted: 0 }; // Disabled: definitely no delivery attempt.
     const devices = await this.store.active(userId, this.now());
-    const outcomes = await Promise.all(devices.map(d => this.deliver(d, kind, cfg)));
+    const outcomes = await Promise.all(devices.map(d => this.deliver(d, kind, cfg, undefined, expiresAt).catch(() => 'failed' as const)));
     return { attempted: outcomes.length, accepted: outcomes.filter(v => v === 'accepted').length };
   }
 }

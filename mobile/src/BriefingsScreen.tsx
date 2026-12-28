@@ -45,7 +45,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
         // Native Answer explicitly authorized this foreground briefing; still require an idle voice engine.
         if (voice.snapshot().phase === 'idle') startVoice(matching, true);
         else setInvitation(matching);
-      } else if (values.enabled && Date.now() - alarm.at < 120000 && Date.now() >= alarm.at) {
+      } else if (values.enabled && Date.now() - alarm.at < 300000 && Date.now() >= alarm.at) {
         setWaitingAlarm(true); clearTimeout(alarmPoll.current);
         alarmPoll.current = setTimeout(() => { if (focused.current && stamp === generation.current && AppState.currentState === 'active') void action(refresh); }, 5000);
       } else { alarmConsumed.current = alarm.id; setWaitingAlarm(false); setError('The scheduled briefing is not ready. Refresh history to listen when available.'); }
@@ -140,7 +140,10 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
     <Text style={styles.heading}>Alarm on this phone</Text>
     {alarmStatus.supported ? <>
       <Text>Ring at saved briefing times, even when Buddy is not open. Answer, unlock if needed, and Buddy reads the briefing and listens for a question. No telephone call. Open Buddy at least once a week to refresh the schedule.</Text>
-      <Text>{alarmStatus.enabled ? (alarmStatus.nextAt ? 'Next alarm: ' + nextRunLabel(new Date(alarmStatus.nextAt).toISOString(), savedTimezone) : 'Alarm enabled but not scheduled. Check permissions.') : 'Alarm is off on this phone.'}</Text>
+      <Text>{alarmStatus.enabled ? (alarmStatus.nextAt ? 'Next alarm: ' + nextRunLabel(new Date(alarmStatus.nextAt).toISOString(), savedTimezone) : alarmStatus.leaseExpired ? 'Alarm authorization expired. Refresh saved settings.' : 'Alarm enabled but not registered. Check permissions and refresh.') : 'Alarm is off on this phone.'}</Text>
+      {alarmStatus.enabled && alarmStatus.lastOutcome === 'missed' && <Notice text="A previous briefing alarm missed its delivery window." />}
+      {alarmStatus.enabled && alarmStatus.lastOutcome === 'post_failed' && <Notice text="Android could not post the previous alarm." />}
+      {alarmStatus.enabled && alarmStatus.lastOutcome === 'registration_failed' && <Notice text="Android could not register an alarm. Check exact alarm permissions and refresh." />}
       {!alarmStatus.notifications && <Button title="Allow alarm notifications" disabled={busy} onPress={() => void action(() => briefingAlarm.permission('notifications'))} />}
       {!alarmStatus.exact && <Button title="Allow exact alarms" disabled={busy} onPress={() => void action(() => briefingAlarm.permission('exact'))} />}
       {!alarmStatus.fullscreen && <Button title="Allow full-screen alarm (optional)" disabled={busy} onPress={() => void action(() => briefingAlarm.permission('fullscreen'))} />}

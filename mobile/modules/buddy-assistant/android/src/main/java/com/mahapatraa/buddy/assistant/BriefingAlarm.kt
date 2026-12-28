@@ -37,9 +37,22 @@ internal object BriefingAlarm {
   private fun notifications(c: Context) = requireNotNull(c.getSystemService(NotificationManager::class.java))
   private fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || alarms(c).canScheduleExactAlarms()
   private fun fullscreen(c: Context) = Build.VERSION.SDK_INT < 34 || notifications(c).canUseFullScreenIntent()
-  private fun ringIntent(c: Context) = Intent(c, BuddyBriefingAlarmReceiver::class.java).setAction(RING)
-  private fun ringPending(c: Context, token: String = "", at: Long = 0) =
-    PendingIntent.getBroadcast(c, ID, ringIntent(c).putExtra("token", token).putExtra("at", at), flags)
+  private fun ringIntent(c: Context, token: String, at: Long) =
+    Intent(c, BuddyBriefingAlarmReceiver::class.java).setAction(RING)
+      .setData(Uri.parse("buddy-briefing-ring:$token:$at")).putExtra("token", token).putExtra("at", at)
+  private fun ringPending(c: Context, token: String, at: Long) =
+    PendingIntent.getBroadcast(c, ID, ringIntent(c, token, at), flags)
+  private fun cancelPending(c: Context, token: String?, at: Long) {
+    // Cancel the previous release's mutable-extras identity too.
+    runCatching {
+      PendingIntent.getBroadcast(c, ID, Intent(c, BuddyBriefingAlarmReceiver::class.java).setAction(RING),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { alarms(c).cancel(it); it.cancel() }
+    }
+    if (token != null && at > 0) runCatching {
+      PendingIntent.getBroadcast(c, ID, ringIntent(c, token, at),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { alarms(c).cancel(it); it.cancel() }
+    }
+  }
   private fun channel(c: Context) {
     if (Build.VERSION.SDK_INT >= 26) notifications(c).createNotificationChannel(
       NotificationChannel(CHANNEL, "Buddy briefing alarms", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -57,9 +70,17 @@ internal object BriefingAlarm {
   }
   fun status(c: Context, owner: String): Map<String, Any> {
     val p = prefs(c)
+    val matching = p.getString("owner", null) == owner
+    val now = System.currentTimeMillis()
+    if (matching && sessionOwner == owner && !p.getBoolean("armed", false) && p.getLong("lease", 0) > now &&
+      exact(c) && canNotify(c)) restore(c, now)
     return mapOf("supported" to (Build.VERSION.SDK_INT >= 26), "enabled" to (p.getString("owner", null) == owner),
       "exact" to exact(c), "notifications" to canNotify(c), "fullscreen" to fullscreen(c),
-      "nextAt" to (p.getLong("nextAt", 0).takeIf { p.getString("owner", null) == owner && exact(c) && canNotify(c) } ?: 0L),
+      "nextAt" to (p.getLong("nextAt", 0).takeIf {
+        matching && p.getBoolean("armed", false) && p.getLong("lease", 0) > now && it > now && exact(c) && canNotify(c)
+      } ?: 0L),
+      "leaseExpired" to (matching && p.getLong("lease", 0) <= now),
+      "lastOutcome" to (if (matching) p.getString("lastOutcome", "") ?: "" else ""),
       "audible" to (Build.VERSION.SDK_INT < 26 || notifications(c).getNotificationChannel(CHANNEL)?.sound != null))
   }
   fun permission(activity: Activity, kind: String) {
@@ -75,21 +96,25 @@ internal object BriefingAlarm {
   }
   private var answered: Map<String, Any>? = null
   private var answeredOwner: String? = null
+  private var sessionOwner: String? = null
   fun clear(c: Context, owner: String? = null) {
     val p = prefs(c)
     if (owner != null && p.getString("owner", null) != owner) return
-    alarms(c).cancel(ringPending(c))
-    notifications(c).cancel(ID)
-    p.edit().clear().commit()
+    val token = p.getString("token", null); val at = p.getLong("nextAt", 0)
+    check(p.edit().clear().commit())
     answered = null; answeredOwner = null
+    cancelPending(c, token, at)
+    runCatching { notifications(c).cancel(ID) }
   }
   fun reconcile(c: Context, owner: String?) {
-    if (prefs(c).getString("owner", null) != owner) clear(c)
+    sessionOwner = owner
+    if (owner == null || prefs(c).getString("owner", null) != owner) clear(c)
+    else restore(c, System.currentTimeMillis())
   }
   fun configure(c: Context, owner: String, times: List<String>, zone: String, optIn: Boolean): Map<String, Any> {
     val p = prefs(c)
-    if (!optIn && p.getString("owner", null) != owner) return status(c, owner)
-    if (optIn) reconcile(c, owner)
+    if (optIn) check(sessionOwner == owner)
+    if (sessionOwner != owner || (!optIn && p.getString("owner", null) != owner)) return status(c, owner)
     check(Build.VERSION.SDK_INT >= 26)
     val now = System.currentTimeMillis()
     requireNotNull(nextBriefingOccurrence(times, zone, now))
@@ -100,29 +125,78 @@ internal object BriefingAlarm {
         .putString("zone", zone).putString("token", UUID.randomUUID().toString()).commit())
     }
     check(p.edit().putLong("lease", now + BRIEFING_LEASE_MS).commit())
-    // Do not replace a currently valid invitation when the app resumes.
-    if (!same || !currentBriefing(p.getLong("nextAt", 0), now) || !exact(c) || !canNotify(c)) schedule(c, now)
+    restore(c, now)
     return status(c, owner)
+  }
+  private fun arm(c: Context, token: String, at: Long, now: Long) {
+    val p = prefs(c)
+    check(p.edit().putBoolean("armed", false).commit())
+    if (at <= now || at >= p.getLong("lease", 0) || !exact(c) || !canNotify(c)) {
+      cancelPending(c, token, at)
+      return
+    }
+    try {
+      val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
+      val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
+      alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(at, show), ringPending(c, token, at))
+      check(p.edit().putBoolean("armed", true).commit())
+    } catch (_: Exception) {
+      cancelPending(c, token, at)
+      p.edit().putString("lastOutcome", "registration_failed").commit()
+    }
   }
   private fun schedule(c: Context, now: Long) {
     val p = prefs(c)
-    alarms(c).cancel(ringPending(c))
-    p.edit().remove("nextAt").remove("nextDate").remove("nextSlot").commit()
-    if (Build.VERSION.SDK_INT < 26 || p.getLong("lease", 0) <= now || !exact(c) || !canNotify(c)) return
     val token = p.getString("token", null) ?: return
+    val oldAt = p.getLong("nextAt", 0)
+    check(p.edit().remove("nextAt").remove("nextDate").remove("nextSlot").putBoolean("armed", false).commit())
+    cancelPending(c, token, oldAt)
+    if (Build.VERSION.SDK_INT < 26 || p.getLong("lease", 0) <= now) return
     val times = p.getString("times", null)?.split(",") ?: return
     val zone = p.getString("zone", null) ?: return
-    val next = nextBriefingOccurrence(times, zone, now) ?: return
+    // Never replay a slot already consumed when the wall clock moves backwards.
+    val next = nextBriefingOccurrence(times, zone, maxOf(now, p.getLong("handledAt", 0))) ?: return
     if (next.at >= p.getLong("lease", 0)) return
     check(p.edit().putLong("nextAt", next.at).putString("nextDate", next.date).putString("nextSlot", next.slot).commit())
-    try {
-      // User explicitly enabled an alarm-clock-style reminder. Android exposes its next
-      // alarm in system UI and wakes from idle, rather than relying on an FCM delivery.
-      val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
-      val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
-      alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(next.at, show), ringPending(c, token, next.at))
+    arm(c, token, next.at, now)
+  }
+  private fun restore(c: Context, now: Long) {
+    val p = prefs(c)
+    val token = p.getString("token", null) ?: return
+    val at = p.getLong("nextAt", 0)
+    // Recovery is safe even after process death: the slot is consumed in persistent storage before posting.
+    when (briefingDisposition(at, now, p.getLong("handledAt", 0))) {
+      BriefingDisposition.FUTURE -> {
+        cancelPending(c, token, at)
+        arm(c, token, at, now)
+      }
+      BriefingDisposition.DUE, BriefingDisposition.EXPIRED -> consumeSlot(c, now, at)
+      BriefingDisposition.INVALID -> schedule(c, now)
     }
-    catch (_: SecurityException) { p.edit().remove("nextAt").commit() }
+  }
+  private fun consumeSlot(c: Context, now: Long, at: Long) {
+    val p = prefs(c)
+    val disposition = briefingDisposition(at, now, p.getLong("handledAt", 0))
+    if (disposition != BriefingDisposition.DUE && disposition != BriefingDisposition.EXPIRED) return
+    val date = p.getString("nextDate", null); val slot = p.getString("nextSlot", null)
+    val token = p.getString("token", null)
+    check(p.edit().putLong("handledAt", at).remove("nextAt").remove("nextDate").remove("nextSlot")
+      .putBoolean("armed", false).commit())
+    cancelPending(c, token, at)
+    var outcome = "missed"
+    try {
+      if (disposition == BriefingDisposition.DUE && date != null && slot != null && now < p.getLong("lease", 0) && exact(c) && canNotify(c)) {
+        val id = UUID.randomUUID().toString()
+        check(p.edit().putString("activeId", id).putLong("activeAt", at)
+          .putLong("activeUntil", minOf(now + 120000L, at + BRIEFING_INVITATION_MS))
+          .putString("activeDate", date).putString("activeSlot", slot).commit())
+        try { post(c, id, at); outcome = "posted" }
+        catch (_: Exception) { dismiss(c, id); outcome = "post_failed" }
+      }
+    } finally {
+      p.edit().putString("lastOutcome", outcome).commit()
+      schedule(c, now)
+    }
   }
   private fun active(c: Context, id: String?): Boolean {
     val p = prefs(c); val now = System.currentTimeMillis()
@@ -133,25 +207,22 @@ internal object BriefingAlarm {
   fun receive(c: Context, intent: Intent) {
     val p = prefs(c)
     when (intent.action) {
-      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
       AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
         if (intent.action != AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
           dismiss(c, p.getString("activeId", null))
           answered = null; answeredOwner = null
         }
-        if (p.getString("owner", null) != null) schedule(c, System.currentTimeMillis())
+        if (p.getString("owner", null) != null) restore(c, System.currentTimeMillis())
       }
       DISMISS -> dismiss(c, intent.getStringExtra("id"))
       RING -> {
         val now = System.currentTimeMillis()
         val at = intent.getLongExtra("at", 0)
         if (at <= 0 || at != p.getLong("nextAt", 0) || intent.getStringExtra("token") != p.getString("token", null)) return
-        val date = p.getString("nextDate", null); val slot = p.getString("nextSlot", null)
-        try { schedule(c, maxOf(now, at)) } catch (_: Exception) { /* Current valid slot can still be offered. */ }
-        if (date == null || slot == null || !currentBriefing(at, now) || now >= p.getLong("lease", 0) || !canNotify(c)) return
-        val id = UUID.randomUUID().toString()
-        check(p.edit().putString("activeId", id).putLong("activeAt", at).putLong("activeUntil", minOf(now + 120000L, at + BRIEFING_INVITATION_MS)).putString("activeDate", date).putString("activeSlot", slot).commit())
-        post(c, id, at)
+        // Early or duplicated broadcasts cannot advance the schedule.
+        if (now < at) { p.getString("token", null)?.let { arm(c, it, at, now) }; return }
+        consumeSlot(c, now, at)
       }
     }
   }
@@ -173,8 +244,8 @@ internal object BriefingAlarm {
   fun dismiss(c: Context, id: String?) {
     val p = prefs(c)
     if (id == null || id != p.getString("activeId", null)) return
-    notifications(c).cancel(ID)
     p.edit().remove("activeId").remove("activeAt").remove("activeUntil").remove("activeDate").remove("activeSlot").commit()
+    runCatching { notifications(c).cancel(ID) }
   }
   fun silence(c: Context, id: String?) {
     if (active(c, id)) notifications(c).cancel(ID)

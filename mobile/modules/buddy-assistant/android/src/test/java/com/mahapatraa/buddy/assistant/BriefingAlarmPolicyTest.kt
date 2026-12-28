@@ -27,6 +27,15 @@ class BriefingAlarmPolicyTest {
     assertTrue(currentBriefing(100, 100))
     assertFalse(currentBriefing(100, 100 + BRIEFING_INVITATION_MS))
   }
+  @Test fun recoveryDoesNotAdvanceEarlyOrReplayConsumedSlots() {
+    val at = ms("2026-12-27T16:27:00Z")
+    assertEquals(BriefingDisposition.FUTURE, briefingDisposition(at, at - 1, 0))
+    assertEquals(BriefingDisposition.DUE, briefingDisposition(at, at + BRIEFING_INVITATION_MS - 1, 0))
+    assertEquals(BriefingDisposition.EXPIRED, briefingDisposition(at, at + BRIEFING_INVITATION_MS, 0))
+    assertEquals(BriefingDisposition.INVALID, briefingDisposition(at, at - 100, at))
+    assertEquals(BriefingDisposition.INVALID, briefingDisposition(at, at, at))
+    assertEquals(BriefingDisposition.INVALID, briefingDisposition(0, at, 0))
+  }
   @Test(expected = IllegalArgumentException::class) fun duplicateSlotsRejected() {
     nextBriefingOccurrence(listOf("08:00", "08:00"), "UTC", 100)
   }
