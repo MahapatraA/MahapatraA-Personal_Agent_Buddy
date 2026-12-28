@@ -40,7 +40,7 @@ export function checkRelease(root) {
     previous = snapshot.id;
   }
 
-  for (const file of ['README.md','DESIGN.md','RELEASE.md','V1_DEVICE_ACCEPTANCE.md','scripts/verify-android-device.mjs','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','SECURITY_AUDIT.md','TESTING.md','DEPLOYMENT.md','mobile/UX_TESTING.md', '.github/workflows/backend-ci.yml','.github/workflows/mobile-ci.yml','.github/workflows/deployment-ci.yml']) {
+  for (const file of ['README.md','DESIGN.md','RELEASE.md','V1_DEVICE_ACCEPTANCE.md','scripts/verify-android-device.mjs','scripts/device-acceptance.mjs','scripts/device-acceptance.test.mjs','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','SECURITY_AUDIT.md','TESTING.md','DEPLOYMENT.md','mobile/UX_TESTING.md', '.github/workflows/backend-ci.yml','.github/workflows/mobile-ci.yml','.github/workflows/deployment-ci.yml']) {
     requireThat(existsSync(resolve(root, file)), `Missing release document or workflow: ${file}`);
   }
   for (const file of ['RELEASE.md','CHANGELOG.md']) {

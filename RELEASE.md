@@ -12,16 +12,16 @@ See [CHANGELOG.md](CHANGELOG.md). The frozen candidate includes private Gmail di
 
 **M27.8:** verify the updated candidate, not the original M24 build. Follow the [final integration checklist](LIVE_TESTING.md#m278--final-integration-and-single-rebuild). A valid configuration, passing mock tests or a successful bundle is not live-provider/device evidence.
 
-## M31.8 release stabilization
+## M32.7 release stabilization
 
-Use the [V1 device acceptance runbook](V1_DEVICE_ACCEPTANCE.md) for a single consistent backend and Android APK rebuild, installed APK preflight and prioritized real-device/live integration tests. The previously merged M31.7 candidate passed Backend, Mobile, Deployment and native Android preview CI. These are automated checks, not evidence of live providers or a physical device. The ordinary release still disables default-dialer control; keep hands-free/device-specific functions optional until proven on the intended device. Retain RC metadata and do not tag/distribute a stable release until the gates pass.
+Use the [V1 device acceptance runbook](V1_DEVICE_ACCEPTANCE.md) for a single consistent backend and Android APK rebuild, installed APK preflight and prioritized real-device/live integration tests. The merged M32.6 PR passed Backend, Mobile, Deployment and native Android preview CI. M32.7 adds the local physical-device record and 28-row gate, including single-utterance wake and call-aware rearm. Use `--record` only for the actual installed APK check and run `node scripts/device-acceptance.mjs check --apk <path>` after recording observations. This is a maintainer evidence consistency gate, not automated physical proof or a stable release approval. These are automated checks, not evidence of live providers or a physical device. The ordinary release still disables default-dialer control; keep hands-free/device-specific functions optional until proven on the intended device. Retain RC metadata and do not tag/distribute a stable release until the gates pass.
 
 ## Repository and CI gates
 
 - [ ] Merge the release-candidate PR only after Backend, Mobile and Deployment CI pass on the reviewed head. Do not bypass failed or skipped checks.
 - [ ] Review [TESTING.md](TESTING.md), [SECURITY_AUDIT.md](SECURITY_AUDIT.md), and dependency advisory reports; resolve critical release blockers, document remaining limitations.
 - [ ] From a fresh clone, verify the documented setup with example configuration and no real credentials. Confirm migrations on an empty database and rehearse upgrades from a backed-up existing database.
-- [ ] Verify release metadata with `node scripts/check-release.mjs` and `node --test scripts/check-release.test.mjs` from the root. Run the tracked-file secret guard separately.
+- [ ] Verify release metadata with `node scripts/check-release.mjs` and `node --test scripts/check-release.test.mjs scripts/device-acceptance.test.mjs` from the root. Run the tracked-file secret guard separately.
 
 ## Source-publication approval (maintainer decision)
 
