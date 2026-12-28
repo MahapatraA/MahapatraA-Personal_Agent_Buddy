@@ -7,7 +7,8 @@ import type { Transaction } from '../db/client';
 import { hasActiveRefreshFamily } from '../repositories/refresh-token.repository';
 import { CalendarService } from '../integrations/calendar/service';
 import { WebSearchService } from '../integrations/web-search/service';
-import { classifyWebCommand } from '../integrations/web-search/command';
+import { classifyWebCommand, freshnessCandidate } from '../integrations/web-search/command';
+import { classifyFreshness } from '../integrations/web-search/freshness';
 import { eventCancellation, eventConfirmation, eventPreview, isEventRequest, noLockedTools, pendingVoiceEvent, validLockedTools, type LockedTools, type LockedReply, type PendingVoiceEvent } from './locked-tools';
 
 const MAX_SESSIONS = 1000;
@@ -145,7 +146,14 @@ export class LockedVoiceService {
         lease.pending = pendingVoiceEvent(event, this.now(), lease.expires);
         return { reply: eventPreview(event), confirmationRequired: true };
       }
-      const webCommand = classifyWebCommand(question);
+      let webCommand = classifyWebCommand(question);
+      if (!webCommand && !requiresUnlock(question) && freshnessCandidate(question)) {
+        if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };
+        if (lease.webAttempts >= 12) return { reply: 'The locked web search limit is reached. Unlock Buddy for more searches.' };
+        try { webCommand = await classifyFreshness(question, this.provider, undefined, undefined, controller.signal); }
+        catch (error) { await check(); throw error; }
+        await check();
+      }
       if (webCommand) {
         if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };
         // Do not send conversational history, account details or other tools to web providers.

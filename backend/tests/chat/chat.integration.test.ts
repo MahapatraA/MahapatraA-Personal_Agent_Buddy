@@ -110,6 +110,40 @@ describe('M5 chat and conversations', () => {
     expect(search).toHaveBeenCalledTimes(1);
   });
 
+  it('routes semantic current questions with isolated original query, usage, replay and history exclusion', async () => {
+    const excerpt = 'Public release documentation provides the product launch status.';
+    const search = vi.fn().mockResolvedValue([{ id: 1, title: 'Release notes', url: 'https://developer.android.com/about/versions', excerpt }]);
+    const generate = vi.fn<AIProvider['generate']>()
+      .mockResolvedValueOnce({ content: 'Private previous reply', toolCalls: [] })
+      .mockResolvedValueOnce({ content: '{"intent":"web"}', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Release documentation provides the launch status.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce(final);
+    const factory = () => ({ generate });
+    const web = new WebSearchService(factory, { configuration: () => ({ key: 'secret-key' }), search });
+    const app = createApp(new ChatService(factory, new CommandRouter(), web));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Private previous user text')).expect(200);
+    const data = { ...payload(id, 'Has Android 17 launched yet?'), useMemory: true, allowActions: true };
+    await request(app).post('/api/chat').set('Authorization', b.auth).send(data).expect(404);
+    expect(generate).toHaveBeenCalledOnce();
+    const response = await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200);
+    expect(response.body.run).toMatchObject({ localCommand: 'web', providerCalls: 2, toolCalls: 1, inputTokens: 21, outputTokens: 7 });
+    expect(response.body.message.content).toContain('https://developer.android.com/about/versions');
+    expect(search.mock.calls[0][0]).toBe('Has Android 17 launched yet');
+    for (const [req] of generate.mock.calls.slice(1)) {
+      expect(req.tools).toEqual([]);
+      expect(req.messages).toHaveLength(2);
+      expect(JSON.stringify(req.messages)).not.toContain('Private previous');
+      expect(JSON.stringify(req.messages)).not.toContain('secret-key');
+    }
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200)).body.replayed).toBe(true);
+    expect(search).toHaveBeenCalledOnce();
+    expect(generate).toHaveBeenCalledTimes(3);
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
+    expect(JSON.stringify(generate.mock.calls[3][0].messages)).not.toContain('Public release documentation');
+    expect(JSON.stringify(generate.mock.calls[3][0].messages)).not.toContain('Has Android 17 launched yet');
+  });
+
   it('requires authentication and validates request bodies', async () => {
     const { app, generate } = mockApp();
     expect((await request(app).get('/api/conversations')).status).toBe(401);

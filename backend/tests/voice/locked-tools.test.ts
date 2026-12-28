@@ -135,6 +135,35 @@ describe('locked tool execution', () => {
     expect(f.webAnswer).toHaveBeenCalledOnce();
     expect((await f.ask('Call Maa')).reply).toContain('unlock');
   });
+  it('automatically routes current questions only with locked web permission', async () => {
+    const off = fixture(false, false);
+    for (const text of ['India vs Sri Lanka live score', 'Has Android 17 launched yet?'])
+      expect((await off.ask(text)).reply).toContain('Locked web search is off');
+    expect(off.webAnswer).not.toHaveBeenCalled();
+    expect(off.generate).not.toHaveBeenCalled();
+    const f = fixture();
+    await f.ask('What is the Taj Mahal?');
+    expect((await f.ask('India vs Sri Lanka live score')).reply).toContain('public sources');
+    expect(f.webAnswer.mock.calls[0]?.[0]).toBe('India vs Sri Lanka live score');
+    expect(f.generate).toHaveBeenCalledOnce();
+    f.generate.mockResolvedValueOnce({ content: '{"intent":"web"}', toolCalls: [] });
+    expect((await f.ask('Has Android 17 launched yet?')).reply).toContain('public sources');
+    expect(f.webAnswer.mock.calls[1]?.[0]).toBe('Has Android 17 launched yet');
+    expect(f.webAnswer.mock.calls[1]?.[3]).toBe('voice');
+    expect(f.generate.mock.calls[1]?.[0].messages).toHaveLength(2);
+    expect(JSON.stringify(f.generate.mock.calls[1]?.[0].messages)).not.toContain('Taj Mahal');
+    expect((await f.ask('What is on my calendar today?')).reply).toContain('unlock');
+    expect(f.webAnswer).toHaveBeenCalledTimes(2);
+  });
+  it('rechecks the live locked session before a semantically routed search', async () => {
+    const f = fixture();
+    f.generate.mockImplementationOnce(async () => {
+      f.service.revoke(f.token);
+      return { content: '{"intent":"web"}', toolCalls: [] };
+    });
+    await expect(f.ask('Has Android 17 launched yet?')).rejects.toMatchObject({ status: 401 });
+    expect(f.webAnswer).not.toHaveBeenCalled();
+  });
   it('rejects invalid timezone and does not expose calendar reads or other personal tools', async () => {
     const f = fixture();
     expect(() => f.service.issue('owner', 'family', { autoRearm: false, minutes: 15, chargingOnly: false,
