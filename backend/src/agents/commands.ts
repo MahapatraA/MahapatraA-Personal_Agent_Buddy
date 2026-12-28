@@ -199,7 +199,7 @@ export class CommandRouter {
               signal.throwIfAborted();
               await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
               return 'Calendar proposal ready: ' + event.title + '\nStart: ' + proposalTime(event.start, zone) + '\nEnd: ' + proposalTime(event.end, zone) + '\nTime zone: ' + zone +
-                '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals, where you can also choose a Buddy device alarm. No event has been created.';
+                '\nReminder: ' + event.reminderMinutes + ' minutes before (' + proposalTime(new Date(Date.parse(event.start) - event.reminderMinutes * 60000).toISOString(), zone) + ') via Google Calendar. Review the exact proposal in Approvals, where you can also choose a Buddy device alarm. No event has been created.';
             }
             signal.throwIfAborted();
             const current = now();

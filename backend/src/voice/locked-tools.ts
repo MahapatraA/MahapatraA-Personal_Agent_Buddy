@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { validTimezone } from '../briefings/schedule';
+import { calendarDayPattern } from '../integrations/calendar/date-time';
 import { normalizeEventSpeech } from '../integrations/calendar/event-speech';
-import { parseEventRequest, type EventInput } from '../integrations/calendar/event';
+import { normalizeEventRequest, parseEventRequest, type EventInput } from '../integrations/calendar/event';
 
 export interface LockedTools { web: boolean; calendar: boolean; timezone: string }
 export const noLockedTools: LockedTools = { web: false, calendar: false, timezone: 'UTC' };
@@ -17,8 +18,8 @@ export function normalizeLockedEvent(text: string): string {
 export function parseLockedEvent(text: string, now: Date, timezone: string, connectionId: string): EventInput | null {
   if (!isEventRequest(text)) return null;
   // An explicit date and reminder are required for a locked-screen write.
-  const normalized = normalizeLockedEvent(text);
-  if (!/\b(?:today|tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)? [a-z]+ \d{4}|[a-z]+ \d{1,2}(?:st|nd|rd|th)?,? \d{4})\s+at\b/i.test(normalized)) return null;
+  const normalized = normalizeEventRequest(normalizeLockedEvent(text));
+  if (!new RegExp(' ' + calendarDayPattern + ' at ', 'i').test(normalized)) return null;
   return parseEventRequest(normalized, now, timezone, connectionId);
 }
 export interface PendingVoiceEvent { event: EventInput; requestId: string; expires: number }

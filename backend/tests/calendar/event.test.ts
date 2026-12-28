@@ -15,7 +15,8 @@ describe('M27.4 calendar event proposals', () => {
   it('resolves voice/typed requests without a model with exact UTC times and custom reminder', () => {
     expect(event).toEqual({ title: 'OA', start: '2031-01-02T12:30:00.000Z', end: '2031-01-02T13:00:00.000Z', timezone: zone, reminderMinutes: 15, connectionId });
     expect(classifyCommand('Hey Buddy, ' + text)).toEqual({ kind: 'calendar', eventRequest: text });
-    expect(parseEventRequest('I want to do the OA at 6 pm remind me before 15 min', now, zone, connectionId)?.start).toBe('2031-01-01T12:30:00.000Z');
+    expect(parseEventRequest('I want to do the OA at 6 pm remind me before 15 min', now, zone, connectionId)).toBeNull();
+    expect(parseEventRequest('I want to do the OA today at 6 pm remind me before 15 min', now, zone, connectionId)?.start).toBe('2031-01-01T12:30:00.000Z');
     expect(parseEventRequest('Create an event called Interview 2031-01-03 at 18:00 for 60 minutes remind me 30 minutes before', now, zone, connectionId)).toMatchObject({ start: '2031-01-03T12:30:00.000Z', end: '2031-01-03T13:30:00.000Z' });
     expect(classifyCommand('Schedule a reminder at 6 pm')).toEqual({ kind: 'reminder', request: 'Schedule a reminder at 6 pm' });
   });
@@ -108,7 +109,53 @@ describe('M31.5 manual and spoken Calendar requests', () => {
 });
 
 it('never absorbs an unsupported date into the event title and proposes today', () => {
-  for (const date of ['on Friday', 'next week', 'on January 3', '03/01/2031', 'day after tomorrow', 'yesterday']) {
+  for (const date of ['next week', 'on January 3', '03/01/2031', 'yesterday']) {
     expect(parseEventRequest('Schedule interview ' + date + ' at 6 pm remind me 15 minutes before', now, zone, connectionId), date).toBeNull();
   }
+});
+
+describe('F5 natural Calendar scheduling', () => {
+  it.each([
+    ['Schedule interview day after tomorrow at noon remind me half an hour before', '2031-01-03T06:30:00.000Z', 30, 30],
+    ['I have an interview on Friday at ten in the morning and remind me a quarter of an hour before', '2031-01-03T04:30:00.000Z', 15, 30],
+    ['My interview is next Monday at quarter past six pm, remind me before an hour', '2031-01-06T12:45:00.000Z', 60, 30],
+    ['Schedule interview in two weeks at half past six pm for one and a half hours remind me 20 minutes before', '2031-01-15T13:00:00.000Z', 20, 90],
+    ['Schedule interview at ten am on 3 January 2031 and remind me at the start time', '2031-01-03T04:30:00.000Z', 0, 30],
+    ['Schedule interview this Sunday at midnight remind me 15 minutes before', '2031-01-04T18:30:00.000Z', 15, 30],
+    ['Schedule interview in a week at quarter to six pm for 2 hours remind me 15 minutes before', '2031-01-08T12:15:00.000Z', 15, 120],
+  ])('routes and resolves %s', (phrase, start, reminderMinutes, duration) => {
+    const plan = planRequest(phrase);
+    expect(plan.kind).toBe('single');
+    if (plan.kind !== 'single' || plan.command.kind !== 'calendar') throw Error('Not Calendar');
+    const event = parseEventRequest(plan.command.eventRequest!, now, zone, connectionId);
+    expect(event).toMatchObject({ title: 'interview', start, reminderMinutes, timezone: zone, connectionId });
+    expect((Date.parse(event!.end) - Date.parse(event!.start)) / 60000).toBe(duration);
+  });
+  it('defines weekday semantics in the device zone and does not guess unsupported or ambiguous details', () => {
+    const at = new Date('2031-01-02T23:30:00Z'); // Friday in India, Thursday UTC
+    expect(parseEventRequest('Schedule interview Friday at 10 am remind me 15 minutes before', at, zone, connectionId)?.start).toBe('2031-01-10T04:30:00.000Z');
+    expect(parseEventRequest('Schedule interview this Friday at 10 am remind me 15 minutes before', at, zone, connectionId)?.start).toBe('2031-01-03T04:30:00.000Z');
+    for (const phrase of [
+      'Schedule interview this Monday at noon remind me 15 minutes before',
+      'Schedule interview in zero days at noon remind me 15 minutes before',
+      'Schedule interview in 367 days at noon remind me 15 minutes before',
+      'Schedule interview next next Friday at noon remind me 15 minutes before',
+      'Schedule interview after tomorrow at noon remind me 15 minutes before',
+      'Schedule interview tomorrow at ten remind me 15 minutes before',
+      'Schedule interview tomorrow at morning remind me 15 minutes before',
+      'Schedule interview tomorrow at quarter to twelve am remind me 15 minutes before',
+      'Schedule interview tomorrow at 10 am remind me approximately 15 minutes before',
+      'Schedule interview 3 February at 10 am remind me 15 minutes before',
+      'Schedule interview tomorrow at 10 am remind me half an hour before and send email'
+    ]) expect(parseEventRequest(phrase, now, zone, connectionId), phrase).toBeNull();
+    expect(planRequest('Schedule interview next Friday at noon and remind me half an hour before and send email').kind).toBe('clarify');
+    expect(planRequest('My interview is next Friday at noon').kind).toBe('chat');
+    expect(planRequest('Schedule a reminder in 20 minutes')).toMatchObject({ kind: 'single', command: { kind: 'reminder' } });
+  });
+  it('never shifts a natural date across a DST gap or overlap', () => {
+    const east = 'America/New_York';
+    const phrase = 'Schedule interview tomorrow at ';
+    expect(parseEventRequest(phrase + 'half past two am remind me half an hour before', new Date('2031-03-08T12:00:00Z'), east, connectionId)).toBeNull();
+    expect(parseEventRequest(phrase + 'half past one am remind me half an hour before', new Date('2031-11-01T12:00:00Z'), east, connectionId)).toBeNull();
+  });
 });

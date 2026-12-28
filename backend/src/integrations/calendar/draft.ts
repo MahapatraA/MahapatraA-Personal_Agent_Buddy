@@ -1,7 +1,7 @@
-import { z } from 'zod';
 import { commandText } from '../../agents/natural-intent';
 import { normalizeEventRequest } from './event';
 import { normalizeEventSpeech } from './event-speech';
+import { calendarDayPattern, explicitDate, normalizeDateOrder, normalizeNamedDate, resolveCalendarDay, validCalendarDay } from './date-time';
 import { localDate } from '../../briefings/schedule';
 
 /** Ephemeral, user-authored slots only. Never use an assistant answer, tool
@@ -18,38 +18,32 @@ export interface EventDraft {
 export type DraftStep = { kind: 'collect'; draft: EventDraft; reply: string } |
   { kind: 'ready'; request: string; dayEnteredAt?: number } | { kind: 'cancel'; reply: string };
 
-const dayPattern = '(?:today|tomorrow|\\d{4}-\\d{2}-\\d{2})';
+const dayPattern = calendarDayPattern;
 const timePattern = '(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)?)';
 const unit = '(?:minutes?|mins?|hours?|hrs?)';
 const safeTitle = (text: string) => /^[\p{L}\p{N} ._()&'-]{1,100}$/u.test(text) &&
-  !/\b(?:today|tomorrow|yesterday|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|last|week|month|year|at|before|after|remind|reminder|minutes?|hours?|send|emails?|mails?|gmails?|inbox|delete|edit|cancel|ignore|override|invite|call|dial|apply|submit|search|book|schedule|create|add|upload|download|notify|briefing|notification|monitor|confirm|approve|then|instead|also|yes|no|system|prompt)\b/i.test(text) &&
-  !/\d{1,4}[-./]\d{1,2}/.test(text) && !/^(?:it|that|this|them|something|one|event|calendar)$/i.test(text);
-const validDate = (day: string) => /^(?:today|tomorrow)$/i.test(day) || z.iso.date().safeParse(day).success;
+  !/\b(?:today|tomorrow|yesterday|tonight|noon|midnight|morning|afternoon|evening|days?|weeks?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|last|week|month|year|at|before|after|remind|reminder|minutes?|hours?|send|emails?|mails?|gmails?|inbox|delete|edit|cancel|ignore|override|invite|call|dial|apply|submit|search|book|schedule|create|add|upload|download|notify|briefing|notification|monitor|confirm|approve|then|instead|also|yes|no|system|prompt)\b/i.test(text) &&
+  !/\d{1,4}[-./]\d{1,2}/.test(text) && !/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?: +\d{1,2})?$/i.test(text) && !/^(?:it|that|this|them|something|one|event|calendar)$/i.test(text);
+const validDate = validCalendarDay;
 const validTime = (time: string) => {
   const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(time);
   return !!m && Number(m[2] ?? 0) < 60 && (m[3] ? Number(m[1]) >= 1 && Number(m[1]) <= 12 : m[2] !== undefined && Number(m[1]) <= 23);
 };
 const amount = (n: string, u: string) => Number(n) * (/^h/i.test(u) ? 60 : 1);
-const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
-const month = '(' + months.join('|') + ')';
-const ordinal = '(\\d{1,2})(?:st|nd|rd|th)?';
-const isoDay = (year: string, name: string, day: string) => year + '-' + String(months.indexOf(name.toLowerCase()) + 1).padStart(2, '0') + '-' + day.padStart(2, '0');
-const textOf = (text: string) => normalizeEventRequest(normalizeEventSpeech(commandText(text)))
-  .replace(new RegExp('(^| )(?:on )?' + ordinal + ' ' + month + ' (\\d{4})(?=$|[ ,])', 'i'), (_all, prefix, day, name, year) => prefix + isoDay(year, name, day))
-  .replace(new RegExp('(^| )(?:on )?' + month + ' ' + ordinal + ',? (\\d{4})(?=$|[ ,])', 'i'), (_all, prefix, name, day, year) => prefix + isoDay(year, name, day))
+const textOf = (text: string) => normalizeEventRequest(normalizeDateOrder(normalizeNamedDate(normalizeEventSpeech(commandText(text)))))
   .replace(/,?\s+and remind me\b/i, ' remind me').trim();
 const startPattern = /^(?:(?:i want to )?schedule(?:\s+|$)|(?:i want to )?(?:create|add|book|arrange|set up) (?=(?:an? |the |my )?(?:(?:calendar )?event|meeting|interview|appointment|assessment|oa)\b))/i;
 function titleAndDetails(rest: string) {
   const text = rest.replace(/^(?:(?:an? |the )?(?:calendar )?event)(?: (?:called|for))?(?: |$)/i, '').replace(/^(?:an? |my )/i, '').trim();
   // Do not allow unsupported date/time syntax to become part of the title.
-  const boundary = new RegExp('(?:^| )(?:' + dayPattern + '|on |at |remind me |for \\d+ '+ unit + ')', 'i').exec(text);
+  const boundary = new RegExp('(?:^| )(?:(?:' + dayPattern + ')(?=$|[ ,])|on |at |remind me |for \\d+ '+ unit + ')', 'i').exec(text);
   if (!boundary) return { title: text, details: '' };
   return { title: text.slice(0, boundary.index).trim(), details: text.slice(boundary.index).trim() };
 }
 function prompt(draft: EventDraft, error?: string): DraftStep {
   const summary = [draft.title, draft.day, draft.time, draft.duration === undefined ? undefined : draft.duration + ' minutes duration',
     draft.reminder === undefined ? undefined : draft.reminder + ' minutes before'].filter(Boolean).join(', ');
-  const question = !draft.title ? 'What is the event name?' : !draft.day ? 'What date? Say today, tomorrow, or YYYY-MM-DD.' :
+  const question = !draft.title ? 'What is the event name?' : !draft.day ? 'What date? Say today, tomorrow, a weekday, or YYYY-MM-DD.' :
     !draft.time ? (draft.ambiguousHour ? 'Is ' + draft.ambiguousHour + ' AM or PM?' : 'What exact start time? Include AM or PM, or use 24-hour HH:MM.') :
     draft.reminder === undefined ? 'How many minutes or hours before should I remind you? Say, for example, 15 minutes before.' :
     'Please repeat the complete event request.';
@@ -70,7 +64,7 @@ export function stepEventDraft(raw: string, previous: EventDraft | undefined, no
   const text = textOf(raw);
   if (previous && /^(?:cancel(?: the)?(?: event| draft)?|no|never mind|forget it|stop|reset (?:task|conversation) context|clear (?:task|conversation) context)$/i.test(text))
     return { kind: 'cancel', reply: 'Event draft cancelled. Nothing was scheduled.' };
-  const start = startPattern.exec(text);
+  const start = startPattern.exec(text) ?? (/\bremind me\b/i.test(text) ? /^i want to (?:do|attend) /i.exec(text) : null);
   if (!start && !previous) return null;
   // Leave generic reminder/monitoring commands to their existing routes.
   if (start) {
@@ -103,14 +97,14 @@ export function stepEventDraft(raw: string, previous: EventDraft | undefined, no
       return prompt(draft, 'I still need the missing details.');
     // Only a clearly recognizable slot may inherit a draft. A new unrelated
     // question starts a new task even if it contains a time or date.
-    if (!/^(?:on |today\b|tomorrow\b|\d|at |remind me\b|before |for \d|am$|pm$)/i.test(details)) return null;
+    if (!new RegExp('^(?:on |for |' + dayPattern + '(?=$|[ ,])|\\d|at |remind me\\b|before |for \\d|am$|pm$)', 'i').test(details)) return null;
   }
   if (!details) return finish(draft);
   // Date, time, optional duration and reminder can arrive together or separately.
   // Start with the prior draft, but make changes atomic if any residue is invalid.
   const next = { ...draft };
   let error: string | undefined;
-  const date = new RegExp('^(?:on )?(' + dayPattern + ')(?=$|[ ,])', 'i').exec(details);
+  const date = new RegExp('^(?:(?:on|for) )?(' + dayPattern + ')(?=$|[ ,])', 'i').exec(details);
   if (date) {
     if (!validDate(date[1])) return prompt({ ...draft, day: undefined, dayEnteredAt: undefined }, 'That date is invalid.');
     next.day = date[1].toLowerCase();
@@ -143,6 +137,7 @@ export function stepEventDraft(raw: string, previous: EventDraft | undefined, no
     next.reminder = value;
     details = '';
   }
+  if (/^remind me$/i.test(details)) return prompt({ ...next, reminder: undefined });
   if (details) return prompt(draft, 'Please give an explicit date, exact time or reminder without extra instructions.');
   return error ? prompt(next, error) : finish(next);
 }
@@ -156,6 +151,17 @@ export function orphanEventOffset(message: string): boolean {
 /** A relative day is ambiguous once the local date has rolled over. Request a
  * new date rather than silently scheduling a different day. */
 export function draftDayStillCurrent(request: string, enteredAt: number | undefined, now: Date, zone: string): boolean {
-  return enteredAt === undefined || !/\b(?:today|tomorrow) at\b/i.test(request) ||
-    localDate(zone, new Date(enteredAt)) === localDate(zone, now);
+  if (enteredAt === undefined) return true;
+  const match = new RegExp(' (' + dayPattern + ') at ', 'i').exec(request);
+  if (!match || explicitDate(match[1])) return true;
+  const previous = new Date(enteredAt);
+  return localDate(zone, previous) === localDate(zone, now) &&
+    resolveCalendarDay(match[1], previous, zone) === resolveCalendarDay(match[1], now, zone);
+}
+
+/** A short date/time fragment after a local tool must not silently become a
+ * new model action. These fragments still require a matching active draft. */
+export function orphanEventDateTime(message: string): boolean {
+  if (message.length > 350 || /[\p{Cc}\p{Cf}]/u.test(message)) return false;
+  return new RegExp('^(?:at ' + timePattern + '(?=$|[ ,])|(?:on )?' + dayPattern + ' at ' + timePattern + '(?=$|[ ,]))', 'i').test(textOf(message));
 }

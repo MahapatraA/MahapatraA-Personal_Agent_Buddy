@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { validTimezone, localDate } from '../../briefings/schedule';
+import { validTimezone } from '../../briefings/schedule';
+import { calendarDayPattern, normalizeDateOrder, normalizeNamedDate, resolveCalendarDay } from './date-time';
+import { normalizeEventSpeech } from './event-speech';
 import { HttpError } from '../../errors/http-error';
 
 export const eventInput = z.strictObject({
@@ -60,45 +62,40 @@ export const eventRequest = /^(?:please )?(?:(?:schedule|create|add|book) (?:an?
 // A declarative event plus an explicit reminder is an action request, not a
 // bare statement about the user's schedule. Preserve the title as user text.
 export function normalizeEventRequest(text: string): string {
-  if (!eventRequest.test(text) && !/^(?:please )?(?:i have |my )/i.test(text)) return text;
-  // Accept speech transcripts with explicit month names and year, without
-  // guessing ambiguous numeric formats or missing years.
-  const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
-  const month = '(' + months.join('|') + ')';
-  const day = '(\\d{1,2})(?:st|nd|rd|th)?';
-  const iso = (y: string, m: string, d: string) => y + '-' + String(months.indexOf(m.toLowerCase()) + 1).padStart(2, '0') + '-' + d.padStart(2, '0');
-  text = text.replace(new RegExp('(?: on)? ' + day + ' ' + month + ' (\\d{4})(?= at )', 'i'), (_all, d, m, y) => ' ' + iso(y, m, d))
-    .replace(new RegExp('(?: on)? ' + month + ' ' + day + ',? (\\d{4})(?= at )', 'i'), (_all, m, d, y) => ' ' + iso(y, m, d))
-    .replace(/ on (\d{4}-\d{2}-\d{2})(?= at )/i, ' $1')
-    .replace(/\b([ap])\.m\.?(?=\s|,|$)/gi, '$1m');
-  const m = /^(?:please )?(?:i have (?:an? |my )?|my )(.{1,120}?) (?:is )?(today|tomorrow|\d{4}-\d{2}-\d{2}) at (.+?)(?:,? (?:and )?remind me )(.+)$/i.exec(text);
-  return m ? 'Schedule ' + m[1] + ' ' + m[2] + ' at ' + m[3] + ' remind me ' + m[4] : text;
+  // Normalize only explicit event verbs, not generic reminders or arbitrary chat.
+  text = text.replace(/^(?:please )?(?:i want to )?(?:arrange|set up) (?=(?:an? |the |my )?(?:(?:calendar )?event|meeting|interview|appointment|assessment|oa)\b)/i, 'Schedule ');
+  if (/^(?:please )?(?:schedule|create|add|book) (?:an? |the )?(?:generic )?reminder\b/i.test(text)) return text;
+  if (!eventRequest.test(text) && (!/^(?:please )?(?:i have |my )/i.test(text) || !/\bremind me\b/i.test(text))) return text;
+  text = normalizeDateOrder(normalizeNamedDate(normalizeEventSpeech(text)))
+    .replace(new RegExp(' (?:on|for) (' + calendarDayPattern + ')(?=$|[ ,])', 'i'), ' $1')
+    .replace(/,? +and remind me (?=(?:before \d{1,5} (?:minutes?|mins?|hours?|hrs?)|\d{1,5} (?:minutes?|mins?|hours?|hrs?) before)$)/i, ' remind me ');
+  const m = new RegExp('^(?:please )?(?:i have (?:an? |my )?|my )(.{1,120}?) (?:is )?(' + calendarDayPattern + ') at (.+?)(?:,? (?:and )?remind me)(?: (.*))?$', 'i').exec(text);
+  return m ? 'Schedule ' + m[1] + ' ' + m[2] + ' at ' + m[3] + ' remind me' + (m[4] ? ' ' + m[4] : '') : text;
 }
 export function parseEventRequest(text: string, now: Date, timezone: string, connectionId: string): EventInput | null {
-  if (!validTimezone(timezone)) return null;
+  if (!validTimezone(timezone) || text.length > 350 || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
   const normalized = normalizeEventRequest(text);
   if (!eventRequest.test(normalized)) return null;
   const rest = normalized.replace(eventRequest, '');
-  const match = /^(.{1,120}?)(?: (today|tomorrow|\d{4}-\d{2}-\d{2}))? at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?: for (\d{1,3}) (?:minutes?|mins?))?[, ]+remind me (?:before (\d{1,5}) (minutes?|mins?|hours?|hrs?)|(\d{1,5}) (minutes?|mins?|hours?|hrs?) before)$/i.exec(rest);
+  const match = new RegExp('^(.{1,120}?) (' + calendarDayPattern + ') at (\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?(?: for (\\d{1,3}) (minutes?|mins?|hours?|hrs?))?[, ]+remind me (?:before (\\d{1,5}) (minutes?|mins?|hours?|hrs?)|(\\d{1,5}) (minutes?|mins?|hours?|hrs?) before)$', 'i').exec(rest);
   if (!match) return null;
-  const [, title, day, hourText, minuteText, ampm, duration, before, beforeUnit, after, afterUnit] = match;
-  if (/\b(?:and then|then|invite|send|delete|edit|cancel|ignore)\b/i.test(title) || /https?:|["\n]/i.test(title)) return null;
-  // A date outside the grammar can otherwise be swallowed by the title and
-  // silently default to today (or turn "day after tomorrow" into tomorrow).
+  const [, title, day, hourText, minuteText, ampm, duration, durationUnit, before, beforeUnit, after, afterUnit] = match;
+  if (/\b(?:and then|then|invite|send|delete|edit|cancel|ignore|dial|call|submit|apply|search|confirm|approve|remind|at)\b/i.test(title) || /https?:|["\n]/i.test(title) || /\b(?:after|before|this|next|last|in|on|at)\s*$/i.test(title)) return null;
+  // A date outside the grammar must never be swallowed by the title
+  // (for example, interpreting "after tomorrow" as tomorrow).
   const unresolvedDay = /\b(?:yesterday|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:next|this|last) (?:week|month|weekend|year)|day after|in \d+ (?:days?|weeks?))\b/i;
   const unresolvedDate = /\b\d{1,4}[./-]\d{1,2}(?:[./-]\d{1,4})?\b/;
   const unresolvedMonth = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:\s+\d{1,2}(?:st|nd|rd|th)?)?$/i;
   if (unresolvedDay.test(title) || unresolvedDate.test(title) ||
-      (!day && (unresolvedMonth.test(title) || /\b(?:mon|tue|wed|thu|fri|sat|sun)\.?$/i.test(title)))) return null;
+      (unresolvedMonth.test(title) || /\b(?:mon|tue|wed|thu|fri|sat|sun)\.?$/i.test(title))) return null;
   let hour = Number(hourText), minute = Number(minuteText ?? 0);
   if (minute > 59 || (ampm ? hour < 1 || hour > 12 : hour > 23 || minuteText === undefined)) return null;
   if (ampm) hour = hour % 12 + (ampm.toLowerCase() === 'pm' ? 12 : 0);
-  const today = localDate(timezone, now);
-  const date = day?.toLowerCase() === 'tomorrow' ? new Date(Date.parse(today + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10) :
-    !day || day.toLowerCase() === 'today' ? today : day;
+  const date = resolveCalendarDay(day, now, timezone);
+  if (!date) return null;
   const start = resolveWallTime(date, hour, minute, timezone);
   if (!start) return null;
-  const parsed = eventInput.safeParse({ title, timezone, start: start.toISOString(), end: new Date(+start + Number(duration ?? 30) * 60000).toISOString(),
+  const parsed = eventInput.safeParse({ title, timezone, start: start.toISOString(), end: new Date(+start + Number(duration ?? 30) * (/^h/i.test(durationUnit ?? '') ? 60 : 1) * 60000).toISOString(),
     reminderMinutes: Number(before ?? after) * (/^(?:hours?|hrs?)$/i.test(beforeUnit ?? afterUnit) ? 60 : 1), connectionId });
   if (!parsed.success) return null;
   try { validateEvent(parsed.data, now); return parsed.data; } catch { return null; }
