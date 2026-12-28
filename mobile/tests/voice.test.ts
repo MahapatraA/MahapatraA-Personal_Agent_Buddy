@@ -174,3 +174,33 @@ describe('one-shot spoken reply authorization', () => {
       { completed: false }, { replayed: true }, { voiceIdle: false }]) expect(mayReadVoiceReply({ ...ready, ...change })).toBe(false);
   });
 });
+
+it('releases a cancelled pre-capture session even if the permission callback stalls', async () => {
+  const { voice, device } = fixture();
+  let grant!: (value: boolean) => void;
+  vi.mocked(device.requestMicrophone).mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+  const complete = vi.fn();
+  const first = voice.dictate(vi.fn(), 'conversation', complete);
+  await voice.cancel();
+  expect(voice.snapshot().phase).toBe('idle');
+  await voice.dictate(vi.fn());
+  grant(true); await first;
+  expect(device.start).toHaveBeenCalledOnce();
+  expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cancelled: true }));
+  expect(voice.snapshot().phase).toBe('listening');
+  await voice.cancel();
+});
+
+it('times out stalled setup and ignores a late microphone grant', async () => {
+  vi.useFakeTimers();
+  const { voice, device } = fixture();
+  let grant!: (value: boolean) => void;
+  vi.mocked(device.requestMicrophone).mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+  const complete = vi.fn();
+  const first = voice.dictate(vi.fn(), 'conversation', complete);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(voice.snapshot()).toMatchObject({ phase: 'idle', error: expect.stringContaining('timed out') });
+  grant(true); await first;
+  expect(device.start).not.toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledOnce();
+});

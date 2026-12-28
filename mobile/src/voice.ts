@@ -75,6 +75,10 @@ export class VoiceController {
     if (this.session) { complete?.({ cancelled: false, error: 'Voice is busy.' }); return; }
     const s: Session = { purpose, kind: 'dictation', cancelled: false, started: false, transcript: '', commit, complete };
     this.session = s; this.update('permission');
+    // Bound setup separately from the native recognizer startup watchdog.
+    s.timer = setTimeout(() => {
+      if (this.session === s && !s.started) this.finish(s, 'Voice setup timed out. Check permissions and try again.');
+    }, 30000);
     try {
       if (!this.device.canDictate(purpose)) { this.finish(s, isSystemRecognition(purpose) ? 'System speech recognition unavailable. Use the keyboard.' : 'On-device dictation is unavailable. Try optional system dictation or the keyboard.'); return; }
       // Avoid launching Android's permission activity on every capture when already granted.
@@ -85,6 +89,7 @@ export class VoiceController {
       if (s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Return to this chat and try again.'); return; }
       if (!granted) { this.finish(s, 'Microphone permission denied. Enable it in device settings or type instead.'); return; }
       if (!await this.device.recognitionIdle()) { s.code = 'busy'; this.finish(s, speechErrorMessage('busy')); return; }
+      if (this.session !== s || s.cancelled) return;
       if (this.device.prepare) await this.device.prepare(purpose);
       if (this.session !== s || s.cancelled || !this.device.isForeground()) { this.finish(s, 'Voice start interrupted. Return to this chat and try again.'); return; }
       if (this.device.waitForWindow && !await this.device.waitForWindow(() => this.session === s && !s.cancelled && this.device.isForeground(), purpose)) {
@@ -132,6 +137,7 @@ export class VoiceController {
           }, 3000);
         }
       });
+      clearTimeout(s.timer);
       s.started = true;
       if (this.device.requiresReadyEvent) {
         this.update('starting');
@@ -192,7 +198,9 @@ export class VoiceController {
       catch { if (this.session === s) { s.stopping = false; this.update('cancelling', 'Playback stop not confirmed. Tap Cancel again.'); } }
       return;
     }
-    if (!s.started) return; // Pending permission resolves without starting the microphone.
+    // No capture exists yet. A stalled permission or readiness promise must
+    // not monopolize the shared voice session after the user cancels.
+    if (!s.started) { this.finish(s, error); return; }
     // Keep the global lock until a terminal native event or confirmed inactivity.
     s.timer = setTimeout(async () => {
       if (this.session !== s) return;

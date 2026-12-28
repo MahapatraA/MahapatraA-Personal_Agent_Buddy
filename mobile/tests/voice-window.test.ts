@@ -17,3 +17,14 @@ describe('native activity readiness', () => {
     expect(ready).toHaveBeenCalledTimes(3);
   });
 });
+
+it('stops waiting when the native focus probe never replies', async () => {
+  vi.useFakeTimers();
+  try {
+    const ready = vi.fn(() => new Promise<boolean>(() => {}));
+    const result = waitForVoiceWindow(() => true, ready);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await result).toBe(false);
+    expect(ready).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

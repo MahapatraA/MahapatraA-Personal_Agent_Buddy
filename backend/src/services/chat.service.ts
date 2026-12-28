@@ -57,7 +57,7 @@ export class ChatService {
       if (plan.kind === 'clarify' || plan.kind === 'batch') {
         const content = plan.kind === 'clarify' ? plan.content : await executeBatch(plan.commands, (task, signal) => {
           toolCalls++;
-          return this.commands.execute(task, input.userId, signal, { id: runId, allowActions: false });
+          return this.commands.execute(task, input.userId, signal, { id: runId, allowActions: false, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         }, input.signal);
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else if (command?.kind === 'web') {

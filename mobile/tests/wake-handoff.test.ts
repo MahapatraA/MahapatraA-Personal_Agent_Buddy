@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isWakeRearm } from '../src/wake-handoff';
+import { isWakeRearm, WakeHandoff, supportsDirectVoice } from '../src/wake-handoff';
 
 describe('voice-requested wake rearm', () => {
   it('recognizes the exact local command, including a Buddy prefix', () => {
@@ -11,4 +11,23 @@ describe('voice-requested wake rearm', () => {
       expect(isWakeRearm(text)).toBe(false);
     }
   });
+});
+
+it('does not revive a pending voice entry after leaving and returning', () => {
+  const handoff = new WakeHandoff();
+  const first = handoff.begin();
+  expect(first()).toBe(true);
+  handoff.invalidate();
+  expect(first()).toBe(false);
+  const second = handoff.begin();
+  expect(first()).toBe(false);
+  expect(second()).toBe(true);
+  handoff.begin();
+  expect(second()).toBe(false);
+});
+
+it('keeps direct offline voice off on Android versions with wake-only support', () => {
+  expect(supportsDirectVoice(31)).toBe(false);
+  expect(supportsDirectVoice(32)).toBe(false);
+  expect(supportsDirectVoice(33)).toBe(true);
 });

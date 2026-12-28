@@ -8,7 +8,17 @@ export async function waitForVoiceWindow(
 ): Promise<boolean> {
   for (let i = 0; i < attempts; i++) {
     if (!current()) return false;
-    try { if (await ready() && current()) return true; } catch { /* bounded retry */ }
+    // A native bridge call can stall before the recognizer even starts.
+    // Fail closed on a hung probe instead of accumulating more native calls.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([ready(), new Promise<null>(resolve => {
+        timer = setTimeout(() => resolve(null), 3000);
+      })]);
+      if (result === null) return false;
+      if (result && current()) return true;
+    } catch { /* bounded retry */ }
+    finally { clearTimeout(timer); }
     if (!current()) return false;
     if (i + 1 < attempts) await sleep(150);
   }

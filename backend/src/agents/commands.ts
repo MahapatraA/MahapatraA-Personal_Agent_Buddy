@@ -102,6 +102,12 @@ type Dependencies = {
   approvals: Pick<ApprovalRepository, 'propose'>;
 };
 
+function proposalTime(iso: string, zone: string) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, dateStyle: 'medium', timeStyle: 'medium'
+  }).format(new Date(iso));
+}
+
 const unavailable = (name: string) => name + ' is unavailable right now. Check the connection or configuration in Tools and try again.';
 export class CommandRouter {
   private readonly dependencies: Dependencies;
@@ -116,6 +122,10 @@ export class CommandRouter {
     try {
       return await withAbort(signal, async () => {
         const { gmail, calendar, jobs, briefings, digest, now } = this.dependencies;
+        // A spoken wall time follows the same clock as manual Calendar entry.
+        // Older clients without a device zone retain the briefing fallback.
+        const commandZone = async () => run?.deviceTimezone && validTimezone(run.deviceTimezone)
+          ? run.deviceTimezone : (await briefings.settings(userId)).timezone;
         switch (command.kind) {
           case 'applications': {
             signal.throwIfAborted();
@@ -134,12 +144,12 @@ export class CommandRouter {
           case 'reminder': {
             if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
             if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
-            const zone = (await briefings.settings(userId)).timezone;
+            const zone = await commandZone();
             const scheduledAt = parseReminderRequest(command.request, now(), zone);
-            if (!scheduledAt) return 'Choose an unambiguous future time within 30 days, for example: Remind me in 30 minutes. Time zone: ' + zone + ' (set in Daily briefing).';
+            if (!scheduledAt) return 'Choose an unambiguous future time within 30 days, for example: Remind me in 30 minutes. Time zone: ' + zone + ' (device or Daily briefing fallback).';
             signal.throwIfAborted();
             await this.dependencies.approvals.propose(userId, run.id, 'generic-reminder', 'schedule_reminder', { scheduledAt });
-            return 'Generic reminder proposal ready: ' + scheduledAt + ' (UTC). Time zone: ' + zone + '. Review in Approvals. No reminder has been scheduled. Notification delivery requires configured push and device permission.';
+            return 'Generic reminder proposal ready: ' + proposalTime(scheduledAt, zone) + '. Time zone: ' + zone + '. Review in Approvals. No reminder has been scheduled. Notification delivery requires configured push and device permission.';
           }
           case 'gmail': {
             const status = await gmail.status(userId);
@@ -149,7 +159,7 @@ export class CommandRouter {
             const to = now();
             const today = command.scope === 'today' || command.scope === 'unreadToday';
             const unread = command.scope === 'unread' || command.scope === 'unreadToday';
-            const timezone = today ? (await briefings.settings(userId)).timezone : 'UTC';
+            const timezone = today ? await commandZone() : 'UTC';
             const latest = !!command.limit && !today;
             const from = latest ? new Date(0) : today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
             signal.throwIfAborted();
@@ -168,12 +178,12 @@ export class CommandRouter {
               if (!status.writeAccess) return 'Calendar writing requires separate authorization. Open Calendar in Tools to check write access. No event was created.';
               const connectionId = await this.dependencies.connection(userId);
               if (!connectionId) return 'Reconnect Calendar with event creation permission.';
-              const zone = run.deviceTimezone && validTimezone(run.deviceTimezone) ? run.deviceTimezone : (await briefings.settings(userId)).timezone;
+              const zone = await commandZone();
               const event = parseEventRequest(command.eventRequest, now(), zone, connectionId);
               if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (device time zone when available; otherwise Daily briefing). No event was created.';
               signal.throwIfAborted();
               await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
-              return 'Calendar proposal ready: ' + event.title + '\nStart: ' + event.start + '\nEnd: ' + event.end + '\nTime zone: ' + zone +
+              return 'Calendar proposal ready: ' + event.title + '\nStart: ' + proposalTime(event.start, zone) + '\nEnd: ' + proposalTime(event.end, zone) + '\nTime zone: ' + zone +
                 '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals, where you can also choose a Buddy device alarm. No event has been created.';
             }
             signal.throwIfAborted();
@@ -181,7 +191,7 @@ export class CommandRouter {
             let from = current, to = new Date(current.getTime() + 7 * 86400000);
             let label = 'Upcoming calendar events (next seven days):';
             if (command.window) {
-              const zone = (await briefings.settings(userId)).timezone;
+              const zone = await commandZone();
               const today = localDayStart(zone, current);
               const tomorrow = nextRun('00:00', zone, current);
               from = command.window === 'today' ? today : tomorrow;
@@ -215,7 +225,7 @@ export class CommandRouter {
               if (!fields) return 'Say “Monitor backend engineer jobs in Bengaluru daily at 08:00 and notify me.” Omit “and notify me” to disable notifications. No schedule was changed.';
               const configured = jobs.status();
               if (!configured.configured || !this.dependencies.jobsEnabled()) return 'Job sources or background scheduling are unavailable.';
-              const timezone = (await briefings.settings(userId)).timezone;
+              const timezone = await commandZone();
               signal.throwIfAborted();
               await this.dependencies.approvals.propose(userId, run.id, 'job-monitor', 'job_monitor_configure', {
                 ...fields, timezone, sourceFingerprint: sourceFingerprint(configured.sources), sources: configured.sources

@@ -35,7 +35,7 @@ import { WakeWordSession } from './wake-word';
 import { ChargingSession } from './charging-mode';
 import { assistantNative } from './native-assistant';
 import HandsFreeScreen from './HandsFreeScreen';
-import { isWakeRearm } from './wake-handoff';
+import { isWakeRearm, WakeHandoff } from './wake-handoff';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
@@ -693,8 +693,10 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const entryAccount = useRef<string | null>(null);
   entryAccount.current = ready ? user?.id ?? null : null;
+  const handoff = useRef(new WakeHandoff()).current;
   const entryBusy = useRef(false);
   const entryQueued = useRef(false);
+  const lastRouteKey = useRef<string | undefined>(undefined);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
   const [chatPrefs, setChatPrefs] = useState<{ owner: string; useMemory: boolean; allowActions: boolean } | null>(null);
@@ -752,13 +754,15 @@ export default function App() {
       do {
         entryQueued.current = false;
         if (!current()) break;
+        const valid = handoff.begin();
         const alarm = await briefingAlarm.consume(account);
+        if (!current() || !valid()) continue;
         if (alarm && current()) {
           nav.navigate('Briefings', { invite: undefined, alarm });
           break;
         }
         const mode = await assistantNative.entryMode(account);
-        if (!current()) break;
+        if (!current() || !valid()) continue;
         if (mode === 'handsfree') nav.navigate('HandsFree');
         else if (mode === 'voice' && api) {
           // Keep a short handoff deadline through network and history load.
@@ -767,25 +771,25 @@ export default function App() {
           const routeKey = nav.getCurrentRoute()?.key;
           try {
             const item = await api.createConversation();
-            if (current() && nav.getCurrentRoute()?.key === routeKey) {
+            if (valid() && current() && nav.getCurrentRoute()?.key === routeKey) {
               if (Date.now() < until) nav.navigate('Chat', { id: item.id, title: item.title, wakeVoiceUntil: until });
               else nav.navigate('Chat', { id: item.id, title: item.title, initialVoice: true });
             }
           } catch {
-            if (current() && nav.getCurrentRoute()?.key === routeKey) nav.navigate('HandsFree');
+            if (valid() && current() && nav.getCurrentRoute()?.key === routeKey) nav.navigate('HandsFree');
           }
         }
       } while (entryQueued.current && current());
     } catch { /* Missing or unsupported native module: no automatic action. */ }
     finally { entryBusy.current = false; entryQueued.current = false; }
-  }, [api]);
+  }, [api, handoff]);
   useEffect(() => {
     if (!user) return;
     const off = assistantNative.onEntry(() => { void openAssistantEntry(); });
-    const sub = AppState.addEventListener('change', state => { if (state === 'active') void openAssistantEntry(); });
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') void openAssistantEntry(); else handoff.invalidate(); });
     void openAssistantEntry();
-    return () => { off(); sub.remove(); };
-  }, [user, openAssistantEntry]);
+    return () => { handoff.invalidate(); off(); sub.remove(); };
+  }, [user, openAssistantEntry, handoff]);
   useEffect(() => {
     if (!ready || !api) return;
     const owner = user?.id ?? null;
@@ -829,7 +833,12 @@ export default function App() {
     {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
      !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
      !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
-      <NavigationContainer ref={nav} onReady={() => { void openAssistantEntry(); }} theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
+      <NavigationContainer ref={nav} onReady={() => { lastRouteKey.current = nav.getCurrentRoute()?.key; void openAssistantEntry(); }}
+        onStateChange={() => {
+          const key = nav.getCurrentRoute()?.key;
+          if (lastRouteKey.current !== key) handoff.invalidate();
+          lastRouteKey.current = key;
+        }} theme={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, primary: palette.primary, background: palette.background, card: palette.surface, text: palette.ink, border: palette.border } }}>
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />

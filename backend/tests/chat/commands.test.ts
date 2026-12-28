@@ -139,3 +139,28 @@ describe('local generic reminder', () => {
     expect(propose).toHaveBeenCalledExactlyOnceWith(userId, 'run', 'generic-reminder', 'schedule_reminder', { scheduledAt: '2031-01-01T00:30:00.000Z' });
   });
 });
+
+describe('device time across tools', () => {
+  const run = { id: 'local', allowActions: true, deviceTimezone: 'Asia/Kolkata' };
+  it('uses the phone date after midnight even if briefing defaults to UTC', async () => {
+    const { gmail, calendar, briefings, digest } = fixture();
+    briefings.settings.mockResolvedValue({ timezone: 'UTC' });
+    const instant = new Date('2030-12-31T19:30:00Z');
+    const router = new CommandRouter({ gmail, calendar, briefings, digest, now: () => instant });
+    await router.execute({ kind: 'gmail', scope: 'today' }, userId, undefined, run);
+    expect(digest.summarize).toHaveBeenCalledWith(userId, expect.objectContaining({ from: new Date('2030-12-31T18:30:00Z'), to: instant }), expect.any(AbortSignal));
+    await router.execute({ kind: 'calendar', window: 'tomorrow' }, userId, undefined, run);
+    expect(calendar.list).toHaveBeenCalledWith(userId, new Date('2031-01-01T18:30:00Z'), new Date('2031-01-02T18:30:00Z'), undefined, expect.any(AbortSignal));
+  });
+  it('proposes the local reminder and monitoring time without changing the briefing zone', async () => {
+    const { jobs, briefings } = fixture();
+    briefings.settings.mockResolvedValue({ timezone: 'UTC' });
+    const propose = vi.fn();
+    const router = new CommandRouter({ jobs, briefings, jobsEnabled: () => true, approvals: { propose }, now: () => now });
+    const reply = await router.execute({ kind: 'reminder', request: 'Remind me tomorrow at 10 am' }, userId, undefined, run);
+    expect(reply).toMatch(/10:00:00\s*AM.*Asia\/Kolkata/);
+    expect(propose).toHaveBeenCalledWith(userId, run.id, 'generic-reminder', 'schedule_reminder', { scheduledAt: '2031-01-02T04:30:00.000Z' });
+    await router.execute({ kind: 'jobs', query: null, monitor: 'Monitor developer jobs daily at 8 am' }, userId, undefined, run);
+    expect(propose).toHaveBeenCalledWith(userId, run.id, 'job-monitor', 'job_monitor_configure', expect.objectContaining({ timezone: 'Asia/Kolkata', time: '08:00' }));
+  });
+});
