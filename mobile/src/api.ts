@@ -88,7 +88,10 @@ const digestCount = z.number().int().min(0).max(25);
 const gmailDigestSchema = z.object({
   from: z.iso.datetime(), to: z.iso.datetime(), scanned: digestCount, complete: z.boolean(),
   counts: z.object({ career: digestCount, action: digestCount, security: digestCount, finance: digestCount, updates: digestCount, other: digestCount }),
-  highlights: z.array(z.object({ category: digestCategory, subject: z.string().max(320), excerpt: z.string().max(440), actionCue: z.boolean() })).max(10)
+  actionCount: digestCount.optional(),
+  highlights: z.array(z.object({ category: digestCategory, subject: z.string().max(320), excerpt: z.string().max(440), actionCue: z.boolean(),
+    actions: z.array(z.object({ kind: z.enum(['reply', 'confirm', 'assessment', 'interview', 'submit', 'payment', 'review', 'deadline']),
+      evidence: z.string().max(180), timing: z.string().max(180).optional() })).max(3).optional() })).max(10)
 });
 const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(6).optional(), voiceCall: z.boolean().optional(), includeJobs: z.boolean().optional(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeGmailDigest: z.boolean().default(false), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
 const briefingSchema = z.object({ localDate: z.string(), slot: z.string().regex(/^(legacy|([01]\d|2[0-3]):[0-5]\d)$/).optional(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),

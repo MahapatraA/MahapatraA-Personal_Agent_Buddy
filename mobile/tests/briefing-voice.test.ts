@@ -12,6 +12,16 @@ describe('interactive local briefing voice',()=>{
     expect(spoken).not.toContain('private sender');
     expect(spoken.length).toBeLessThanOrEqual(3900);
   });
+  it('speaks possible action counts and literal timing, not a confirmed deadline', () => {
+    const spoken = briefingNarration({ ...item, gmailDigest: { from: item.generatedAt, to: item.generatedAt,
+      scanned: 2, complete: false, counts: { career: 1, action: 0, security: 1, finance: 0, updates: 0, other: 0 },
+      actionCount: 1, highlights: [{ category: 'career', subject: 'Interview invitation', excerpt: 'Please confirm by Friday.',
+        actionCue: true, actions: [{ kind: 'confirm', evidence: 'Please confirm by Friday.', timing: 'by Friday' }] },
+        { category: 'security', subject: 'Security-related email (details hidden)', excerpt: '', actionCue: false }] } }, 'gmail');
+    expect(spoken).toContain('1 message mentions a possible action');
+    expect(spoken).toContain('Email mentions by Friday. Verify in Gmail.');
+    expect(spoken).toContain('partial spoken summary');
+  });
   it('recognizes only bounded read-only follow-ups; other questions require chat review',()=>{
     expect(briefingTopic('Read my emails.')).toBe('gmail');
     expect(briefingTopic('What is my schedule?')).toBe('calendar');

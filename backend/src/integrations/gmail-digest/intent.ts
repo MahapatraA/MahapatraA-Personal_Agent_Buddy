@@ -1,0 +1,79 @@
+import type { LocalCommand } from '../../agents/commands';
+import { exactSender, subjectPhrase, type GmailFocus, type GmailFilters, type GmailPeriod } from './filters';
+
+type GmailCommand = Extract<LocalCommand, { kind: 'gmail' }>;
+const focusNames: Record<string, GmailFocus> = {
+  career: 'career', 'career-related': 'career', job: 'career', recruiter: 'career', recruitment: 'career', hiring: 'career',
+  interview: 'interview', 'interview-related': 'interview', assessment: 'assessment', 'online assessment': 'assessment', oa: 'assessment',
+  'job offer': 'offer', 'offer letter': 'offer', actionable: 'action', 'action required': 'action',
+  important: 'important', urgent: 'important', finance: 'finance', financial: 'finance', payment: 'finance', deadline: 'deadline', reply: 'reply'
+};
+const focusOf = (text: string): GmailFocus | undefined => Object.hasOwn(focusNames, text) ? focusNames[text] : undefined;
+const scopeOf = (today: boolean, unread: boolean): NonNullable<GmailCommand['scope']> => today ? unread ? 'unreadToday' : 'today' : unread ? 'unread' : 'recent';
+function dateSuffix(raw: string) {
+  const m = /(?:^| )(?:(?:from|in|over) (?:the )?)?(today|yesterday|(?:the )?(?:last|past) (?:24 hours|(?:7|seven) days))$/i.exec(raw);
+  return m ? { rest: raw.slice(0, m.index).trim(), date: m[1].toLowerCase() } : { rest: raw, date: '' };
+}
+const periodOf = (date: string): GmailPeriod | undefined => date === 'yesterday' ? 'yesterday' : /days$/.test(date) ? 'week' : undefined;
+const command = (focus: GmailFocus | undefined, date: string, unread = false, filters?: GmailFilters): GmailCommand => {
+  const period = periodOf(date);
+  return { kind: 'gmail', scope: scopeOf(date === 'today', unread), ...(period ? { period } : {}),
+    ...(focus ? { focus } : {}), ...(filters && Object.keys(filters).length ? { filters } : {}) };
+};
+
+/** This parser consumes the entire explicit read request. It never derives a
+ * filter from the model, mailbox content, a display name or an arbitrary query. */
+export function filteredGmailIntent(text: string): GmailCommand | null {
+  if (text.length > 350 || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
+  const split = dateSuffix(text);
+  const raw = split.rest, date = split.date;
+  const direct = /^(?:(?:which|what) (?:of my |my )?(?:unread )?(?:emails?|messages?) (?:need|require) (?:a )?(reply|response|action|confirmation)|(?:do I have any|any|show me|list) (?:unread )?(?:emails?|messages?) (?:that |which )?(?:need|require|requiring) (?:a )?(reply|response|action|confirmation)|(?:what|which|any|are there any|show me) (?:email |inbox )?deadlines? (?:in|from) my (?:emails?|inbox|gmail))$/i.exec(raw);
+  if (direct) {
+    const key = (direct[1] ?? direct[2] ?? 'deadline').toLowerCase();
+    return command(key === 'deadline' ? 'deadline' : key === 'action' ? 'action' : 'reply', date, /\bunread\b/i.test(raw));
+  }
+  if (/^(?:anything important|any important emails?|is there anything important) in my (?:inbox|gmail|mailbox)$/i.test(raw))
+    return command('important', date);
+  const question = /^(?:any|are there any|have I got any|do I have any) (?:unread )?(.+?) emails?$/i.exec(raw);
+  if (question) {
+    const focus = focusOf(question[1].toLowerCase());
+    return focus ? command(focus, date, /\bunread\b/i.test(raw)) : null;
+  }
+  const request = /^(?:summari[sz]e|summeri[sz]e|sum up|recap|give me (?:a |the )?(?:quick )?(?:summary|overview|digest|rundown) of|brief me (?:on|about)|catch me up (?:on|with)|read(?: me)?|check|show(?: me)?|find|search(?: for)?|list) +(.+)$/i.exec(raw);
+  if (!request) return null;
+  const mail = /^(.*?)\b(?:gmail messages|gmail emails|gmails|gmail|emails?|mails?|inbox(?: messages)?)(?: (.*))?$/i.exec(request[1]);
+  if (!mail) return null;
+  let before = mail[1].trim().toLowerCase();
+  let after = mail[2] ?? '';
+  const filters: GmailFilters = {};
+  const sender = /^from (\S+)(?: (.*))?$/i.exec(after);
+  if (sender) {
+    if (!exactSender(sender[1])) return null;
+    filters.sender = sender[1].toLowerCase();
+    after = sender[2] ?? '';
+  }
+  const subject = /^(?:with (?:the )?subject|subject containing|subject) (?:"([^"]+)"|([\p{L}\p{N} _-]+))$/iu.exec(after);
+  if (subject) {
+    const phrase = subject[1] ?? subject[2];
+    if (!subjectPhrase(phrase)) return null;
+    filters.subject = phrase;
+    after = '';
+  }
+  // A typed filter can also be a closed action/deadline question.
+  let focus: GmailFocus | undefined;
+  if (/^(?:that |which )?(?:need|require|requiring) (?:a )?(?:reply|response|confirmation)$/i.test(after)) { focus = 'reply'; after = ''; }
+  else if (/^(?:that |which )?(?:need|require|requiring) action$/i.test(after)) { focus = 'action'; after = ''; }
+  else if (/^(?:with|mentioning) (?:a )?deadlines?$/i.test(after)) { focus = 'deadline'; after = ''; }
+  if (after) return null;
+  const unread = /\bunread\b/.test(before);
+  const today = /\btoday'?s?\b/.test(before);
+  before = before.replace(/\b(?:my|the|all|unread|recent|latest|new|today'?s?)\b/g, '').replace(/ +/g, ' ').trim();
+  if (before) {
+    const value = focusOf(before);
+    if (!value || focus) return null;
+    focus = value;
+  }
+  if (today && date && date !== 'today') return null;
+  if (!focus && !Object.keys(filters).length && !periodOf(date)) return null; // legacy plain digest
+  return command(focus, today ? 'today' : date, unread, filters);
+}
