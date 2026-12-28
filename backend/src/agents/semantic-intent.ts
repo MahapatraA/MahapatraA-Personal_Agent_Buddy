@@ -80,6 +80,17 @@ function validatedCommand(c: Candidate, intent: Intent): LocalCommand | null {
   return null;
 }
 
+/** Rehydrate only an independently valid, completed semantic read with a
+ * server-recorded domain marker. Never rerun the classifier or infer a write. */
+export function recoverSemanticRead(message: string, marker: string): LocalCommand | null {
+  const intents: Partial<Record<string, Intent>> = { gmail: 'gmail_digest', calendar: 'calendar_read',
+    briefing: 'briefing_read', notifications: 'notifications_status' };
+  const intent = intents[marker];
+  const c = candidate(message);
+  if (!intent || !c || blocked(c.text)) return null;
+  return validatedCommand(c, intent);
+}
+
 /** A single bounded provider classification for unmatched personal-tool requests.
  * Only validated read commands can be created here. Existing planner decisions
  * (including explicit write proposals and context clarifications) always win.

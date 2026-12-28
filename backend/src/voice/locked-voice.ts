@@ -5,6 +5,7 @@ import { HttpError, unauthorized } from '../errors/http-error';
 import { isActiveSession } from '../services/session.service';
 import type { Transaction } from '../db/client';
 import { hasActiveRefreshFamily } from '../repositories/refresh-token.repository';
+import { draftDayStillCurrent, orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
 import { CalendarService } from '../integrations/calendar/service';
 import { WebSearchService } from '../integrations/web-search/service';
 import { classifyWebCommand, freshnessCandidate } from '../integrations/web-search/command';
@@ -26,7 +27,7 @@ export function validVoiceLease(options: VoiceLeaseOptions): boolean {
     : options.minutes === 15;
 }
 interface Lease {
-  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
+  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
 export function requiresUnlock(text: string): boolean {
@@ -54,6 +55,7 @@ export class LockedVoiceService {
     lease.abort?.abort();
     lease.history = [];
     lease.pending = undefined;
+    lease.draft = undefined;
   }
   private sweep() {
     for (const [key, lease] of this.leases) if (lease.expires <= this.now()) this.remove(key);
@@ -89,6 +91,7 @@ export class LockedVoiceService {
       }
       lease.history = [];
       lease.pending = undefined;
+      lease.draft = undefined;
       lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
@@ -96,7 +99,7 @@ export class LockedVoiceService {
   async answer(token: string, question: string): Promise<string> {
     return (await this.answerResult(token, question)).reply;
   }
-  async answerResult(token: string, question: string): Promise<LockedReply> {
+  async answerResult(token: string, question: string, discardDraft = false): Promise<LockedReply> {
     this.sweep();
     const key = tokenPattern.test(token) ? hash(token) : '';
     const lease = this.leases.get(key);
@@ -115,7 +118,12 @@ export class LockedVoiceService {
       await check();
       const controller = new AbortController();
       lease.abort = controller;
+      // Native-only interruptions (e.g. contact picker, denied private command
+      // or recognition failure) can revoke context but never grant a tool.
+      if (discardDraft) { lease.draft = undefined; lease.pending = undefined; }
       const pending = lease.pending;
+      const previousDraft = lease.draft;
+      lease.draft = undefined;
       // Every new utterance invalidates the previous preview, except its exact confirmation.
       lease.pending = undefined;
       if (eventConfirmation(question)) {
@@ -134,18 +142,32 @@ export class LockedVoiceService {
           return { reply: 'Calendar creation could not be confirmed. Check Google Calendar before trying again. No Buddy alarm was set.' };
         }
       }
-      if (eventCancellation(question) && pending) return { reply: 'Event cancelled. Nothing was scheduled.' };
-      if (isEventRequest(question)) {
+      if (eventCancellation(question) && (pending || previousDraft)) return { reply: 'Event cancelled. Nothing was scheduled.' };
+      const draftActive = previousDraft && previousDraft.expires > this.now() ? previousDraft : undefined;
+      const step = stepEventDraft(question, draftActive?.fields, this.now());
+      if (step || isEventRequest(question)) {
         if (!lease.tools.calendar) return { reply: unlockReply };
         if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };
+        if (step?.kind === 'cancel') return { reply: step.reply };
+        if (step?.kind === 'collect') {
+          lease.draft = { fields: step.draft, expires: Math.min(draftActive?.expires ?? this.now() + 120_000, lease.expires) };
+          return { reply: step.reply };
+        }
+        const eventText = step?.kind === 'ready' ? step.request : question;
+        const now = new Date(this.now());
+        if (step?.kind === 'ready' && !draftDayStillCurrent(eventText, step.dayEnteredAt, now, lease.tools.timezone))
+          return { reply: 'The local date changed. Please repeat the event with an exact date. Nothing was scheduled.' };
         let event;
-        try { event = await this.calendar.previewVoice(lease.owner, question, lease.tools.timezone, new Date(this.now())); }
+        try { event = await this.calendar.previewVoice(lease.owner, eventText, lease.tools.timezone, now); }
         catch { await check(); return { reply: 'Calendar writing is unavailable. Unlock Buddy and check your Calendar connection.' }; }
         await check();
         if (!event) return { reply: 'Please repeat the event name, date, exact time and reminder in one sentence. For example, schedule interview tomorrow at 10 AM remind me 15 minutes before.' };
         lease.pending = pendingVoiceEvent(event, this.now(), lease.expires);
         return { reply: eventPreview(event), confirmationRequired: true };
       }
+      if (previousDraft && !draftActive)
+        return { reply: 'The event draft expired. Please state the event again. Nothing was scheduled.' };
+      if (orphanEventOffset(question)) return { reply: 'No active event draft. Please state the event name, date and time first. Nothing was scheduled.' };
       let webCommand = classifyWebCommand(question);
       if (!webCommand && !requiresUnlock(question) && freshnessCandidate(question)) {
         if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };

@@ -117,6 +117,7 @@ describe('M5 chat and conversations', () => {
       .mockResolvedValueOnce({ content: 'Private previous reply', toolCalls: [] })
       .mockResolvedValueOnce({ content: '{"intent":"web"}', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } })
       .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Release documentation provides the launch status.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Release documentation provides the launch status.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
       .mockResolvedValueOnce(final);
     const factory = () => ({ generate });
     const web = new WebSearchService(factory, { configuration: () => ({ key: 'secret-key' }), search });
@@ -139,9 +140,12 @@ describe('M5 chat and conversations', () => {
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200)).body.replayed).toBe(true);
     expect(search).toHaveBeenCalledOnce();
     expect(generate).toHaveBeenCalledTimes(3);
+    const repeated = await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Search the web again')).expect(200);
+    expect(repeated.body.run).toMatchObject({ localCommand: 'web', providerCalls: 1, toolCalls: 1 });
+    expect(search.mock.calls[1][0]).toBe('Has Android 17 launched yet');
     await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
-    expect(JSON.stringify(generate.mock.calls[3][0].messages)).not.toContain('Public release documentation');
-    expect(JSON.stringify(generate.mock.calls[3][0].messages)).not.toContain('Has Android 17 launched yet');
+    expect(JSON.stringify(generate.mock.calls[4][0].messages)).not.toContain('Public release documentation');
+    expect(JSON.stringify(generate.mock.calls[4][0].messages)).not.toContain('Has Android 17 launched yet');
   });
 
   it('requires authentication and validates request bodies', async () => {
@@ -287,6 +291,48 @@ describe('M5 chat and conversations', () => {
     expect(digest.summarize).toHaveBeenCalledTimes(3);
   });
 
+  it('collects Calendar slots under owner lock and fresh consent without model, reads or duplicate proposals', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const calendar = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, writeAccess: true }), list: vi.fn() };
+    const propose = vi.fn().mockResolvedValue(undefined);
+    const now = new Date();
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ calendar, approvals: { propose },
+      now: () => now, connection: async () => randomUUID() })));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth), other = await conversation(app, a.auth);
+    const send = (message: string, actions = false, conversationId = id) =>
+      request(app).post('/api/chat').set('Authorization', a.auth).send({ ...payload(conversationId, message), allowActions: actions, deviceTimezone: 'Asia/Kolkata' }).expect(200);
+    const name = 'Schedule private candidate interview';
+    expect((await send(name, true)).body.run).toMatchObject({ localCommand: 'agent', providerCalls: 0, toolCalls: 0 });
+    expect((await send('Tomorrow')).body.message.content).toContain('exact start time');
+    expect((await send('At 10 am')).body.message.content).toContain('How many minutes');
+    expect(propose).not.toHaveBeenCalled();
+    expect(calendar.status).not.toHaveBeenCalled();
+    const last = { ...payload(id, '15 minutes before'), allowActions: true, deviceTimezone: 'Asia/Kolkata' };
+    await request(app).post('/api/chat').set('Authorization', b.auth).send(last).expect(404);
+    await send('15 minutes before', true, other);
+    expect(propose).not.toHaveBeenCalled();
+    const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(last).expect(200);
+    expect(result.body.run).toMatchObject({ localCommand: 'calendar', providerCalls: 0, toolCalls: 1 });
+    expect(result.body.message.content).toContain('Review the exact proposal in Approvals');
+    expect(propose).toHaveBeenCalledExactlyOnceWith(a.userId, result.body.run.id, 'calendar-event', 'calendar_create',
+      expect.objectContaining({ title: 'private candidate interview', reminderMinutes: 15, timezone: 'Asia/Kolkata' }));
+    expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(last).expect(200)).body.replayed).toBe(true);
+    await send('Yes, do it', true);
+    expect(propose).toHaveBeenCalledOnce();
+    expect(calendar.list).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    // Neither the draft nor its parameters appears in the provider's history.
+    await send('Tell me a joke');
+    expect(generate).toHaveBeenCalledOnce();
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('private candidate interview');
+
+    const denied = await conversation(app, a.auth);
+    await send(name, true, denied);
+    await send('Tomorrow at 10 am', true, denied);
+    expect((await send('15 minutes before', false, denied)).body.message.content).toContain('Enable action proposals');
+    expect(propose).toHaveBeenCalledOnce();
+  });
+
   it('runs private Gmail digest only for the owner and never forwards a local email turn to the model', async () => {
     const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
     const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, email: 'secondary@example.test' }) };
@@ -336,6 +382,11 @@ describe('M5 chat and conversations', () => {
     expect(replay.body.replayed).toBe(true);
     expect(generate).toHaveBeenCalledOnce();
     expect(digest.summarize).toHaveBeenCalledOnce();
+    const follow = await request(app).post('/api/chat').set('Authorization', a.auth)
+      .send({ ...payload(id, 'Just the unread ones'), deviceTimezone: 'Asia/Kolkata' }).expect(200);
+    expect(follow.body.run).toMatchObject({ localCommand: 'gmail', providerCalls: 0, toolCalls: 1 });
+    expect(digest.summarize.mock.calls[1][1]).toMatchObject({ unreadOnly: true });
+    expect(generate).toHaveBeenCalledOnce();
     await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
     expect(generate).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(generate.mock.calls[1][0].messages)).not.toContain('Have any emails landed today');

@@ -10,6 +10,7 @@ import { MonitoringRepository } from '../monitoring/repository';
 import { sourceFingerprint } from '../monitoring/types';
 import { jobsConfig } from '../jobs/config';
 import { withAbort } from './abort';
+import { draftDayStillCurrent } from '../integrations/calendar/draft';
 import { eventRequest, normalizeEventRequest, parseEventRequest, resolveWallTime } from '../integrations/calendar/event';
 import { ApprovalRepository } from '../approvals/repository';
 import { getDatabase } from '../db/client';
@@ -19,7 +20,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; focus?: 'career' } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: 'career' } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -160,7 +161,7 @@ export class CommandRouter {
             const today = command.scope === 'today' || command.scope === 'unreadToday';
             const unread = command.scope === 'unread' || command.scope === 'unreadToday';
             const timezone = today ? await commandZone() : 'UTC';
-            const latest = !!command.limit && !today;
+            const latest = !!command.limit && !today && !command.withinRecent;
             const from = latest ? new Date(0) : today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
             signal.throwIfAborted();
             const summary = await digest.summarize(userId, { from, to, unreadOnly: unread, ...(command.limit ? { limit: command.limit, ...(latest ? { latest: true } : {}) } : {}) }, signal);
@@ -174,12 +175,17 @@ export class CommandRouter {
               return 'To propose the event “' + command.draftTitle + '”, tell me the date, start time and reminder, for example: Tomorrow at 6 pm, remind me 15 minutes before. Enable action proposals for that next request. No event was created.';
             }
             if (command.eventRequest) {
-              if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No event was created.';
+              if (!run?.allowActions) return command.draftDayEnteredAt !== undefined
+                ? 'Enable action proposals in chat Options and repeat the complete event request (check the date): ' + command.eventRequest + '. No event was created.'
+                : 'Enable action proposals in chat Options and repeat the request. No event was created.';
               if (!status.writeAccess) return 'Calendar writing requires separate authorization. Open Calendar in Tools to check write access. No event was created.';
               const connectionId = await this.dependencies.connection(userId);
               if (!connectionId) return 'Reconnect Calendar with event creation permission.';
               const zone = await commandZone();
-              const event = parseEventRequest(command.eventRequest, now(), zone, connectionId);
+              const current = now();
+              if (!draftDayStillCurrent(command.eventRequest, command.draftDayEnteredAt, current, zone))
+                return 'The local date changed while we were collecting details. Please state the event again with an explicit date. No event was created.';
+              const event = parseEventRequest(command.eventRequest, current, zone, connectionId);
               if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (device time zone when available; otherwise Daily briefing). No event was created.';
               signal.throwIfAborted();
               await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);

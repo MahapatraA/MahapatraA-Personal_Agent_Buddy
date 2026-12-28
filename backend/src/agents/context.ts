@@ -1,8 +1,10 @@
 import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
-import { commandText } from './natural-intent';
-import { publicQuery } from '../integrations/web-search/command';
+import { commandText, naturalReadIntent } from './natural-intent';
+import { orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
+import { recoverSemanticRead } from './semantic-intent';
+import { freshnessCandidate, publicQuery } from '../integrations/web-search/command';
 
 export const CONTEXT_TURNS = 6;
 export const CONTEXT_TTL_MS = 30 * 60000;
@@ -15,6 +17,8 @@ export type ContextTurn = {
   localCommand: string | null;
   status: string;
   finishedAt: Date | null;
+  createdAt?: Date;
+  toolCalls?: number;
 };
 
 type Command = Extract<RequestPlan, { kind: 'single' }>['command'];
@@ -81,25 +85,23 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
       return clarify('Please state the role, location and daily time explicitly. No job monitoring proposal was created.');
     return single({ kind: 'jobs', query: null, monitor: request });
   }
-  const eventDetails = /^((?:today|tomorrow|\d{4}-\d{2}-\d{2}) at \d{1,2}(?::\d{2})?\s*(?:am|pm)?(?: for \d{1,3} (?:minutes?|mins?))?)(?:,? (?:and )?)(remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before))$/i.exec(text);
-  if (eventDetails) {
-    if (prior?.kind !== 'calendar' || !prior.draftTitle) return missing();
-    // The title comes from an explicitly named user draft, not any calendar or
-    // email result. Existing event parsing, OAuth and fresh proposal consent
-    // validate the full request before persisting any approval.
-    return single({ kind: 'calendar', draftTitle: prior.draftTitle,
-      eventRequest: 'Schedule a calendar event called ' + prior.draftTitle + ' ' + eventDetails[1].trim() + ' ' + eventDetails[2] });
+  const count = /^(?:only |just |show (?:me )?)?(?:the )?(?:last |latest |most recent )([\w -]+?)(?: (?:emails?|messages?|ones))?$/i.exec(text);
+  if (count && direct.kind !== 'single' && !/\bhours?\b/i.test(count[1])) {
+    const parsed = naturalReadIntent('Summarise my last ' + count[1] + ' emails');
+    if (prior?.kind !== 'gmail' || !prior.scope || parsed?.kind !== 'gmail' || !parsed.limit) return missing();
+    // Limit refinements must preserve the prior date and unread scope.
+    return single({ ...prior, limit: parsed.limit, ...(prior.limit && !prior.withinRecent ? {} : { withinRecent: true }) });
   }
   const days = /^(?:(?:what|how) about |(?:show (?:me )?)?only )?(today|tomorrow)$/i.exec(text);
-  const unread = /^(?:(?:show )?only (?:show )?unread(?: (?:ones|emails?|messages))?|(?:what|how) about unread(?: (?:ones|emails?|messages))?)$/i.test(text);
+  const unread = /^(?:(?:show )?(?:only|just) (?:show )?(?:the )?unread(?: (?:ones|emails?|messages))?|(?:what|how) about (?:the )?unread(?: (?:ones|emails?|messages))?)$/i.test(text);
   const recent = /^(?:what about |show (?:me )?)?(?:the )?last 24 hours$/i.test(text);
   if (days || unread || recent) {
     if (!prior && !precedingLocal && !unread) return direct;
     if (prior?.kind === 'gmail' && prior.scope && (days?.[1].toLowerCase() !== 'tomorrow')) {
       const today = !recent && (!!days || prior.scope === 'today' || prior.scope === 'unreadToday');
       const onlyUnread = unread || prior.scope === 'unread' || prior.scope === 'unreadToday';
-      if (prior.limit && !today && (onlyUnread || recent)) return missing();
-      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit } : {}), ...(prior.focus ? { focus: prior.focus } : {}) });
+      if (prior.limit && !today && !prior.withinRecent && (onlyUnread || recent)) return missing();
+      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit, ...(prior.withinRecent || recent ? { withinRecent: true } : {}) } : {}), ...(prior.focus ? { focus: prior.focus } : {}) });
     }
     if (prior?.kind === 'calendar' && !prior.eventRequest && !prior.draftTitle && days)
       return single({ kind: 'calendar', window: days[1].toLowerCase() as 'today' | 'tomorrow' });
@@ -111,22 +113,68 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
   return direct;
 }
 
+/** Resolve an incomplete explicit event before ordinary chat, but do not
+ * consume unrelated new tools or mixed-action requests as draft fields. */
+function contextualStep(message: string, prior: Command | null, draft: EventDraft | undefined,
+  precedingLocal: boolean, now: number): { plan: RequestPlan; draft?: EventDraft } {
+  const direct = planRequest(message);
+  const separateTasks = direct.kind === 'batch' || (direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'));
+  if (draft && direct.kind === 'single' && (direct.command.kind !== 'calendar' || (!direct.command.eventRequest && !direct.command.draftTitle)))
+    return { plan: direct };
+  if (!separateTasks) {
+    const step = stepEventDraft(message, draft, now);
+    if (step?.kind === 'cancel') return { plan: clarify(step.reply) };
+    if (step?.kind === 'collect') return { plan: clarify(step.reply), draft: step.draft };
+    if (step?.kind === 'ready') {
+      // Complete drafts no longer inherit state. The canonical request is
+      // revalidated and separately approved by the existing Calendar router.
+      return { plan: single({ kind: 'calendar', eventRequest: step.request, draftDayEnteredAt: step.dayEnteredAt }) };
+    }
+  }
+  // A stray reminder/time fragment after a completed or expired local event
+  // must not enter the general model (which can propose generic reminders).
+  const fragment = normalized(message);
+  if (direct.kind === 'chat' && ((precedingLocal && /^(?:at \d|(?:today|tomorrow|\d{4}-\d{2}-\d{2}) at )/i.test(fragment)) ||
+      orphanEventOffset(message)))
+    return { plan: missing() };
+  return { plan: resolve(message, prior, precedingLocal) };
+}
+
 /** Reconstruct at most six instantly preceding completed user intents under the
  * conversation lock. Any intervening chat, failed run, batch, ambiguity, stale
- * turn or inconsistent marker clears the previous single-tool intent. */
+ * turn or inconsistent marker clears the previous single-tool intent or draft. */
 export function planWithContext(message: string, turns: ContextTurn[], now: Date): RequestPlan {
   let prior: Command | null = null;
+  let draft: EventDraft | undefined;
   let precedingLocal = false;
   for (const turn of turns.slice(-CONTEXT_TURNS)) {
     const age = turn.finishedAt ? +now - +turn.finishedAt : Infinity;
     if (turn.status !== 'completed' || !turn.localCommand || age < 0 || age > CONTEXT_TTL_MS) {
-      prior = null;
+      prior = null; draft = undefined;
       precedingLocal = !!turn.localCommand;
       continue;
     }
-    const plan = resolve(turn.content, prior, precedingLocal);
+    const step = contextualStep(turn.content, prior, draft, precedingLocal, +(turn.createdAt ?? turn.finishedAt!));
+    const plan = step.plan;
     prior = plan.kind === 'single' && planMarker(plan) === turn.localCommand ? plan.command : null;
+    draft = planMarker(plan) === turn.localCommand ? step.draft : undefined;
+    // Older explicit named drafts used a Calendar marker. Only reconstruct a
+    // matching legacy draft that would have requested details before F3.
+    if (!draft && turn.localCommand === 'calendar') {
+      const legacy = planRequest(turn.content);
+      if (legacy.kind === 'single' && legacy.command.kind === 'calendar' && legacy.command.draftTitle && !legacy.command.eventRequest)
+        draft = { title: legacy.command.draftTitle };
+    }
+    // F1/F2 recorded the validated route but their paraphrases may not be
+    // deterministically recognized. Revalidate using user text and marker only.
+    if (!prior && !draft && plan.kind !== 'single') {
+      prior = recoverSemanticRead(turn.content, turn.localCommand);
+      if (!prior && turn.localCommand === 'web' && (turn.toolCalls ?? 0) > 0) {
+        const candidate = freshnessCandidate(turn.content);
+        if (candidate) prior = { kind: 'web', query: candidate.query };
+      }
+    }
     precedingLocal = !!turn.localCommand;
   }
-  return resolve(message, prior, precedingLocal);
+  return contextualStep(message, prior, draft, precedingLocal, +now).plan;
 }

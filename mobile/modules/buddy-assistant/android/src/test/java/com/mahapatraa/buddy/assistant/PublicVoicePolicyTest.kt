@@ -41,6 +41,18 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.mayScheduleAlarm(8, true, true))
   }
 
+  @Test fun scopedCalendarClarificationPassesOnlyIntendedPartialCommands() {
+    for (command in listOf("Schedule my interview", "Schedule interview tomorrow", "Create an event", "Arrange an interview",
+      "Remind me fifteen minutes before", "Remind me 15 minutes", "Remind me before 2 hours"))
+      assertTrue(command, PublicVoicePolicy.calendarUtterance(command))
+    for (command in listOf("Schedule a reminder in 15 minutes", "Set alarm for 10 am", "Remind me in 20 minutes",
+      "Remind me to send email", "Read my calendar", "Call Maa", "Send an email"))
+      assertFalse(command, PublicVoicePolicy.calendarUtterance(command))
+    assertTrue(PublicVoicePolicy.requiresUnlock("Schedule my interview"))
+    assertTrue(PublicVoicePolicy.requiresUnlock("Remind me fifteen minutes before"))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(PublicVoicePolicy.CALENDAR, false, true))
+  }
+
   @Test fun exactStopAndPrivateCommandGate() {
     assertTrue(PublicVoicePolicy.stop("End voice chat."))
     assertTrue(PublicVoicePolicy.stop("Stop listening"))

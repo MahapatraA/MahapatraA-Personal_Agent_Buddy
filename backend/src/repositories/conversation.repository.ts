@@ -108,7 +108,8 @@ export async function beginRun(db: Database, userId: string, id: string, request
     // Resolve under the same owner/conversation lock as the sequence and replay
     // checks. Read only user-authored turns and server metadata, not assistant data.
     const context = contextual ? await tx.select({ content: messages.content,
-      localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt })
+      localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
+      createdAt: messages.createdAt, toolCalls: agentRuns.toolCalls })
       .from(messages).innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
