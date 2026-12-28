@@ -35,11 +35,12 @@ import { WakeWordSession } from './wake-word';
 import { ChargingSession } from './charging-mode';
 import { assistantNative } from './native-assistant';
 import HandsFreeScreen from './HandsFreeScreen';
+import { isWakeRearm } from './wake-handoff';
 import { Button, Busy, NavRow, Notice, PageScroll, Switch, Text, TextInput } from './ui';
 import { MarkdownMessage } from './MarkdownMessage';
 import { canSendMessage, consentSummary, palette, keyboardOverlap, chatCommands, officialJobLinks, webSourceLinks } from './ux';
 
-type Routes = { HandsFree: undefined; CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string; alarm?: AlarmInvitation } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string; initialVoice?: boolean } };
+type Routes = { HandsFree: { resumeWake?: string; resumeUntil?: number } | undefined; CallerRules: undefined; IncomingCallControl: undefined; CallerAnnouncements: undefined; Contacts: { initialName?: string } | undefined; Tools: undefined; Settings: undefined; JobMonitoring: undefined; Applications: { jobKey?: string; jobTitle?: string } | undefined; JobDiscovery: undefined; Calendar: undefined; Approvals: undefined; Memory: undefined; Briefings: { invite?: string; alarm?: AlarmInvitation } | undefined; Notifications: undefined; Gmail: undefined; Conversations: undefined; Chat: { id: string; title: string; initialDraft?: string; initialVoice?: boolean; wakeVoiceUntil?: number } };
 const Stack = createNativeStackNavigator<Routes>();
 const nav = createNavigationContainerRef<Routes>();
 const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
@@ -244,6 +245,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   const routeScope = useRef(id);
   routeScope.current = id;
   const sessionRoute = useRef<string | null>(null);
+  const directWakeConversation = useRef(false);
   const conversationReady = useRef(false);
   conversationReady.current = historyReady && !busy && !pending && next === null && !draft.trim();
   const conversationSend = useRef<(text: string, actions: boolean) => Promise<string | null>>(async () => null);
@@ -314,12 +316,12 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
-        voiceGeneration.current++; voiceLaunch.current++; setVoiceLaunchNotice('');
+        voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice('');
         if (conversation.snapshot().phase !== 'inactive') conversation.end();
         else void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; voiceLaunch.current++; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+    return () => { focused.current = false; voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
   }, [id, measure, conversation, wake, charging]));
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -346,6 +348,39 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
     finally { lock.current = false; setBusy(false); }
   }, [read]);
   useEffect(() => { void load(); }, [load]);
+  // A direct wake entry is minted by native code only after an opted-in
+  // notification acceptance and system unlock. Never retry on later focus.
+  const wakeVoiceUsed = useRef<string | null>(null);
+  useEffect(() => {
+    const until = route.params.wakeVoiceUntil;
+    if (typeof until !== 'number' || !Number.isFinite(until) || wakeVoiceUsed.current === id) return;
+    wakeVoiceUsed.current = id;
+    // Clear the route parameter immediately so remounting cannot replay consent.
+    navigation.setParams({ wakeVoiceUntil: undefined });
+    const generation = voiceGeneration.current;
+    const launch = ++voiceLaunch.current;
+    let disposed = false;
+    const current = () => !disposed && focused.current && routeScope.current === id &&
+      generation === voiceGeneration.current && launch === voiceLaunch.current &&
+      AppState.currentState === 'active' && Date.now() < until;
+    setVoiceLaunchNotice('Preparing voice conversation…');
+    const timer = setTimeout(() => {
+      void waitForVoiceWindow(current, async () =>
+        conversationReady.current && !lock.current && voice.snapshot().phase === 'idle' &&
+        await assistantNative.voiceWindowReady(), undefined, 60).then(ok => {
+        if (ok && current() && conversationReady.current && !lock.current) {
+          sessionRoute.current = id;
+          setVoiceLaunchNotice('');
+          directWakeConversation.current = conversation.start(false);
+          if (!directWakeConversation.current) setVoiceLaunchNotice('Could not start voice automatically. Open Voice to try again.');
+        } else if (!disposed && focused.current && launch === voiceLaunch.current) {
+          setVoiceLaunchNotice('Voice could not start automatically. Open Voice to try again.');
+        }
+      });
+    }, 100);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [id, conversation, navigation]);
+
   const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
@@ -394,6 +429,12 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   };
   conversationSend.current = (text, actions) => {
     if (conversation.snapshot().phase !== 'processing' || sessionRoute.current !== id || !focused.current || !conversationReady.current || lock.current || AppState.currentState !== 'active') return Promise.resolve(null);
+    if (directWakeConversation.current && isWakeRearm(text)) {
+      directWakeConversation.current = false;
+      conversation.end('Rearming Hey Buddy…');
+      navigation.navigate('HandsFree', { resumeWake: Crypto.randomUUID(), resumeUntil: Date.now() + 15000 });
+      return Promise.resolve(null);
+    }
     setDraft(text);
     return send({ text, generation: voiceGeneration.current, conversation: true, actions });
   };
@@ -422,6 +463,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
     }, 100);
   };
   const armWakeWord = () => {
+    directWakeConversation.current = false;
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle' ||
         conversation.snapshot().phase !== 'inactive' || wake.snapshot().phase !== 'off') return;
     const generation = voiceGeneration.current;
@@ -436,6 +478,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
       })}]);
   };
   const startConversation = (system = false) => {
+    directWakeConversation.current = false;
     if (!focused.current || !conversationReady.current || lock.current || voice.snapshot().phase !== 'idle') return;
     const generation = voiceGeneration.current;
     Alert.alert('Start voice conversation?',
@@ -567,7 +610,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
         </View>}
         <Text style={styles.consent} accessibilityLiveRegion="polite">{consentSummary(pending ? !!pending.useMemory : conversationActive ? false : useMemory, pending ? !!pending.allowActions : conversationActive ? conversationState.allowActions : allowActions)}</Text>
         {!conversationActive && !wakeActive && <View style={styles.composerRow}>
-          <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={setDraft} />
+          <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={value => { voiceLaunch.current++; setVoiceLaunchNotice(''); setDraft(value); }} />
           <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
         </View>}
       </View>
@@ -651,6 +694,7 @@ export default function App() {
   const entryAccount = useRef<string | null>(null);
   entryAccount.current = ready ? user?.id ?? null : null;
   const entryBusy = useRef(false);
+  const entryQueued = useRef(false);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
   const [chatPrefs, setChatPrefs] = useState<{ owner: string; useMemory: boolean; allowActions: boolean } | null>(null);
@@ -700,19 +744,41 @@ export default function App() {
   }, [user]);
   const openAssistantEntry = useCallback(async () => {
     const account = entryAccount.current;
-    if (!account || entryBusy.current || !nav.isReady() || AppState.currentState !== 'active') return;
+    if (!account || !nav.isReady() || AppState.currentState !== 'active') return;
+    if (entryBusy.current) { entryQueued.current = true; return; }
     entryBusy.current = true;
+    const current = () => entryAccount.current === account && nav.isReady() && AppState.currentState === 'active';
     try {
-      const alarm = await briefingAlarm.consume(account);
-      if (alarm && entryAccount.current === account && nav.isReady() && AppState.currentState === 'active') {
-        nav.navigate('Briefings', { invite: undefined, alarm });
-        return;
-      }
-      if (await assistantNative.consumeEntry() && entryAccount.current === account && nav.isReady() && AppState.currentState === 'active')
-        nav.navigate('HandsFree');
+      do {
+        entryQueued.current = false;
+        if (!current()) break;
+        const alarm = await briefingAlarm.consume(account);
+        if (alarm && current()) {
+          nav.navigate('Briefings', { invite: undefined, alarm });
+          break;
+        }
+        const mode = await assistantNative.entryMode(account);
+        if (!current()) break;
+        if (mode === 'handsfree') nav.navigate('HandsFree');
+        else if (mode === 'voice' && api) {
+          // Keep a short handoff deadline through network and history load.
+          // Changes to route/account/foreground invalidate the automatic start.
+          const until = Date.now() + 15000;
+          const routeKey = nav.getCurrentRoute()?.key;
+          try {
+            const item = await api.createConversation();
+            if (current() && nav.getCurrentRoute()?.key === routeKey) {
+              if (Date.now() < until) nav.navigate('Chat', { id: item.id, title: item.title, wakeVoiceUntil: until });
+              else nav.navigate('Chat', { id: item.id, title: item.title, initialVoice: true });
+            }
+          } catch {
+            if (current() && nav.getCurrentRoute()?.key === routeKey) nav.navigate('HandsFree');
+          }
+        }
+      } while (entryQueued.current && current());
     } catch { /* Missing or unsupported native module: no automatic action. */ }
-    finally { entryBusy.current = false; }
-  }, []);
+    finally { entryBusy.current = false; entryQueued.current = false; }
+  }, [api]);
   useEffect(() => {
     if (!user) return;
     const off = assistantNative.onEntry(() => { void openAssistantEntry(); });
@@ -767,7 +833,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
-          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation }) => <HandsFreeScreen owner={user.id}
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen owner={user.id} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
             openChats={() => navigation.navigate('Conversations')}
             startChat={async () => {
               const account = entryAccount.current;

@@ -42,6 +42,15 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("armHandsFreeWake") { owner: String, chargingOnly: Boolean, language: String ->
       appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language) } == true
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("armExtendedHandsFreeWake") { owner: String, chargingOnly: Boolean, language: String, minutes: Int, autoVoice: Boolean ->
+      appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, autoVoice) } == true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("resumeHandsFreeWake") { owner: String ->
+      appContext.currentActivity?.let { HandsFreeWake.resume(it, owner) } == true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumeEntryMode") { owner: String ->
+      appContext.currentActivity?.let { AssistantEntry.consumeMode(it, owner) } ?: "none"
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopHandsFreeWake") {
       HandsFreeWake.stop(requireNotNull(appContext.reactContext), "Stopped by you.")
     }.runOnQueue(Queues.MAIN)

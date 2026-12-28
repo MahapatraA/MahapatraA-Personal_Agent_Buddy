@@ -1,22 +1,29 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { Alert, AppState, PermissionsAndroid, Platform } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { assistantNative, type AssistantStatus, type WakeStatus } from './native-assistant';
+import { voice } from './native-voice';
 import { waitForVoiceWindow } from './voice-window';
 import { Button, Busy, Notice, PageScroll, Text } from './ui';
 
-export default function HandsFreeScreen({ owner, startChat, openChats }: {
+export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey, resumeUntil }: {
+  resumeKey?: string;
+  resumeUntil?: number;
   owner: string;
   startChat: () => Promise<void>; openChats: () => void;
 }) {
   const [status, setStatus] = useState<AssistantStatus | null>(null);
   const [wake, setWake] = useState<WakeStatus | null>(null);
   const [language, setLanguage] = useState('en-IN');
-  const armed = !!wake && ['starting', 'waiting', 'listening'].includes(wake.phase);
+  const [chargingOnly, setChargingOnly] = useState(true);
+  const [minutes, setMinutes] = useState(15);
+  const [autoVoice, setAutoVoice] = useState(false);
+  const armed = !!wake && ['starting', 'waiting', 'listening', 'detected'].includes(wake.phase);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const focused = useRef(false);
   const locked = useRef(false);
+  const resumed = useRef<string | undefined>(undefined);
   const refresh = useCallback(async () => {
     const [next, nextWake] = await Promise.all([assistantNative.status(), assistantNative.wakeStatus(owner)]);
     if (focused.current) { setStatus(next); setWake(nextWake); }
@@ -38,8 +45,32 @@ export default function HandsFreeScreen({ owner, startChat, openChats }: {
     catch { if (focused.current) setNotice('Could not open this option. Use normal chat or device settings.'); }
     finally { locked.current = false; setBusy(false); if (focused.current) void refresh(); }
   };
-  const arm = (chargingOnly: boolean) => Alert.alert('Arm Hey Buddy?', 
-    'For up to 15 minutes Buddy can listen for the exact wake phrase using Android’s on-device recognizer, including while the screen is locked if supported. Other speech is discarded. A microphone notification stays visible. Anyone nearby can trigger the alert. Tap the alert and unlock before talking or using private tools. It stops after one wake, on return to Buddy, or if you stop it. Listening uses battery; charging mode stops when unplugged.',
+  // The spoken command is local, and the native continuation is account-bound,
+  // one-use and inherits the original deadline. A route param alone cannot arm.
+  useEffect(() => {
+    if (!resumeKey || !resumeUntil || !Number.isFinite(resumeUntil) || Date.now() >= resumeUntil || resumed.current === resumeKey) return;
+    resumed.current = resumeKey;
+    let disposed = false;
+    let revoked = false;
+    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') revoked = true; });
+    setBusy(true); setNotice('Rearming Hey Buddy…');
+    const current = () => !disposed && !revoked && focused.current && AppState.currentState === 'active' && Date.now() < resumeUntil;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const ready = await waitForVoiceWindow(current, async () =>
+            voice.snapshot().phase === 'idle' && await assistantNative.voiceWindowReady(), undefined, 40);
+          if (!ready || !current()) { if (!disposed && focused.current) setNotice('Could not rearm automatically. Arm again manually.'); return; }
+          const armed = await assistantNative.resumeWake(owner);
+          if (current()) setNotice(armed ? 'Rearming requested. Wait for Listening before locking.' : 'Original authorization expired, charger disconnected, or listening is unavailable. Arm again manually.');
+        } catch { if (current()) setNotice('Could not rearm. Use manual controls.'); }
+        finally { if (!disposed) { setBusy(false); if (current()) void refresh(); } }
+      })();
+    }, 100);
+    return () => { disposed = true; subscription.remove(); clearTimeout(timer); setBusy(false); };
+  }, [resumeKey, resumeUntil, owner, refresh]);
+  const arm = () => Alert.alert('Arm Hey Buddy?', 
+    `For up to ${minutes} minutes Buddy listens locally for the exact wake phrase, including while locked if supported. Other speech is discarded. A microphone notification stays visible. Anyone nearby can trigger it. ${wake?.extended ? 'An unanswered alert pauses listening for one minute, then listening resumes within the original time limit. ' : ''}Tap the alert and unlock. ${autoVoice ? 'By arming with direct voice enabled, you consent to automatically begin an offline voice conversation after accepting the alert and unlocking. Final transcripts are sent automatically, messages saved, and replies read aloud; the AI provider and playback engine may use network processing. Memory and action proposals start off. Say “rearm Hey Buddy” to resume listening within the original time limit, or stop anytime. ' : 'Voice chat starts only when you choose it. '}Listening ends when you accept the alert, return to Buddy, stop it, or reach the time limit. No automatic background restart. Listening uses power; charging-only mode stops when unplugged.`,
     [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm listening', onPress: () => void run(async () => {
       if (Platform.OS !== 'android') return;
       const permissions = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
@@ -51,29 +82,42 @@ export default function HandsFreeScreen({ owner, startChat, openChats }: {
       if (!await waitForVoiceWindow(() => focused.current && AppState.currentState === 'active', () => assistantNative.voiceWindowReady())) {
         setNotice('Return to Buddy and try again while unlocked.'); return;
       }
-      if (!await assistantNative.armWake(owner, chargingOnly, language)) {
+      if (!await assistantNative.armWake(owner, chargingOnly, language, minutes, autoVoice)) {
         setNotice('Could not arm. Check offline speech recognition, notification channels, and charger connection.'); return;
       }
       setNotice('Arming requested. Wait for Listening before locking the phone.');
     }) }]);
   return <PageScroll>
     <Text accessibilityRole="header" style={{ fontSize: 24, fontWeight: '700' }}>Hands-free assistant</Text>
-    <Text>Start a voice conversation on an unlocked device, or optionally arm a temporary wake-word session.</Text>
+    <Text>Start a voice conversation on an unlocked device, or optionally arm a timed wake-word session.</Text>
     <Button tone="primary" title="New voice chat" disabled={busy} onPress={() => void run(async () => { await assistantNative.stopWake(); await startChat(); })} />
     <Button title="Choose an existing chat" onPress={openChats} disabled={busy} />
     <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>Locked-screen Hey Buddy</Text>
     {wake?.supported ? <>
-      <Text>{armed ? (wake.phase === 'listening' ? 'Listening for Hey Buddy' : 'Starting / waiting for offline recognition') + ' · ' + Math.ceil(wake.remainingSeconds / 60) + ' min remaining' : wake.reason || 'Not armed.'}</Text>
+      <Text>{armed ? (wake.phase === 'listening' ? 'Listening for Hey Buddy' : wake.phase === 'detected' ? 'Wake detected · waiting for answer' : 'Starting / waiting for offline recognition') + ' · ' + Math.ceil(wake.remainingSeconds / 60) + ' min remaining' : wake.reason || 'Not armed.'}</Text>
       <Text>{wake.microphone ? 'Microphone allowed' : 'Microphone permission needed'} · {wake.notifications ? 'Alerts allowed' : 'Enable notifications in Android settings'}</Text>
       {!armed && <>
         <Text>Offline language: {language === 'en-IN' ? 'English (India)' : language === 'en-US' ? 'English (US)' : 'English (UK)'}</Text>
         <Button title="English (India)" disabled={busy || language === 'en-IN'} onPress={() => setLanguage('en-IN')} />
         <Button title="English (US)" disabled={busy || language === 'en-US'} onPress={() => setLanguage('en-US')} />
         <Button title="English (UK)" disabled={busy || language === 'en-GB'} onPress={() => setLanguage('en-GB')} />
-        <Button tone="primary" title="Arm while charging (15 min)" disabled={busy || !status?.plugged || !status.unlocked} onPress={() => arm(true)} />
-        <Button title="Arm for 15 minutes without charger" disabled={busy || !status?.unlocked} onPress={() => arm(false)} />
+        <Text>Power mode</Text>
+        <Button title={chargingOnly ? 'Charging only (selected)' : 'Charging only'} disabled={busy || chargingOnly} onPress={() => { setChargingOnly(true); setMinutes(15); }} />
+        <Button title={!chargingOnly ? 'On battery or charger (selected)' : 'On battery or charger'} disabled={busy || !chargingOnly} onPress={() => { setChargingOnly(false); setMinutes(15); }} />
+        {wake.extended && <>
+          <Text>Listening duration</Text>
+          {(chargingOnly ? [15, 60, 240] : [15, 30]).map(duration => <Button key={duration} title={`${duration >= 60 ? duration / 60 + ' hour' + (duration > 60 ? 's' : '') : duration + ' minutes'}${minutes === duration ? ' (selected)' : ''}`} disabled={busy || minutes === duration} onPress={() => setMinutes(duration)} />)}
+          <Button title={autoVoice ? 'Direct voice after unlock: On' : 'Direct voice after unlock: Off'} disabled={busy} onPress={() => setAutoVoice(value => !value)} />
+          <Text>Direct voice starts the conversation after accepting and unlocking. Say “rearm Hey Buddy” during that conversation to resume the same timed session.</Text>
+        </>}
+        <Button tone="primary" title="Arm Hey Buddy" disabled={busy || !status?.unlocked || (chargingOnly && !status.plugged)} onPress={arm} />
       </>}
       {armed && <Button title="Stop Hey Buddy" disabled={busy} onPress={() => void run(assistantNative.stopWake)} />}
+      {wake.extended && <>
+        <Text>{wake.batterySaver ? 'Battery saver is on. Android may interrupt listening.' : 'Battery saver is off.'} {wake.batteryUnrestricted ? 'Buddy is on Android’s power allowlist.' : 'Android battery restrictions may still apply.'}</Text>
+        {wake.manufacturer?.toLowerCase() === 'samsung' && <Text>Samsung: if listening stops unexpectedly, check Buddy’s app battery setting and Battery → Background usage limits. Keep Buddy out of Sleeping / Deep sleeping apps only if you want longer sessions.</Text>}
+        <Button title="Open Buddy Android settings" disabled={busy || armed} onPress={() => void run(() => Linking.openSettings())} />
+      </>}
       <Text>Say “Hey Buddy” by itself. A notification invites you to unlock and continue. No private data or assistant commands are processed while locked. Android may silence or stop listening; use manual voice or the shortcuts below if that happens.</Text>
     </> : <Text>Locked-screen wake detection requires Android 12+ and a compatible on-device recognizer. Manual voice, charging mode and available shortcuts remain usable.</Text>}
     <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>While charging with screen on</Text>

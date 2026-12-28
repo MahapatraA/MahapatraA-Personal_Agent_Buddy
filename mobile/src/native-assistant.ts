@@ -5,6 +5,9 @@ type NativeAssistant = {
   status(): Promise<unknown>;
   handsFreeWakeStatus?(owner: string): Promise<unknown>;
   armHandsFreeWake?(owner: string, chargingOnly: boolean, language: string): Promise<boolean>;
+  armExtendedHandsFreeWake?(owner: string, chargingOnly: boolean, language: string, minutes: number, autoVoice: boolean): Promise<boolean>;
+  consumeEntryMode?(owner: string): Promise<unknown>;
+  resumeHandsFreeWake?(owner: string): Promise<boolean>;
   stopHandsFreeWake?(): Promise<void>;
   reconcileHandsFreeWake?(owner: string | null): Promise<void>;
   voiceWindowReady?(requireMainFocus: boolean): Promise<boolean>;
@@ -24,7 +27,7 @@ export type AssistantStatus = { available: boolean; roleAvailable: boolean; role
 const unavailable: AssistantStatus = { available: false, roleAvailable: false, roleHeld: false, tilePromptAvailable: false, plugged: false, unlocked: false };
 const foreground = () => AppState.currentState === 'active';
 const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
-export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean };
+export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean; extended?: boolean; manufacturer?: string; batterySaver?: boolean; batteryUnrestricted?: boolean };
 export const assistantNative = {
   async wakeStatus(owner: string): Promise<WakeStatus | null> {
     try {
@@ -37,8 +40,22 @@ export const assistantNative = {
       return r as WakeStatus;
     } catch { return null; }
   },
-  async armWake(owner: string, chargingOnly: boolean, language: string) {
-    return foreground() && await native()?.armHandsFreeWake?.(owner, chargingOnly, language) === true;
+  async armWake(owner: string, chargingOnly: boolean, language: string, minutes = 15, autoVoice = false) {
+    const device = native();
+    if (!foreground() || !device) return false;
+    if (device.armExtendedHandsFreeWake) return await device.armExtendedHandsFreeWake(owner, chargingOnly, language, minutes, autoVoice) === true;
+    return minutes === 15 && !autoVoice && await device.armHandsFreeWake?.(owner, chargingOnly, language) === true;
+  },
+  async resumeWake(owner: string) {
+    return foreground() && await native()?.resumeHandsFreeWake?.(owner) === true;
+  },
+  async entryMode(owner: string): Promise<'voice' | 'handsfree' | 'none'> {
+    if (!foreground()) return 'none';
+    const device = native();
+    if (!device) return 'none';
+    const result = device.consumeEntryMode ? await device.consumeEntryMode(owner) :
+      await device.consumeEntry() === true ? 'handsfree' : 'none';
+    return foreground() && (result === 'voice' || result === 'handsfree') ? result : 'none';
   },
   async stopWake() { await native()?.stopHandsFreeWake?.(); },
   async reconcileWake(owner: string | null) { await native()?.reconcileHandsFreeWake?.(owner); },
