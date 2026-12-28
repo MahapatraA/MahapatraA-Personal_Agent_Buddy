@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 function fixture(t) {
   const dir = mkdtempSync(resolve(tmpdir(), 'buddy-release-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of ['backend/package.json','backend/package-lock.json','backend/drizzle','mobile/package.json','mobile/package-lock.json','mobile/app.json','mobile/UX_TESTING.md','README.md','DESIGN.md','RELEASE.md','LIVE_TESTING.md','OPEN_SOURCE_READINESS.md','V1_DEVICE_ACCEPTANCE.md','scripts/verify-android-device.mjs','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','SECURITY_AUDIT.md','TESTING.md','DEPLOYMENT.md','.github/workflows']) {
+  for (const path of ['backend/package.json','backend/package-lock.json','backend/drizzle','mobile/package.json','mobile/package-lock.json','mobile/app.json','mobile/UX_TESTING.md','README.md','DESIGN.md','RELEASE.md','LIVE_TESTING.md','OPEN_SOURCE_READINESS.md','V1_DEVICE_ACCEPTANCE.md','scripts/verify-android-device.mjs','scripts/device-acceptance.mjs','scripts/device-acceptance.test.mjs','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','SECURITY_AUDIT.md','TESTING.md','DEPLOYMENT.md','.github/workflows']) {
     mkdirSync(dirname(resolve(dir, path)), { recursive: true });
     cpSync(resolve(root, path), resolve(dir, path), { recursive: true });
   }

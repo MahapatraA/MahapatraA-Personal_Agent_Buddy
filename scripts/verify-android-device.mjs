@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkoutCommit, makeRecord, saveRecord } from './device-acceptance.mjs';
 
 const PACKAGE = 'com.mahapatraa.buddy';
 const ASSISTANT = PACKAGE + '.assistant.';
@@ -101,15 +102,16 @@ function argsFrom(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
-    requireThat(['--apk', '--sdk', '--build-tools', '--apk-only'].includes(flag) && !Object.hasOwn(options, flag), 'Invalid or repeated argument.');
-    if (flag === '--apk-only') options[flag] = true;
+    requireThat(['--apk', '--sdk', '--build-tools', '--apk-only', '--record'].includes(flag) && !Object.hasOwn(options, flag), 'Invalid or repeated argument.');
+    if (flag === '--apk-only' || flag === '--record') options[flag] = true;
     else {
       const value = argv[++i];
       requireThat(value && !value.startsWith('--'), 'Missing argument value.');
       options[flag] = value;
     }
   }
-  requireThat(options['--apk'], 'Usage: node scripts/verify-android-device.mjs --apk <path> [--sdk <path>] [--build-tools <version>] [--apk-only]');
+  requireThat(options['--apk'], 'Usage: node scripts/verify-android-device.mjs --apk <path> [--sdk <path>] [--build-tools <version>] [--apk-only | --record]');
+  requireThat(!(options['--record'] && options['--apk-only']), 'Recording requires actual installed-byte verification, not --apk-only.');
   return options;
 }
 function findTools(options) {
@@ -127,6 +129,7 @@ function findTools(options) {
 
 async function main(argv) {
   const options = argsFrom(argv);
+  const commit = options['--record'] ? checkoutCommit() : null;
   const apk = resolve(options['--apk']);
   requireThat(existsSync(apk) && statSync(apk).isFile() && apk.toLowerCase().endsWith('.apk'), 'APK file not found.');
   const tools = findTools(options);
@@ -157,6 +160,11 @@ async function main(argv) {
     await assertInstalledMatches(copy, digest);
     console.log('PASS: connected non-emulator device reports Android API ' + api + '; installed APK bytes match.');
   } finally { rmSync(temp, { recursive: true, force: true }); }
+  if (commit) {
+    requireThat(checkoutCommit() === commit && await sha256(apk) === digest, 'Candidate changed during preflight.');
+    saveRecord(makeRecord({ commit, apkSha256: digest, version: meta.version, api: Number(api) }));
+    console.log('Created ignored local record .tmp/buddy-device-acceptance.json; all functional rows are NOT_RUN.');
+  }
   console.log('Preflight only. Complete V1_DEVICE_ACCEPTANCE.md for functional device/live integration evidence.');
 }
 

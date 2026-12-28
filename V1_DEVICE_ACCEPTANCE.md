@@ -1,6 +1,6 @@
-# M31.8 — V1 release candidate, physical-device acceptance
+# M32.7 — V1 release candidate, physical-device acceptance
 
-**Status: physical testing pending.** This is a release gate, not a new feature. M31.7 was merged; keep `1.0.0-rc.1` until device and live-provider evidence is recorded. A green CI run, successful APK preflight, installed application or generated briefing history is not proof of functional delivery.
+**Status: physical testing pending.** This is a release gate, not a new feature. M32.6 was merged and its four PR CI workflows passed; keep `1.0.0-rc.1` until device and live-provider evidence is recorded. A green CI run, successful APK preflight, installed application or generated briefing history is not proof of functional delivery.
 
 ## 1. Prepare one consistent build
 
@@ -59,50 +59,101 @@ Install the reviewed file using your usual method. For an explicitly authorized 
 
 ```powershell
 adb devices
-node scripts/verify-android-device.mjs --apk "mobile/android/app/build/outputs/apk/release/app-release.apk" --sdk "D:\Android\Sdk"
+node scripts/verify-android-device.mjs --apk "mobile/android/app/build/outputs/apk/release/app-release.apk" --sdk "D:\Android\Sdk" --record
 ```
 
-It reads only the installed Buddy APK into a temporary directory and deletes the copy. It prints no device serial, app data, contacts or logs. It fails closed if the installed file differs, the phone is an obvious emulator, or the installed package is split/absent/unreadable. No APK is installed or changed by the verifier. ADB access is optional for manual tests; if cannot be verified, record that gate as blocked rather than passed.
+It reads only the installed Buddy APK into a temporary directory and deletes the copy. It prints no device serial, app data, contacts or logs. It fails closed if the installed file differs, the phone is an obvious emulator, or the installed package is split/absent/unreadable. No APK is installed or changed by the verifier. With `--record` it also requires a clean checkout and creates `.tmp/buddy-device-acceptance.json` only after installed bytes match. This existing git-ignored directory is local, private evidence. The record binds the checkout commit, digest, Android API, numeric version and preflight timestamp, but does **not** prove which source built an APK. The maintainer must attest build and backend provenance separately. The script refuses to overwrite an existing record. Archive old records privately before testing a new candidate. Do not commit or upload them. ADB access is optional for manual tests; if cannot be verified, record that gate as blocked rather than passed.
 
 ## 3. Record the test baseline
 
-- Candidate commit (from `git log -1 --oneline`):
-- APK SHA-256 / signing identity verified privately:
-- Date, phone model, Android / One UI version:
-- Backend and worker version/commit; fixture-account setup:
-- Device preflight: **Pending**
-- Live smoke (`node scripts/verify-staging.mjs`, with fixture credentials; see LIVE_TESTING): **Pending**
+Open the ignored local record:
 
-Use **PASS**, **FAIL**, **BLOCKED** (missing permission/configuration/hardware) or **N/A** (explicitly opted-out feature). A failure or blocked required feature prevents that release path. N/A is acceptable only if the feature is genuinely optional and disabled/unadvertised on that device; verify its fallback. Test each row independently; a working history screen does not establish delivery, and an accepted FCM request is not a received notification.
+```powershell
+notepad .tmp\buddy-device-acceptance.json
+```
+
+The script leaves all 28 functional rows at `NOT_RUN`. Do not set a row to
+PASS merely because CI, a server response, or the APK preflight succeeded.
+Record the test phone model and One UI version privately, along with the
+backend/worker commit and fixture setup; device serials are not needed.
+The `reviewer` fields start false; set them true only after actually
+verifying the clean-source build, matching backend/worker, fixture-only
+testing and release review. This is a self-reported checklist, not independent
+device instrumentation or publication approval.
+
+All feature groups initially selected true reflect the intended Buddy V1
+capabilities. If you explicitly decide to disable an optional group for this
+release path, set its boolean false; mark its rows `N/A` with the actually
+tested fallback. Locked calls require locked voice, which requires ordinary
+voice. Locked Calendar/web rows are required when both respective groups are
+enabled. A bug or unavailable permission/configuration is **FAIL/BLOCKED**,
+not an opt-out. Do not downgrade a desired feature merely to obtain a passing
+gate. The incoming default-dialer preview is not part of the ordinary release
+and is tested separately on a spare device.
+
+Use `PASS`, `FAIL`, `BLOCKED`, `NOT_RUN` or `N/A`. Enter a short
+sanitized one-line observed result (8–240 characters) for each tested row.
+Do not include Gmail text, search queries about private data, caller names,
+numbers, credentials, API URLs, APK paths or raw logs. For example, a passed
+fixture alarm may record "Audible alarm at selected local time; answer opened briefing."
+A required or selected row must PASS to satisfy the local checklist.
 
 ## 4. Run in order on the actual Samsung phone
 
-| ID | Test | Expected result | State |
-|---|---|---|---|
-| 01 | Sign in, open normal text chat, restart app, reconnect after airplane mode | HTTPS works, session restores, error is recoverable, no duplicate messages | Pending |
-| 02 | Create two conversations, send different natural prompts | Two meaningful titles survive restart; no stale “New conversation” labels after first successful message | Pending |
-| 03 | Enable memory/actions in Options; reopen chat and switch accounts | Preferences behave as disclosed for current sign-in; no cross-account inheritance; every consequential action still requires approval | Pending |
-| 04 | Connect ONLY secondary Gmail fixture; ask “summarize Gmail,” “summerise my latest gmails,” and “Buddy, summarise my last 5 emails” | Local intent routes to the connected account, summary reflects real fixture messages or actionable configuration error; no primary mailbox or invented data | Pending |
-| 05 | Ask current public question in plain language and via explicit web command | Current sources/links are shown, a useful summary when evidence is available; no invented live result or raw excerpts presented as a verified answer | Pending |
-| 06 | Open Notifications: local test, send remote test, background and lock phone; repeat after repair | Local alert proves channel; FCM accepted **and actual device receipt** confirmed separately, generic content only; no claim of delivery from server acceptance | Pending |
-| 07 | Schedule daily briefing 3 minutes ahead in device time zone (Asia/Kolkata if selected); add a second daily time | Native alarm invitation rings/alerts at chosen local time if permissions permit; history generated by worker independently; answer, unlock, listen and ask follow-up | Pending |
-| 08 | Create synthetic interview event manually, then by natural-language voice/text “Interview tomorrow at 10 AM, remind me 15 minutes before” | Correct date/time/zone and reminder preview before approval; event visible in Calendar; distinct local alarm permission and scheduling status | Pending |
-| 09 | Create nearer fixture Calendar event with reminder 2 minutes before; test offline and while locked | Alarm rings/alerts at expected time when permitted; cancel/deleting fixture cancels associated alarm; no private data while locked | Pending |
-| 10 | Search a specific job role/location and fresh postings; enable a fixture monitoring schedule | Real configured public board links, distinguish freshness and prior observations; no fabricated jobs, no submissions; unsupported sources clearly stated | Pending |
-| 11 | Tailor resume using synthetic resume, draft and review | No fabricated qualifications; approval/review before any supported external submission. Keep submission disabled without authorized sandbox verification | Pending |
-| 12 | Voice: Dictate, Speak and send, Start voice conversation, Read latest reply | Recognizer actually starts and visible listening state; transcript correct, reply audible; silence/errors recover, Stop stops; manual provider fallback available | Pending |
-| 13 | Arm in-chat Hey Buddy, test exact phrase and unrelated speech | Only intended wake starts voice; no other ambient text stored by Buddy; navigation stops capture | Pending |
-| 14 | Hands-free: arm 15 min charging-only, wait for status Listening; lock phone and say Hey Buddy alone | Generic wake alert appears; no microphone conversation/private data while locked; unsupported engine/settings produce actionable fallback | Pending |
-| 15 | Enable direct voice opt-in, accept alert and unlock; ask a question and say “rearm Hey Buddy” | No additional consent dialog; assistant actually listens in new chat; exact local rearm resumes only original remaining time. Ignored alerts pause/resume; stop, unplug, timeout, sign out and reboot disarm | Pending |
-| 16 | Test longer authorized listening on charger, then power saver/normal settings, screen off | Observe real detection vs misses, elapsed-time bounds, battery/heat and notification Stop; use fallback if Android interrupts recognition. No claim of unattended indefinite listening | Pending |
-| 17 | Caller announcements: choose Buddy for caller ID if offered; test incoming call from a consenting fixture contact | Android role/status and permission accurately shown; supported announcement behavior, not direct answer/reject in ordinary release. If unavailable, existing Phone app remains functional | Pending |
-| 18 | Voice contact command with a consenting fixture contact | Resolve intended contact, confirm/open system dialer; no unexpected call. Direct default-dialer answer/reject is intentionally debug-preview-only and must not be advertised as release-ready | Pending |
-| 19 | Deny microphone, notification, exact-alarm, contacts permissions; deny device assistant role | Relevant features degraded with actionable settings/fallback; ordinary chat/phone usability unaffected | Pending |
-| 20 | Disable notifications/schedules, disconnect fixture OAuth, revoke account session, sign out | No stale pending alarms, pushes, private data or background mic after sign-out; no cross-account state | Pending |
+| ID | Group | Test and pass condition |
+|---|---|---|
+| 01 | Required | Start HTTPS backend and worker; database health, migration readiness, fixture live smoke via LIVE_TESTING. |
+| 02 | Required | Sign in, text chat, two meaningful conversation titles, restart, airplane mode/reconnect; no duplicate messages or stale session. |
+| 03 | Required | Toggle memory/actions in Options; reopen, switch accounts, confirm behavior as disclosed, no cross-account state or unapproved actions. |
+| 04 | Gmail | Connect only secondary fixture Gmail; ask "summerise my latest gmails", "summarise Gmail", "last 5 emails"; real fixture summary, no primary account. |
+| 05 | Web | Ask a current public question naturally and explicitly; useful grounded result and real source links or actionable failure, no invented live result. |
+| 06 | Push | Local test plus FCM remote test foreground, background and locked. Record actual device receipt, not just server acceptance. Generic content only. |
+| 07 | Briefing | Select local timezone (e.g. Asia/Kolkata) and two times a few minutes ahead. Confirm worker created history and each native alarm actually alerts; answer/unlock, listen, ask follow-up. |
+| 08 | Calendar | Create synthetic interview manually and via voice/text, preview tomorrow 10 AM with 15-minute offset; correct date/zone/offset before approval, visible Google event. |
+| 09 | Calendar | Create near-term fixture event/reminder, lock device and test offline alarm; cancel/delete fixture and confirm associated local alarm is removed. |
+| 10 | Jobs | Search role/location and newest listings; validate public-board URLs and saved results, enable fixture monitoring and observe new-vs-prior handling. |
+| 11 | Jobs | Tailor synthetic resume; draft reflects real input, review controls work, no unapproved external submission. Production automated submission remains disabled. |
+| 12 | Voice | Dictate, Speak and send, Start voice conversation, Read latest reply. Visible listening, correct transcript, audible reply, two turns, silence/error recovery and Stop. |
+| 13 | Voice | Arm in-chat Hey Buddy; unrelated speech ignored, wake starts voice, navigation stops microphone. |
+| 14 | Locked voice | Basic wake-only mode: lock screen, say Hey Buddy alone; generic alert, unlock-first fallback, no private data. |
+| 15 | Locked voice | Opt into locked public voice. Screen off, say "Hey Buddy, what is the Taj Mahal?" in one utterance; bare wake then question also works. Unrelated speech is ignored. Repeat with packaged model and Android fallback when available. |
+| 16 | Locked voice | Exercise charger-only and battery modes, repeated question/follow-up, end voice chat, rearm, notification Stop, original duration limit and screen-off idle. Check heat/battery behavior. |
+| 17 | Locked voice | Revoke microphone or notification access, expire session, unplug during charging-only, sign out, reboot, remove from recents. Verify no unintended rearm or capture. |
+| 18 | Locked calls | Enable locked calls; save exactly one consenting fixture contact. Say "Hey Buddy, call Test Contact", then confirm call. Correct contact and original Phone app, actual call observation. |
+| 19 | Locked calls | Cancel, let confirmation expire, duplicate/ambiguous contact, unknown name, raw number and unsupported dial syntax: no call. Do not try a real emergency number. |
+| 20 | Locked calls | Also enable Automatically rearm. During confirmed call mic is released; after Telecom busy then idle and server reset, original session resumes listening. Test another incoming fixture call. |
+| 21 | Locked calls | Stop/expiry during pause, cancelled SIM chooser, lost network during reset, second call during recovery and permission revocation: no premature rearm or redial. |
+| 22 | Caller ID | If supported and selected, choose Buddy screening role and allow contact lookup on a consenting fixture call; verify actual announcements and restore previous app as needed. |
+| 23 | Required | Deny mic, notifications, exact alarms, contacts and role; ordinary chat and original Phone app remain usable, actionable fallback. |
+| 24 | Required | Disable schedules and notifications, disconnect fixture OAuth, revoke account, sign out. No stale alarms, pushes, private state or microphone. |
+| 25 | Required | Ordinary release has no replacement-dialer UI (including locked answer/reject) and no unchecked job submission or claims that either is ready. |
+| 26 | Required | Verify same signing identity and safe upgrade, inspect release/privacy configuration and release blockers. Not a stable distribution approval. |
+| 27 | Locked voice + Calendar | Say "Hey Buddy, schedule test interview tomorrow at 10 AM remind me 15 minutes before" while locked. Confirm event, real Google write and local alarm; separate cancel/denial test causes no write. |
+| 28 | Locked voice + Web | Ask a fresh public lookup with wake prefix while locked; grounded response or honest evidence failure; disabled scope cannot search. |
+
+For blocked/failed rows, preserve the row ID and a sanitized reproduction.
+Do not progress to stable release until the required/intended functionality
+is verified.
 
 Do not place real emergency calls, send real applications, or test with private messages. For incoming call **answer/reject preview**, use the separately opted-in debug build and the native dialer checklist in [mobile/UX_TESTING.md](mobile/UX_TESTING.md). Keep that feature disabled in the ordinary APK until separately physically validated.
 
-## 5. Release gate
+## 5. Local evidence and release gate
+
+After all selected tests, run from the same clean checkout:
+
+```powershell
+node scripts/device-acceptance.mjs check --apk "mobile/android/app/build/outputs/apk/release/app-release.apk"
+```
+
+The checker rejects different commit or APK digest, invalid metadata, missing
+or blocked rows, inconsistent opt-outs and incomplete attestations. A passing
+result checks the structure and consistency of your recorded observations;
+it does not independently verify them, other Android devices, actual provider
+delivery, production signing, or readiness for publication. Do not upload the
+local record. Re-run preflight and affected tests for a changed candidate; do
+not copy old evidence into a fresh record.
+
+
 
 Record failures using the row ID, expected/observed behavior, platform/version, reproducible steps and sanitized status/error code. Avoid raw logs or credentials. Repeat failed rows after fixes on a newly verified APK; do not carry passes to a changed build without targeted retesting. Disable temporary debugging afterward and clean up fixtures.
 
