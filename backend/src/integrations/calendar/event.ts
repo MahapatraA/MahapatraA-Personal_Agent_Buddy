@@ -83,6 +83,13 @@ export function parseEventRequest(text: string, now: Date, timezone: string, con
   if (!match) return null;
   const [, title, day, hourText, minuteText, ampm, duration, before, beforeUnit, after, afterUnit] = match;
   if (/\b(?:and then|then|invite|send|delete|edit|cancel|ignore)\b/i.test(title) || /https?:|["\n]/i.test(title)) return null;
+  // A date outside the grammar can otherwise be swallowed by the title and
+  // silently default to today (or turn "day after tomorrow" into tomorrow).
+  const unresolvedDay = /\b(?:yesterday|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:next|this|last) (?:week|month|weekend|year)|day after|in \d+ (?:days?|weeks?))\b/i;
+  const unresolvedDate = /\b\d{1,4}[./-]\d{1,2}(?:[./-]\d{1,4})?\b/;
+  const unresolvedMonth = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:\s+\d{1,2}(?:st|nd|rd|th)?)?$/i;
+  if (unresolvedDay.test(title) || unresolvedDate.test(title) ||
+      (!day && (unresolvedMonth.test(title) || /\b(?:mon|tue|wed|thu|fri|sat|sun)\.?$/i.test(title)))) return null;
   let hour = Number(hourText), minute = Number(minuteText ?? 0);
   if (minute > 59 || (ampm ? hour < 1 || hour > 12 : hour > 23 || minuteText === undefined)) return null;
   if (ampm) hour = hour % 12 + (ampm.toLowerCase() === 'pm' ? 12 : 0);

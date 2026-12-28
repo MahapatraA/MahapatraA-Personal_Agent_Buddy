@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { assistantNative, type AssistantStatus, type WakeStatus } from './native-assistant';
-import { voice } from './native-voice';
+import { voice, setVoiceLanguage } from './native-voice';
+import { supportsDirectVoice } from './wake-handoff';
 import { waitForVoiceWindow } from './voice-window';
 import { Button, Busy, Notice, PageScroll, Text } from './ui';
 
@@ -14,7 +15,7 @@ export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey
 }) {
   const [status, setStatus] = useState<AssistantStatus | null>(null);
   const [wake, setWake] = useState<WakeStatus | null>(null);
-  const [language, setLanguage] = useState('en-IN');
+  const [language, setLanguage] = useState<'en-IN' | 'en-US' | 'en-GB'>('en-IN');
   const [chargingOnly, setChargingOnly] = useState(true);
   const [minutes, setMinutes] = useState(15);
   const [autoVoice, setAutoVoice] = useState(false);
@@ -85,6 +86,7 @@ export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey
       if (!await assistantNative.armWake(owner, chargingOnly, language, minutes, autoVoice)) {
         setNotice('Could not arm. Check offline speech recognition, notification channels, and charger connection.'); return;
       }
+      if (autoVoice) setVoiceLanguage(language);
       setNotice('Arming requested. Wait for Listening before locking the phone.');
     }) }]);
   return <PageScroll>
@@ -107,8 +109,8 @@ export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey
         {wake.extended && <>
           <Text>Listening duration</Text>
           {(chargingOnly ? [15, 60, 240] : [15, 30]).map(duration => <Button key={duration} title={`${duration >= 60 ? duration / 60 + ' hour' + (duration > 60 ? 's' : '') : duration + ' minutes'}${minutes === duration ? ' (selected)' : ''}`} disabled={busy || minutes === duration} onPress={() => setMinutes(duration)} />)}
-          <Button title={autoVoice ? 'Direct voice after unlock: On' : 'Direct voice after unlock: Off'} disabled={busy} onPress={() => setAutoVoice(value => !value)} />
-          <Text>Direct voice starts the conversation after accepting and unlocking. Say “rearm Hey Buddy” during that conversation to resume the same timed session.</Text>
+          {supportsDirectVoice(Number(Platform.Version)) ? <Button title={autoVoice ? 'Direct voice after unlock: On' : 'Direct voice after unlock: Off'} disabled={busy} onPress={() => setAutoVoice(value => !value)} /> : <Text>Direct offline voice requires Android 13 or later. Tap the wake alert to open Buddy and choose manual voice or text.</Text>}
+          {supportsDirectVoice(Number(Platform.Version)) && <Text>Direct voice starts the conversation after accepting and unlocking. Say “rearm Hey Buddy” during that conversation to resume the same timed session.</Text>}
         </>}
         <Button tone="primary" title="Arm Hey Buddy" disabled={busy || !status?.unlocked || (chargingOnly && !status.plugged)} onPress={arm} />
       </>}

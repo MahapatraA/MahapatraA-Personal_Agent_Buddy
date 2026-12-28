@@ -106,3 +106,9 @@ describe('M31.5 manual and spoken Calendar requests', () => {
     expect(propose.mock.calls[0][4]).toMatchObject({ timezone: zone, start: '2031-01-02T04:30:00.000Z' });
   });
 });
+
+it('never absorbs an unsupported date into the event title and proposes today', () => {
+  for (const date of ['on Friday', 'next week', 'on January 3', '03/01/2031', 'day after tomorrow', 'yesterday']) {
+    expect(parseEventRequest('Schedule interview ' + date + ' at 6 pm remind me 15 minutes before', now, zone, connectionId), date).toBeNull();
+  }
+});

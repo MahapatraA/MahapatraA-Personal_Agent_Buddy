@@ -197,13 +197,14 @@ describe('M5 chat and conversations', () => {
     const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
     const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ calendar, gmail })));
     const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
-    const data = { ...payload(id, 'Check my Gmail and show my calendar'), allowActions: true };
+    const data = { ...payload(id, 'Check my Gmail and show my calendar today'), deviceTimezone: 'Asia/Kolkata', allowActions: true };
     expect((await request(app).post('/api/chat').set('Authorization', b.auth).send(data)).status).toBe(404);
     expect(calendar.list).not.toHaveBeenCalled();
     const reply = await request(app).post('/api/chat').set('Authorization', a.auth).send(data);
     expect(reply.status).toBe(200);
     expect(reply.body.run).toMatchObject({ localCommand: 'agent', providerCalls: 0, toolCalls: 2, inputTokens: 0, outputTokens: 0 });
     expect(reply.body.message.content).toContain('Private batch event');
+    expect(reply.body.message.content).toContain('Asia/Kolkata');
     expect(gmail.status).toHaveBeenCalledExactlyOnceWith(a.userId);
     expect(calendar.list.mock.calls[0][0]).toBe(a.userId);
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(data)).body.replayed).toBe(true);
