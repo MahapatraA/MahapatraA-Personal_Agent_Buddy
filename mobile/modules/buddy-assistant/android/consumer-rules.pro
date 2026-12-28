@@ -6,5 +6,6 @@
 
 # JNA also contains an optional desktop window-handle API referencing AWT.
 # Android does not ship AWT and Buddy never calls the window-handle API.
-# Suppress only the missing desktop class reported by R8.
--dontwarn java.awt.Component
+# Vosk Android upstream uses this package-scoped exclusion. The entire
+# desktop window API is unused on Android; keep other missing-class checks.
+-dontwarn java.awt.**
