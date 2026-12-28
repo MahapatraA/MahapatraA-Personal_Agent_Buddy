@@ -1,3 +1,13 @@
+import javax.inject.Inject
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
   id 'com.android.library'
   id 'expo-module-gradle-plugin'
@@ -14,29 +24,54 @@ android {
   }
 }
 
-// Optional, locally supplied Apache-2.0 Vosk model. Never download or include
-// arbitrary files during a build. CI compiles the same engine without a model.
-def wakeAssets = layout.buildDirectory.dir('generated/buddyWakeAssets')
-def wakeModel = providers.environmentVariable('BUDDY_WAKE_MODEL_DIR')
-android.sourceSets.main.assets.srcDir(wakeAssets)
-tasks.register('prepareBuddyWakeModel') {
-  doLast {
-    def destination = wakeAssets.get().asFile
-    delete(destination)
-    if (wakeModel.isPresent()) {
-      def model = file(wakeModel.get())
+// Register generated assets through the Android variant API. Gradle tracks
+// model inputs and variant-specific outputs, including removal of a model.
+abstract class PrepareBuddyWakeModel extends DefaultTask {
+  @Optional
+  @InputDirectory
+  @PathSensitive(PathSensitivity.RELATIVE)
+  abstract DirectoryProperty getModelDirectory()
+
+  @OutputDirectory
+  abstract DirectoryProperty getOutputDirectory()
+
+  @Inject
+  abstract FileSystemOperations getFileSystemOperations()
+
+  @TaskAction
+  void generate() {
+    def destination = outputDirectory.get().asFile
+    def model = modelDirectory.isPresent() ? modelDirectory.get().asFile : null
+    if (model != null) {
       ['am/final.mdl', 'conf/model.conf', 'graph/HCLr.fst', 'graph/Gr.fst'].each {
         if (!new File(model, it).isFile()) throw new GradleException("Invalid Buddy wake model: missing " + it)
       }
-      copy {
-        from model
-        into new File(destination, 'buddy-wake-model-v1')
-        include 'am/**', 'conf/**', 'graph/**', 'ivector/**', 'README', 'LICENSE*'
+    }
+    fileSystemOperations.delete { spec -> spec.delete(destination) }
+    if (!destination.mkdirs() && !destination.isDirectory()) {
+      throw new GradleException("Could not create Buddy wake assets directory")
+    }
+    if (model != null) {
+      fileSystemOperations.copy { spec ->
+        spec.from(model)
+        spec.into(new File(destination, 'buddy-wake-model-v1'))
+        spec.include('am/**', 'conf/**', 'graph/**', 'ivector/**', 'README', 'LICENSE*')
       }
     }
   }
 }
-tasks.named('preBuild').configure { dependsOn 'prepareBuddyWakeModel' }
+
+// Optional local model, never downloaded during a build.
+def wakeModel = providers.environmentVariable('BUDDY_WAKE_MODEL_DIR')
+def configuredModel = wakeModel.isPresent() ? file(wakeModel.get()) : null
+androidComponents {
+  onVariants(selector().all()) { variant ->
+    def prepare = tasks.register("prepare${variant.name.capitalize()}BuddyWakeModel", PrepareBuddyWakeModel) {
+      if (configuredModel != null) modelDirectory.set(configuredModel)
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(prepare) { it.outputDirectory }
+  }
+}
 
 dependencies {
   implementation 'com.alphacephei:vosk-android:0.3.75@aar'
