@@ -14,4 +14,32 @@ android {
   }
 }
 
-dependencies { testImplementation 'junit:junit:4.13.2' }
+// Optional, locally supplied Apache-2.0 Vosk model. Never download or include
+// arbitrary files during a build. CI compiles the same engine without a model.
+def wakeAssets = layout.buildDirectory.dir('generated/buddyWakeAssets')
+def wakeModel = providers.environmentVariable('BUDDY_WAKE_MODEL_DIR')
+android.sourceSets.main.assets.srcDir(wakeAssets)
+tasks.register('prepareBuddyWakeModel') {
+  doLast {
+    def destination = wakeAssets.get().asFile
+    delete(destination)
+    if (wakeModel.isPresent()) {
+      def model = file(wakeModel.get())
+      ['am/final.mdl', 'conf/model.conf', 'graph/HCLr.fst', 'graph/Gr.fst'].each {
+        if (!new File(model, it).isFile()) throw new GradleException("Invalid Buddy wake model: missing " + it)
+      }
+      copy {
+        from model
+        into new File(destination, 'buddy-wake-model-v1')
+        include 'am/**', 'conf/**', 'graph/**', 'ivector/**', 'README', 'LICENSE*'
+      }
+    }
+  }
+}
+tasks.named('preBuild').configure { dependsOn 'prepareBuddyWakeModel' }
+
+dependencies {
+  implementation 'com.alphacephei:vosk-android:0.3.75@aar'
+  implementation 'net.java.dev.jna:jna:5.18.1@aar'
+  testImplementation 'junit:junit:4.13.2'
+}

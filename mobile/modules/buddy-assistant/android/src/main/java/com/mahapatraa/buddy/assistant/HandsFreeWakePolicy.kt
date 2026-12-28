@@ -15,6 +15,8 @@ internal object HandsFreeWakePolicy {
   fun matches(text: String): Boolean =
     text.lowercase(Locale.ROOT).trim().replace(Regex("[.!?,]+$"), "")
       .replace(Regex("\\s+"), " ").trim() == "hey buddy"
+  fun confidentWord(index: Int, word: String, confidence: Double): Boolean =
+    word == listOf("hey", "buddy").getOrNull(index) && confidence in 0.85..1.0
   fun canListen(now: Long, until: Long, attempts: Int, failures: Int, chargingOnly: Boolean, plugged: Boolean, maxAttempts: Int = MAX_ATTEMPTS) =
     now < until && attempts < maxAttempts && failures < MAX_FAILURES && (!chargingOnly || plugged)
 }
