@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -21,12 +22,14 @@ internal class OfflineWakeEngine(
   private val ready: () -> Unit,
   private val finished: (Boolean) -> Unit,
   // Only supplied for explicitly opted-in public voice.
-  private val command: ((String?) -> Unit)? = null,
+  private val command: ((String?, Boolean) -> Unit)? = null,
   private val unifiedWake: ((String) -> Unit)? = null
 ) {
   companion object {
     private const val ASSET = "buddy-wake-model-v1"
     private const val RATE = 16000
+    private val workerLease = OfflineWorkerLease()
+    val busy: Boolean get() = workerLease.busy
     fun available(context: Context): Boolean = runCatching {
       context.assets.open("$ASSET/am/final.mdl").use { true }
     }.getOrDefault(false)
@@ -90,18 +93,29 @@ internal class OfflineWakeEngine(
   private val main = Handler(Looper.getMainLooper())
   private val lock = Any()
   private var recorder: AudioRecord? = null
-  fun start() {
-    Thread({ listen() }, "BuddyOfflineWake").start()
+  @Volatile private var lastAudioAt = 0L
+  fun stalled(now: Long): Boolean {
+    val last = lastAudioAt
+    return last != 0L && now - last >= 15_000L
+  }
+  fun start(): Boolean {
+    val ticket = workerLease.acquire() ?: return false
+    try { Thread({ listen(ticket) }, "BuddyOfflineWake").start() }
+    catch (_: Exception) { workerLease.release(ticket); return false }
+    return true
   }
   fun cancel() {
-    cancelled.set(true)
-    // Stop a blocking read promptly. The worker alone releases the recorder.
-    synchronized(lock) { runCatching { recorder?.stop() } }
+    if (!cancelled.compareAndSet(false, true)) return
+    // AudioRecord.stop can block on the platform. Never block the service's
+    // main thread; the worker alone releases the recorder and ownership.
+    Thread({ synchronized(lock) { runCatching { recorder?.stop() } } }, "BuddyOfflineWakeStop").start()
   }
 
   @SuppressLint("MissingPermission")
-  private fun listen() {
+  private fun listen(ticket: Any) {
     var detected = false
+    var failed = false
+    var audioReleased = true
     var transcript: String? = null
     try {
       val dir = modelPath(context, cancelled)
@@ -113,6 +127,7 @@ internal class OfflineWakeEngine(
           check(min > 0)
           val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min * 2, 6400))
+          audioReleased = false
           try {
             synchronized(lock) {
               if (cancelled.get()) return
@@ -121,6 +136,7 @@ internal class OfflineWakeEngine(
               audio.startRecording()
               check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             }
+            lastAudioAt = SystemClock.elapsedRealtime()
             main.post { if (!cancelled.get()) ready() }
             val samples = ShortArray(1600)
             try {
@@ -128,6 +144,7 @@ internal class OfflineWakeEngine(
               while (!cancelled.get()) {
                 val count = audio.read(samples, 0, samples.size)
                 check(count > 0)
+                lastAudioAt = SystemClock.elapsedRealtime()
                 if (command != null) recorded += count
                 if (recognizer.acceptWaveForm(samples, count)) {
                   val result = recognizer.result
@@ -154,24 +171,29 @@ internal class OfflineWakeEngine(
               recorder = null
               runCatching { audio.stop() }
               audio.release()
+              audioReleased = true
             }
           }
         }
       }
     } catch (_: Exception) {
+      failed = true
       detected = false
       transcript = null
     } catch (_: LinkageError) {
+      failed = true
       detected = false
       transcript = null
     } finally {
-      // Signal only after native resources are released. Never emit audio or partial text.
+      // Do not hand the microphone to another engine if native release failed.
+      if (audioReleased) workerLease.release(ticket)
       val finalTranscript = transcript
+      val captureFailed = failed || !audioReleased
       main.post {
         if (!cancelled.get()) {
-          if (command != null) command.invoke(finalTranscript)
-          else if (unifiedWake != null && detected && finalTranscript != null) unifiedWake.invoke(finalTranscript)
-          else finished(detected)
+          if (command != null) command.invoke(if (captureFailed) null else finalTranscript, captureFailed)
+          else if (!captureFailed && unifiedWake != null && detected && finalTranscript != null) unifiedWake.invoke(finalTranscript)
+          else finished(!captureFailed && detected)
         }
       }
     }

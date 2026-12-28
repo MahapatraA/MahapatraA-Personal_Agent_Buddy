@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isWakePhrase, VoiceController, type VoiceDevice } from '../src/voice';
+import { isWakePhrase, VoiceController, RECOGNIZER_START_TIMEOUT_MS, type VoiceDevice } from '../src/voice';
 import { VoiceConversation } from '../src/voice-conversation';
 import { MAX_WAKE_ATTEMPTS, MAX_WAKE_MS, WAKE_GAP_MS, WAKE_BUSY_GAP_MS, WakeWordSession } from '../src/wake-word';
 
@@ -109,6 +109,28 @@ describe('foreground wake-word activation', () => {
     expect(f.wake.snapshot().phase).toBe('off');
     expect(vi.mocked(f.device.start).mock.calls.every(([purpose]) => purpose === 'wake')).toBe(true);
     expect(f.activate).not.toHaveBeenCalled();
+  });
+  it('retries a startup timeout only after the native end and detects the next wake', async () => {
+    const f = fixture(); f.device.requiresReadyEvent = true;
+    await arm(f);
+    await vi.advanceTimersByTimeAsync(RECOGNIZER_START_TIMEOUT_MS);
+    expect(f.device.abort).toHaveBeenCalledOnce();
+    expect(f.device.start).toHaveBeenCalledOnce();
+    f.events().end(); await flush();
+    expect(f.wake.snapshot().phase).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(WAKE_BUSY_GAP_MS); await flush();
+    expect(f.device.start).toHaveBeenCalledTimes(2);
+    f.events().ready(); await utter(f, 'Hey Buddy'); await gap();
+    expect(f.activate).toHaveBeenCalledOnce();
+  });
+  it('does not rearm after explicit stop during startup teardown', async () => {
+    const f = fixture(); f.device.requiresReadyEvent = true;
+    await arm(f); await vi.advanceTimersByTimeAsync(RECOGNIZER_START_TIMEOUT_MS);
+    f.wake.stop(); f.events().end();
+    await vi.advanceTimersByTimeAsync(WAKE_BUSY_GAP_MS * 2);
+    expect(f.device.start).toHaveBeenCalledOnce();
+    expect(f.activate).not.toHaveBeenCalled();
+    expect(f.wake.snapshot().phase).toBe('off');
   });
   it('disarms while permission is pending without starting capture', async () => {
     const f = fixture(); let grant!: (v: boolean) => void;

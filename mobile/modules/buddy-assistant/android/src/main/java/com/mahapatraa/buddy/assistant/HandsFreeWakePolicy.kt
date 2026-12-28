@@ -1,6 +1,7 @@
 package com.mahapatraa.buddy.assistant
 
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 internal object HandsFreeWakePolicy {
   const val SESSION_MS = 15 * 60 * 1000L
@@ -26,8 +27,26 @@ internal object HandsFreeWakePolicy {
 
   fun confidentWord(index: Int, word: String, confidence: Double): Boolean =
     word == listOf("hey", "buddy").getOrNull(index) && confidence in 0.85..1.0
+  fun leaseValid(now: Long, until: Long, failures: Int, chargingOnly: Boolean, plugged: Boolean) =
+    now < until && failures < MAX_FAILURES && (!chargingOnly || plugged)
   fun canListen(now: Long, until: Long, attempts: Int, failures: Int, chargingOnly: Boolean, plugged: Boolean, maxAttempts: Int = MAX_ATTEMPTS) =
-    now < until && attempts < maxAttempts && failures < MAX_FAILURES && (!chargingOnly || plugged)
+    leaseValid(now, until, failures, chargingOnly, plugged) && attempts < maxAttempts
+
+  // An idle window from a ready recognizer is normal, not an engine failure.
+  fun nextFailures(previous: Int, failure: Boolean) = if (failure) previous + 1 else 0
+  fun windowTimedOut(ready: Boolean) = !ready
+  fun scheduledAttempt(expected: Int, generation: Int, finishing: Boolean, callPaused: Boolean, conversationActive: Boolean) =
+    expected == generation && !finishing && !callPaused && !conversationActive
+  const val MIC_RELEASE_WAIT_MS = 5_000L
+}
+
+/** A cancelled worker keeps ownership until its actual native release. A
+ * stale worker must never clear another worker's lease. */
+internal class OfflineWorkerLease {
+  private val owner = AtomicReference<Any?>(null)
+  val busy: Boolean get() = owner.get() != null
+  fun acquire(): Any? = Any().takeIf { owner.compareAndSet(null, it) }
+  fun release(token: Any) { owner.compareAndSet(token, null) }
 }
 
 /** One-use, account-bound handoff; no commands or audio in the lease. */
