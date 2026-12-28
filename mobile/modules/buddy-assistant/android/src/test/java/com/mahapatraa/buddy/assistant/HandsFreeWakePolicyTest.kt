@@ -13,6 +13,17 @@ class HandsFreeWakePolicyTest {
     assertFalse(HandsFreeWakePolicy.matches(""))
   }
 
+  @Test fun offlineWakeRequiresExactConfidentWords() {
+    assertTrue(HandsFreeWakePolicy.confidentWord(0, "hey", 0.85))
+    assertTrue(HandsFreeWakePolicy.confidentWord(1, "buddy", 1.0))
+    assertFalse(HandsFreeWakePolicy.confidentWord(1, "[unk]", 1.0))
+    assertFalse(HandsFreeWakePolicy.confidentWord(0, "buddy", 1.0))
+    assertFalse(HandsFreeWakePolicy.confidentWord(1, "buddy", 0.84))
+    assertFalse(HandsFreeWakePolicy.confidentWord(1, "buddy", Double.NaN))
+    assertFalse(HandsFreeWakePolicy.confidentWord(1, "buddy", Double.POSITIVE_INFINITY))
+    assertFalse(HandsFreeWakePolicy.confidentWord(2, "buddy", 1.0))
+  }
+
   @Test fun boundedSessionAndCharger() {
     assertTrue(HandsFreeWakePolicy.canListen(100, 200, 0, 0, true, true))
     assertTrue(HandsFreeWakePolicy.canListen(100, 200, 0, 0, false, false))

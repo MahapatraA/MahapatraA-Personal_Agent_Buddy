@@ -97,9 +97,10 @@ export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey
     <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>Locked-screen Hey Buddy</Text>
     {wake?.supported ? <>
       <Text>{armed ? (wake.phase === 'listening' ? 'Listening for Hey Buddy' : wake.phase === 'detected' ? 'Wake detected · waiting for answer' : 'Starting / waiting for offline recognition') + ' · ' + Math.ceil(wake.remainingSeconds / 60) + ' min remaining' : wake.reason || 'Not armed.'}</Text>
+      <Text>{wake.engine === 'offline-model' ? 'Wake engine: bundled offline English model' : wake.engine === 'android' ? 'Wake engine: Android on-device recognition' : 'Wake engine: checking'}</Text>
       <Text>{wake.microphone ? 'Microphone allowed' : 'Microphone permission needed'} · {wake.notifications ? 'Alerts allowed' : 'Enable notifications in Android settings'}</Text>
       {!armed && <>
-        <Text>Offline language: {language === 'en-IN' ? 'English (India)' : language === 'en-US' ? 'English (US)' : 'English (UK)'}</Text>
+        <Text>Conversation / Android fallback language: {language === 'en-IN' ? 'English (India)' : language === 'en-US' ? 'English (US)' : 'English (UK)'}</Text>
         <Button title="English (India)" disabled={busy || language === 'en-IN'} onPress={() => setLanguage('en-IN')} />
         <Button title="English (US)" disabled={busy || language === 'en-US'} onPress={() => setLanguage('en-US')} />
         <Button title="English (UK)" disabled={busy || language === 'en-GB'} onPress={() => setLanguage('en-GB')} />
@@ -121,7 +122,7 @@ export default function HandsFreeScreen({ owner, startChat, openChats, resumeKey
         <Button title="Open Buddy Android settings" disabled={busy || armed} onPress={() => void run(() => Linking.openSettings())} />
       </>}
       <Text>Say “Hey Buddy” by itself. A notification invites you to unlock and continue. No private data or assistant commands are processed while locked. Android may silence or stop listening; use manual voice or the shortcuts below if that happens.</Text>
-    </> : <Text>Locked-screen wake detection requires Android 12+ and a compatible on-device recognizer. Manual voice, charging mode and available shortcuts remain usable.</Text>}
+    </> : <Text>Locked-screen wake detection requires Android 12+ and a bundled offline model or compatible on-device recognizer. Manual voice, charging mode and available shortcuts remain usable.</Text>}
     <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>While charging with screen on</Text>
     <Text>{status?.available ? 'In an open chat, choose Voice → Charging mode to keep the screen on for up to 15 minutes while connected to power. Then optionally arm the separate open-chat Hey Buddy mode.' : 'Charging mode requires the Android native app. Use ordinary voice controls where supported.'}</Text>
     {Platform.OS === 'android' && status?.available && <>

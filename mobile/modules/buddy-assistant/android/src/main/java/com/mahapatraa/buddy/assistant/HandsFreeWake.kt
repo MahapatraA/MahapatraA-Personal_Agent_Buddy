@@ -48,6 +48,7 @@ internal object HandsFreeWake {
   private var invitationToken: String? = null
   private var phase = "idle"
   private var reason = ""
+  private var engineName = ""
   private val handler = Handler(Looper.getMainLooper())
 
   fun channels(context: Context): NotificationManager {
@@ -59,8 +60,13 @@ internal object HandsFreeWake {
     })
     return manager
   }
-  fun supported(context: Context): Boolean = Build.VERSION.SDK_INT >= 31 &&
+  fun platformSupported(context: Context): Boolean = Build.VERSION.SDK_INT >= 31 &&
     runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+  fun supported(context: Context): Boolean = Build.VERSION.SDK_INT >= 31 &&
+    (OfflineWakeEngine.available(context) || platformSupported(context))
+  fun engine(token: String, name: String) {
+    if (session?.token == token) engineName = name
+  }
   fun microphone(context: Context) = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
   fun notifications(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < 26) return false
@@ -75,6 +81,7 @@ internal object HandsFreeWake {
     return mapOf("extended" to true, "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
+      "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
       "supported" to supported(context), "microphone" to microphone(context), "notifications" to notifications(context),
       "phase" to (if (session != null && own == null) "idle" else phase),
       "reason" to (if (session != null && own == null) "" else reason),
@@ -105,7 +112,7 @@ internal object HandsFreeWake {
       (current.chargingOnly && !isPlugged(activity)) || microphoneBusy) return false
     clearInvitation(activity)
     session = current
-    phase = "starting"; reason = ""
+    phase = "starting"; reason = ""; engineName = ""
     try {
       activity.startForegroundService(Intent(activity, BuddyHandsFreeWakeService::class.java).putExtra(TOKEN, current.token))
     } catch (_: Exception) {
@@ -183,6 +190,8 @@ class BuddyHandsFreeWakeService : Service() {
   private val handler = Handler(Looper.getMainLooper())
   private var current: HandsFreeWake.Session? = null
   private var recognizer: SpeechRecognizer? = null
+  private var offline: OfflineWakeEngine? = null
+  private var tryOfflineModel = false
   private var generation = 0
   private var attempts = 0
   private var failures = 0
@@ -209,6 +218,7 @@ class BuddyHandsFreeWakeService : Service() {
     }
     if (current != null) return START_NOT_STICKY
     current = session
+    tryOfflineModel = OfflineWakeEngine.available(this)
     HandsFreeWake.serviceStarted(session.token)
     try {
       HandsFreeWake.channels(this)
@@ -252,6 +262,7 @@ class BuddyHandsFreeWakeService : Service() {
   }
   private fun releaseRecognizer() {
     generation++
+    offline?.cancel(); offline = null
     val old = recognizer; recognizer = null
     runCatching { old?.cancel() }; runCatching { old?.destroy() }
   }
@@ -262,6 +273,35 @@ class BuddyHandsFreeWakeService : Service() {
     attempts++
     val g = generation
     HandsFreeWake.update(active.token, "waiting")
+    if (tryOfflineModel) {
+      HandsFreeWake.engine(active.token, "offline-model")
+      var started = false
+      val engine = OfflineWakeEngine(applicationContext, ready = {
+        if (g == generation && !finishing) {
+          started = true
+          HandsFreeWake.update(active.token, "listening")
+        }
+      }, finished = { match ->
+        if (g == generation && !finishing) {
+          if (match && allowed()) handleDetection(active)
+          else if (!match) {
+            // The worker has released its AudioRecord before this callback.
+            tryOfflineModel = false
+            if (HandsFreeWake.platformSupported(this)) retry(true)
+            else end("Offline model could not listen. Check microphone permission or use manual voice.")
+          } else end("Wake session ended.")
+        }
+      })
+      offline = engine
+      engine.start()
+      handler.postDelayed({
+        // Never start another microphone engine before a timed-out worker is cancelled.
+        if (g == generation && !finishing && !started) end("Offline model startup timed out. Retry or use manual voice.")
+      }, 60_000L)
+      return
+    }
+    if (!HandsFreeWake.platformSupported(this)) { end("No compatible wake recognizer. Use manual voice."); return }
+    HandsFreeWake.engine(active.token, "android")
     try {
       val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
       recognizer = engine
@@ -287,23 +327,7 @@ class BuddyHandsFreeWakeService : Service() {
           if (g != generation || finishing) return
           // Final top hypothesis only; never forward other speech or alternatives.
           val match = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(HandsFreeWakePolicy::matches) == true
-          if (match && allowed()) {
-            releaseRecognizer()
-            failures = 0
-            // Pause recognition while the alert is outstanding. If ignored, the
-            // already-authorized foreground service may resume within its deadline.
-            if (!HandsFreeWake.detected(this@BuddyHandsFreeWakeService, active)) {
-              end("Wake detected but Android could not show the alert.")
-            } else {
-              showListeningState(active, true)
-              handler.postDelayed({
-                if (!finishing && HandsFreeWake.session?.token == active.token) {
-                  showListeningState(active, false)
-                  attempt()
-                }
-              }, HandsFreeWakePolicy.ENTRY_MS + 250L)
-            }
-          } else retry(false)
+          if (match && allowed()) handleDetection(active) else retry(false)
         }
       })
       engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -314,6 +338,21 @@ class BuddyHandsFreeWakeService : Service() {
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
       handler.postDelayed({ if (g == generation && !finishing) retry(true) }, 15_000L)
     } catch (_: Exception) { retry(true) }
+  }
+  private fun handleDetection(active: HandsFreeWake.Session) {
+    releaseRecognizer()
+    failures = 0
+    if (!HandsFreeWake.detected(this, active)) {
+      end("Wake detected but Android could not show the alert.")
+      return
+    }
+    showListeningState(active, true)
+    handler.postDelayed({
+      if (!finishing && HandsFreeWake.session?.token == active.token) {
+        showListeningState(active, false)
+        attempt()
+      }
+    }, HandsFreeWakePolicy.ENTRY_MS + 250L)
   }
   private fun retry(failure: Boolean) {
     if (finishing) return
