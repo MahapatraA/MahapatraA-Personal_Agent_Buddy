@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createLockedVoiceRouter } from '../../src/routes/locked-voice.routes';
 import { errorHandler } from '../../src/middleware/error.middleware';
 import { describe, expect, it, vi } from 'vitest';
-import { LockedVoiceService, requiresUnlock } from '../../src/voice/locked-voice';
+import { LockedVoiceService, requiresUnlock, validVoiceLease } from '../../src/voice/locked-voice';
 import { verifyAccessToken } from '../../src/utils/jwt';
 import type { AIRequest, AIResponse } from '../../src/ai/types';
 
@@ -75,6 +75,72 @@ describe('public voice capability', () => {
     for (let i = 0; i < 12; i++) expect(await f.service.answer(f.token, 'Hello')).toContain('unlock');
     await expect(f.service.answer(f.token, 'Hello')).rejects.toMatchObject({ status: 429 });
     f.service.revoke(f.token);
+  });
+  it('allows only explicitly selected duration and power combinations', () => {
+    for (const [minutes, chargingOnly] of [[15, false], [30, false], [60, true], [240, true]] as const)
+      expect(validVoiceLease({ autoRearm: true, minutes, chargingOnly })).toBe(true);
+    expect(validVoiceLease({ autoRearm: true, minutes: 240, chargingOnly: false })).toBe(false);
+    expect(validVoiceLease({ autoRearm: false, minutes: 60, chargingOnly: true })).toBe(false);
+    expect(validVoiceLease({ autoRearm: true, minutes: 0, chargingOnly: true })).toBe(false);
+  });
+  it('clears conversation context on rearm without extending time or total quota', async () => {
+    const f = fixture();
+    const { token, expiresInSeconds } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false });
+    expect(expiresInSeconds).toBe(1800);
+    await f.service.answer(token, 'First conversation');
+    await f.service.answer(token, 'Follow up');
+    expect(f.generate.mock.calls[1]![0].messages).toHaveLength(4);
+    await f.service.resetConversation(token);
+    await f.service.answer(token, 'New conversation');
+    expect(f.generate.mock.calls[2]![0].messages).toHaveLength(2);
+    for (let i = 3; i < 60; i++) {
+      await f.service.resetConversation(token);
+      await f.service.answer(token, 'Question');
+    }
+    await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 429 });
+    await expect(f.service.answer(token, 'Question')).rejects.toMatchObject({ status: 429 });
+    f.service.revoke(token);
+  });
+  it('reset requires an active persistent lease and is refused while busy or expired', async () => {
+    const f = fixture();
+    await expect(f.service.resetConversation(f.token)).rejects.toMatchObject({ status: 401 });
+    const { token } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 15, chargingOnly: false });
+    let resolve!: (r: AIResponse) => void;
+    f.generate.mockReturnValue(new Promise(r => { resolve = r; }));
+    const answering = f.service.answer(token, 'Question');
+    await vi.waitFor(() => expect(f.generate).toHaveBeenCalledOnce());
+    await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 429 });
+    resolve({ content: 'Answer', toolCalls: [] });
+    await answering;
+    f.advance(899999);
+    await f.service.resetConversation(token);
+    f.advance(2);
+    await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 401 });
+    const second = f.service.issue('owner', 'family', { autoRearm: true, minutes: 15, chargingOnly: false }).token;
+    f.active.mockResolvedValue(false);
+    await expect(f.service.resetConversation(second)).rejects.toMatchObject({ status: 401 });
+  });
+  it('bounds silent activations even when no question is sent', async () => {
+    const f = fixture();
+    const { token } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 240, chargingOnly: true });
+    for (let i = 0; i < 120; i++) await f.service.resetConversation(token);
+    await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 429 });
+    expect(f.generate).not.toHaveBeenCalled();
+    f.service.revoke(token);
+  });
+  it('enforces conversation turn limit separately from persistent quota', async () => {
+    const f = fixture();
+    const { token } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 15, chargingOnly: false });
+    for (let i = 0; i < 12; i++) await f.service.answer(token, 'Question');
+    await expect(f.service.answer(token, 'Question')).rejects.toMatchObject({ status: 429 });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/locked-voice', createLockedVoiceRouter(f.service));
+    app.use(errorHandler);
+    expect((await request(app).post('/api/locked-voice/conversation/end')).status).toBe(401);
+    expect((await request(app).post('/api/locked-voice/conversation/end').set('Authorization', 'Bearer ' + token)).status).toBe(204);
+    expect(await f.service.answer(token, 'Question')).toBe('The answer.');
+    f.service.revoke(token);
   });
   it('rejects overlapping questions, and revoking aborts/discards the in-flight response', async () => {
     const f = fixture();

@@ -28,6 +28,19 @@ describe('mobile API', () => {
     const insecure = new BuddyApi('http://127.0.0.1:3000', { read: async () => null, write: async () => {}, clear: async () => {} }, vi.fn(), f.fetcher as typeof fetch);
     await expect(insecure.issueLockedVoice()).rejects.toThrow('requires HTTPS');
   });
+  it('requests the selected persistent duration with explicit consent and rejects a mismatched lease', async () => {
+    const token = 'x'.repeat(43);
+    let seconds = 3600;
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(JSON.parse(String(init?.body))).toEqual({ consent: true, minutes: 60, chargingOnly: true, autoRearm: true });
+      return json({ token, expiresInSeconds: seconds });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.issueLockedVoice(60, true, true)).toEqual({ origin: 'https://buddy.example', token });
+    seconds = 900;
+    await expect(f.api.issueLockedVoice(60, true, true)).rejects.toThrow();
+  });
   it('only permits HTTPS outside local development and rejects URL credentials', () => {
     expect(validateBaseUrl('http://10.0.2.2:3000', true)).toBe('http://10.0.2.2:3000');
     expect(() => validateBaseUrl('http://10.0.2.2:3000', false)).toThrow();

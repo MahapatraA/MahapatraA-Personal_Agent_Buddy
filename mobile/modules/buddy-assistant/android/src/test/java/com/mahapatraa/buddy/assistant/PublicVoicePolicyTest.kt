@@ -14,6 +14,17 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.validGrant("https://buddy.example", "access.jwt.value"))
   }
 
+  @Test fun rearmRequiresConsentLiveLeaseAndSuccessfulContextReset() {
+    assertEquals(PublicVoicePolicy.SpokenEnd.CONVERSATION, PublicVoicePolicy.spokenEnd("End voice chat."))
+    assertEquals(PublicVoicePolicy.SpokenEnd.CONVERSATION, PublicVoicePolicy.spokenEnd("Rearm Hey Buddy"))
+    assertEquals(PublicVoicePolicy.SpokenEnd.DISARM, PublicVoicePolicy.spokenEnd("Stop listening"))
+    assertEquals(PublicVoicePolicy.SpokenEnd.NONE, PublicVoicePolicy.spokenEnd("Explain stop listening"))
+    assertTrue(PublicVoicePolicy.canRearm(true, true, true))
+    assertFalse(PublicVoicePolicy.canRearm(false, true, true))
+    assertFalse(PublicVoicePolicy.canRearm(true, false, true))
+    assertFalse(PublicVoicePolicy.canRearm(true, true, false))
+  }
+
   @Test fun exactStopAndPrivateCommandGate() {
     assertTrue(PublicVoicePolicy.stop("End voice chat."))
     assertTrue(PublicVoicePolicy.stop("Stop listening"))

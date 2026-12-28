@@ -1,4 +1,4 @@
-# M32.2 — Optional locked-screen public voice conversation
+# M32.2–M32.3 — Optional locked-screen public voice conversation
 
 ## Try on an Android device
 
@@ -16,13 +16,25 @@ recommended; a compatible Android on-device speech recognizer is the fallback.
    for the spoken greeting.
 4. Ask "What is the Taj Mahal?" Follow with "Who built it?" The app listens
    again after speaking, without opening an activity or dismissing keyguard.
-5. Say "end voice chat", or use Stop on the foreground-service notification.
+5. For automatic rearming, enable **Automatically rearm** before arming.
+   Say "end voice chat" to return to wake-word listening after context is
+   cleared. Say "stop listening" during a conversation or use the notification
+   Stop button at any time to fully disarm.
 
-This mode is a single opt-in, in-memory, at-most-15-minute session with at
-most 12 accepted questions. It finishes after a spoken stop, two missed
-utterances, session expiry, app foreground return, account change, unplugging
-in charging-only mode, or service failure. It does not automatically rearm;
-M32.3 will address that. Longer wake-only sessions and the existing unlock
+Default public voice is a single opt-in, in-memory 15-minute session with
+at most 12 accepted questions. With automatic rearming enabled, choose 15
+or 30 minutes on battery/charger, or 15, 60 or 240 minutes charging-only.
+A conversation ending normally, two missed utterances, or its 12-question
+limit triggers a scoped server context reset, then local wake listening
+resumes without opening the screen. A separate total AI-request budget of
+30, 60 or 120 is shared across conversations (twice the selected minutes,
+capped at 120). Neither the deadline nor this budget is renewed on rearm. A maximum of 120
+conversation resets also bounds silent activations.
+Explicit stop, expiry, app foreground return, account change, unplugging
+in charging-only mode or service failure disarms. Reset failure or exhausted
+quota also disarms. The wake engine does not interpret stop phrases while
+waiting for the wake word: use notification Stop or wake and say stop.
+No automatic restart after reboot, process death or removal from recents. Longer wake-only sessions and the existing unlock
 invitation remain available. Device OS restrictions can interrupt microphone
 recognition or playback; use manual voice/text if unavailable.
 
@@ -40,7 +52,8 @@ backend verifies the original account session before and after generation.
 Only the last two question/answer pairs are retained in server process memory;
 no saved chats, memory, logs of transcripts, account data or tool invocation
 are used by this route. The capability has a time/turn/concurrency bound,
-can be revoked, is replaced on rearm, and expires on server restart. Normal
+can be revoked, is replaced on a new manual arm, and expires on server restart.
+The scoped reset endpoint clears context without issuing new credentials. Normal
 account APIs do not accept it. Recognizable personal/action requests receive
 an unlock instruction locally and on the backend. The phrase filter is not
 a guarantee against inadvertently speaking private information. The model
@@ -66,3 +79,10 @@ to subsequent milestones with their own authorization controls.
   session without the applicable permissions and clear error/status.
 - Check expiry, server restart, logout and account switching. Verify old
   public capability cannot answer further questions or reach account APIs.
+
+- Enable automatic rearm. End two conversations while locked, confirm wake
+  listening resumes each time and the remaining duration continues to decrease.
+  Ask a new question referring to the prior conversation; verify fresh context.
+- During a reset or farewell, stop via notification or unplug in charging-only
+  mode. Verify no late callback resumes listening. Disable network before reset
+  and verify safe disarm. Test expiry and quota exhaustion across rearm.

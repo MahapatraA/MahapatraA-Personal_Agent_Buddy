@@ -48,6 +48,12 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("armPublicVoiceWake") { owner: String, chargingOnly: Boolean, language: String, origin: String, token: String ->
       appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language, PublicVoicePolicy.MINUTES, false, PublicVoiceGrant(origin, token)) } == true
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("armPersistentPublicVoiceWake") { owner: String, chargingOnly: Boolean, language: String, origin: String, token: String, minutes: Int ->
+      val grant = PublicVoiceGrant(origin, token)
+      val armed = appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, false, grant, true) } == true
+      if (!armed) grant.revokeAsync()
+      armed
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("resumeHandsFreeWake") { owner: String ->
       appContext.currentActivity?.let { HandsFreeWake.resume(it, owner) } == true
     }.runOnQueue(Queues.MAIN)
