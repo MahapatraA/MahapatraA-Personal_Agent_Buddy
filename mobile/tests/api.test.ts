@@ -463,3 +463,20 @@ describe('notification delivery diagnostics', () => {
     expect(await f.api.backgroundHistory()).toEqual({ items: [row] });
   });
 });
+
+describe('manual Calendar event creation', () => {
+  it('previews structured local time and sends only the confirmed event and explicit consent', async () => {
+    const input = { title: 'Interview', date: '2031-01-02', time: '10:00', timezone: 'Asia/Kolkata', durationMinutes: 30, reminderMinutes: 15 };
+    const preview = { title: 'Interview', start: '2031-01-02T04:30:00.000Z', end: '2031-01-02T05:00:00.000Z', timezone: input.timezone, reminderMinutes: 15, connectionId: conversationId };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      if (path.endsWith('/preview')) { expect(JSON.parse(String(init?.body))).toEqual(input); return json(preview); }
+      expect(path).toBe('/api/integrations/calendar/events/create');
+      expect(JSON.parse(String(init?.body))).toEqual({ requestId, event: preview, consent: true });
+      return json({ id: requestId.replace(/-/g, '') }, 201);
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.calendarPreview(input)).toEqual(preview);
+    expect(await f.api.calendarCreate(requestId, preview)).toEqual({ id: requestId.replace(/-/g, '') });
+  });
+});

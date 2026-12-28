@@ -1,0 +1,231 @@
+package com.mahapatraa.buddy.assistant
+
+import android.app.Activity
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Local, explicitly opted-in one-shot alarms. No event title, OAuth token, audio or chat text
+ * is stored. Generic ringing is independent of Firebase, network and the briefing schedule. */
+internal object EventAlarm {
+  private const val CHANNEL = "buddy_event_alarm"
+  private const val RING = "buddy.event.RING"
+  private const val DISMISS = "buddy.event.DISMISS"
+  private const val SNOOZE = "buddy.event.SNOOZE"
+  private const val NOTIFICATION_ID = 3820
+  private const val MAX = 32
+  private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false) {
+    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing)
+    fun view() = mapOf("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing)
+  }
+  private fun prefs(c: Context) = c.getSharedPreferences("buddy_event_alarms", Context.MODE_PRIVATE)
+  private fun manager(c: Context) = requireNotNull(c.getSystemService(NotificationManager::class.java))
+  private fun alarms(c: Context) = requireNotNull(c.getSystemService(AlarmManager::class.java))
+  private fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || alarms(c).canScheduleExactAlarms()
+  private fun fullscreen(c: Context) = Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()
+  private fun channel(c: Context) {
+    if (Build.VERSION.SDK_INT >= 26) manager(c).createNotificationChannel(
+      NotificationChannel(CHANNEL, "Buddy Calendar alarms", NotificationManager.IMPORTANCE_HIGH).apply {
+        description = "Alarm reminders that you explicitly set for Calendar events"
+        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        enableVibration(true)
+        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+          AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+      })
+  }
+  private fun canNotify(c: Context): Boolean {
+    channel(c)
+    return manager(c).areNotificationsEnabled() && (Build.VERSION.SDK_INT < 26 ||
+      manager(c).getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)
+  }
+  private fun entries(c: Context): List<Entry> {
+    val array = JSONArray(prefs(c).getString("entries", "[]") ?: "[]")
+    return (0 until minOf(array.length(), MAX)).map { i ->
+      val obj = array.getJSONObject(i)
+      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"))
+    }
+  }
+  private fun save(c: Context, entries: List<Entry>) {
+    check(prefs(c).edit().putString("entries", JSONArray(entries.map { it.json() }).toString()).commit())
+  }
+  private fun pending(c: Context, id: String, action: String, at: Long = 0L): PendingIntent =
+    PendingIntent.getBroadcast(c, 0, Intent(c, BuddyEventAlarmReceiver::class.java).setAction(action)
+      .setData(Uri.parse("buddy-event-alarm:" + id + (if (action == RING) "" else ":" + at))).putExtra("id", id).putExtra("at", at), flags)
+  private fun stop(c: Context, id: String) {
+    alarms(c).cancel(pending(c, id, RING))
+    manager(c).cancel(id, NOTIFICATION_ID)
+  }
+  private fun schedule(c: Context, item: Entry) {
+    val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
+    val show = PendingIntent.getActivity(c, 3821, launch, flags)
+    alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(item.at, show), pending(c, item.id, RING, item.at))
+  }
+  fun clear(c: Context, owner: String? = null) {
+    if (owner != null && prefs(c).getString("owner", null) != owner) return
+    val old = entries(c)
+    check(prefs(c).edit().clear().commit())
+    old.forEach { try { stop(c, it.id) } catch (_: Exception) { /* records are already invalidated */ } }
+  }
+  private var sessionOwner: String? = null
+  fun reconcile(c: Context, owner: String?) {
+    sessionOwner = owner
+    if (owner == null || prefs(c).getString("owner", null) != owner) clear(c)
+    else restore(c)
+  }
+  private fun restore(c: Context) {
+    val now = System.currentTimeMillis()
+    val old = entries(c)
+    val keep = old.filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now || eventAlarmRinging(it.at, now) }
+    old.filter { it !in keep }.forEach { stop(c, it.id) }
+    if (old != keep) save(c, keep)
+    if (exact(c) && canNotify(c)) keep.filterNot { it.ringing }.forEach {
+      try {
+        if (it.at <= now) receive(c, Intent().setAction(RING).putExtra("id", it.id).putExtra("at", it.at))
+        else schedule(c, it)
+      } catch (_: Exception) { /* permissions may change between checks */ }
+    }
+  }
+  fun status(c: Context, owner: String): Map<String, Any> {
+    val matching = prefs(c).getString("owner", null) == owner
+    val allowed = canNotify(c)
+    val now = System.currentTimeMillis()
+    val list = if (matching) entries(c).filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now } else emptyList()
+    return mapOf("supported" to (Build.VERSION.SDK_INT >= 26), "exact" to exact(c), "notifications" to allowed,
+      "fullscreen" to fullscreen(c), "audible" to (Build.VERSION.SDK_INT < 26 || manager(c).getNotificationChannel(CHANNEL)?.sound != null),
+      "items" to list.sortedBy { it.at }.map { it.view() })
+  }
+  fun add(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
+    check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
+    if (prefs(c).getString("owner", null) != owner) clear(c) else restore(c)
+    val old = entries(c)
+    val previous = old.find { it.eventId == eventId }
+    check(previous == null || !previous.ringing)
+    check(old.size < MAX || previous != null)
+    val item = Entry(UUID.randomUUID().toString(), eventId, start, at)
+    val next = old.filterNot { it.eventId == eventId } + item
+    check(prefs(c).edit().putString("owner", owner).commit())
+    save(c, next)
+    try { schedule(c, item) }
+    catch (e: Exception) { save(c, old); throw e }
+    previous?.let { stop(c, it.id) }
+    return status(c, owner)
+  }
+  fun cancel(c: Context, owner: String, id: String): Map<String, Any> {
+    check(prefs(c).getString("owner", null) == owner)
+    remove(c, id)
+    return status(c, owner)
+  }
+  private fun remove(c: Context, id: String) {
+    val old = entries(c)
+    if (old.none { it.id == id }) return
+    save(c, old.filterNot { it.id == id })
+    stop(c, id)
+  }
+  private fun active(c: Context, id: String?): Entry? = entries(c).firstOrNull {
+    it.id == id && it.ringing && eventAlarmRinging(it.at, System.currentTimeMillis())
+  }
+  fun valid(c: Context, id: String?, at: Long) = active(c, id)?.at == at
+  fun canSnooze(c: Context, id: String?) = active(c, id)?.let { eventAlarmSnooze(it.start, System.currentTimeMillis()) != null } == true
+  fun dismiss(c: Context, id: String?) { if (active(c, id) != null && id != null) remove(c, id) }
+  fun snooze(c: Context, id: String?) {
+    val current = active(c, id) ?: return
+    val next = eventAlarmSnooze(current.start, System.currentTimeMillis()) ?: return
+    if (!exact(c) || !canNotify(c)) return
+    val old = entries(c)
+    val item = current.copy(at = next, ringing = false)
+    save(c, old.map { if (it.id == item.id) item else it })
+    try { schedule(c, item) }
+    catch (_: Exception) { save(c, old); return }
+    manager(c).cancel(item.id, NOTIFICATION_ID)
+  }
+  fun receive(c: Context, intent: Intent) {
+    when (intent.action) {
+      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+      AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> restore(c)
+      DISMISS -> { val item = active(c, intent.getStringExtra("id")); if (item != null && item.at == intent.getLongExtra("at", 0)) dismiss(c, item.id) }
+      SNOOZE -> { val item = active(c, intent.getStringExtra("id")); if (item != null && item.at == intent.getLongExtra("at", 0)) snooze(c, item.id) }
+      RING -> {
+        val id = intent.getStringExtra("id")
+        val item = entries(c).firstOrNull { it.id == id && !it.ringing && it.at == intent.getLongExtra("at", 0) } ?: return
+        val now = System.currentTimeMillis()
+        if (now < item.at) return // A stale or early broadcast must never cancel a newer alarm.
+        if (!eventAlarmRinging(item.at, now) || !canNotify(c)) { remove(c, item.id); return }
+        val ringing = item.copy(ringing = true)
+        save(c, entries(c).map { if (it.id == item.id) ringing else it })
+        post(c, ringing)
+      }
+    }
+  }
+  private fun post(c: Context, item: Entry) {
+    val intent = Intent(c, BuddyEventAlarmActivity::class.java).setData(Uri.parse("buddy-event-alarm:" + item.id + ":" + item.at)).putExtra("id", item.id).putExtra("at", item.at)
+    val open = PendingIntent.getActivity(c, 0, intent, flags)
+    val dismiss = pending(c, item.id, DISMISS, item.at)
+    val builder = Notification.Builder(c, CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+      .setContentTitle("Buddy Calendar reminder").setContentText("You have a scheduled event. Open Buddy after unlocking for details.")
+      .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_ALARM)
+      .setContentIntent(open).setDeleteIntent(dismiss).setTimeoutAfter((item.at + EVENT_ALARM_GRACE_MS - System.currentTimeMillis()).coerceAtLeast(1))
+      .setAutoCancel(false).addAction(Notification.Action.Builder(null, "Dismiss", dismiss).build())
+    if (canSnooze(c, item.id)) builder.addAction(Notification.Action.Builder(null, "Snooze 5 min", pending(c, item.id, SNOOZE, item.at)).build())
+    if (fullscreen(c) && (manager(c).getNotificationChannel(CHANNEL)?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH) builder.setFullScreenIntent(open, true)
+    manager(c).notify(item.id, NOTIFICATION_ID, builder.build().apply { this.flags = this.flags or Notification.FLAG_INSISTENT or Notification.FLAG_LOCAL_ONLY })
+  }
+}
+
+class BuddyEventAlarmReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    try { EventAlarm.receive(context, intent) } catch (_: Exception) { /* Google Calendar reminder remains independent. */ }
+  }
+}
+
+class BuddyEventAlarmActivity : Activity() {
+  private val handler = Handler(Looper.getMainLooper())
+  private var id: String? = null
+  private var at = 0L
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    id = intent.getStringExtra("id")
+    at = intent.getLongExtra("at", 0)
+    if (!EventAlarm.valid(this, id, at)) { finish(); return }
+    if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+    setContentView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32, 32, 32, 32)
+      addView(TextView(context).apply { text = "Buddy Calendar reminder"; textSize = 30f; gravity = Gravity.CENTER })
+      addView(TextView(context).apply { text = "You have a scheduled event. Unlock and open Buddy for details."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
+      if (EventAlarm.canSnooze(context, id)) addView(Button(context).apply {
+        text = "Snooze 5 minutes"; setOnClickListener { if (EventAlarm.valid(context, id, at)) EventAlarm.snooze(context, id); if (!EventAlarm.valid(context, id, at)) finish() }
+      })
+      addView(Button(context).apply { text = "Dismiss"; setOnClickListener { reject() } })
+    })
+    handler.post(object : Runnable {
+      override fun run() {
+        if (!EventAlarm.valid(this@BuddyEventAlarmActivity, id, at)) { finish(); return }
+        handler.postDelayed(this, 1000L)
+      }
+    })
+  }
+  private fun reject() { if (EventAlarm.valid(this, id, at)) EventAlarm.dismiss(this, id); finish() }
+  @Suppress("DEPRECATION")
+  override fun onBackPressed() { reject() }
+  override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
+}

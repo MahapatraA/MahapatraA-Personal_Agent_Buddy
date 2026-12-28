@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate } from '../middleware/auth.middleware';
 import { rateLimit } from '../middleware/rate-limit.middleware';
 import { parse, userId } from '../controllers/conversation.controller';
+import { eventInput, manualEventInput } from '../integrations/calendar/event';
 import { CalendarService } from '../integrations/calendar/service';
 
 const proof = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -23,6 +24,13 @@ export function createCalendarRouter(service = new CalendarService()) {
   router.post('/start', async (req, res) => { const input = parse(z.strictObject({ consent: z.literal(true), writeAccess: z.literal(true).optional() }), req.body); res.json(await (input.writeAccess ? service.start(userId(req), true) : service.start(userId(req)))); });
   router.post('/complete', async (req, res) => res.json(await service.complete(userId(req), parse(z.strictObject({ proof }), req.body).proof)));
   router.delete('/connection', async (req, res) => res.json(await service.disconnect(userId(req))));
+  router.post('/events/preview', async (req, res) => {
+    res.json(await service.previewManual(userId(req), parse(manualEventInput, req.body)));
+  });
+  router.post('/events/create', rateLimit({ max: 5, windowMs: 60000, key: req => req.user!.id }), async (req, res) => {
+    const input = parse(z.strictObject({ requestId: z.uuid(), event: eventInput, consent: z.literal(true) }), req.body);
+    res.status(201).json(await service.createManual(userId(req), input.requestId, input.event));
+  });
   router.get('/events', async (req, res) => {
     const query = parse(z.strictObject({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), pageToken: z.string().min(1).max(2048).optional() }), req.query);
     res.json(await service.list(userId(req), new Date(query.from), new Date(query.to), query.pageToken, AbortSignal.timeout(15000)));

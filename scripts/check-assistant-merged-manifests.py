@@ -27,6 +27,11 @@ def check(root, variant):
     receivers = {attr(r, "name"): r for r in app.findall("receiver")}
     receiver = receivers.get(PREFIX + "BuddyBriefingAlarmReceiver")
     assert attr(receiver, "exported") == "false", "Alarm receiver must not be exported"
+    event_alarm = activities.get(PREFIX + "BuddyEventAlarmActivity")
+    event_receiver = receivers.get(PREFIX + "BuddyEventAlarmReceiver")
+    assert attr(event_alarm, "exported") == "false", "Calendar alarm UI must not be exported"
+    assert attr(event_receiver, "exported") == "false", "Calendar alarm receiver must not be exported"
+    assert not event_alarm.findall("./intent-filter"), "Calendar alarm activity must be explicit-only"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
     assert len(services) == 1, "Unexpected assistant service"
     tile = services[0]
