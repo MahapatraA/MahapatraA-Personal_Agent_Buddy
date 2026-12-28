@@ -22,4 +22,8 @@ class EventAlarmPolicyTest {
     assertEquals(at + EVENT_ALARM_SNOOZE_MS, eventAlarmSnooze(at + EVENT_ALARM_SNOOZE_MS, at) ?: -1L)
     assertNull(eventAlarmSnooze(at + EVENT_ALARM_SNOOZE_MS - 1L, at))
   }
+  @Test fun snoozedOccurrenceHasDistinctIdentity() {
+    assertNotEquals(eventAlarmIdentity("same-id", 1000), eventAlarmIdentity("same-id", 301000))
+    assertNotEquals(eventAlarmIdentity("old-id", 1000), eventAlarmIdentity("new-id", 1000))
+  }
 }

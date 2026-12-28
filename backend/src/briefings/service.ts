@@ -57,7 +57,10 @@ export class BriefingService {
     if (!await this.repository.store(job, settings, data, this.now())) return 'failed';
     if (settings.push && await this.repository.active(job)) {
       try {
-        const delivery = settings.voiceCall ? await this.notifications.sendUpdate(job.userId, 'briefing_voice') : await this.notifications.sendUpdate(job.userId);
+        const expiresAt = new Date(job.scheduledAt.getTime() + 5 * 60000);
+        // Preserve late briefing history, but do not ring for an expired invitation.
+        if (this.now() >= expiresAt) return 'delivery_unconfirmed';
+        const delivery = await this.notifications.sendUpdate(job.userId, settings.voiceCall ? 'briefing_voice' : 'briefing', expiresAt);
         if (!delivery.attempted || delivery.accepted !== delivery.attempted) return 'delivery_unconfirmed';
       } catch { return 'delivery_unconfirmed'; }
     }

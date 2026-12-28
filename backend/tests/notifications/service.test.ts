@@ -66,6 +66,28 @@ describe('FCM notifications', () => {
     expect(message.android.notification.channel_id).toBe('buddy_briefings');
     expect(JSON.stringify(message)).not.toContain(session.userId);
   });
+  it('uses the scheduled briefing channel and bounds transport lifetime by the deadline', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => json({ name: 'accepted' }));
+    const client = new FcmClient(cfg, async () => 'access', fetcher);
+    const deadline = new Date(Date.now() + 60000);
+    expect(await client.send(token, 'briefing', undefined, deadline)).toBe('accepted');
+    const { message } = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+    expect(message.data).toEqual({ kind: 'briefing' });
+    expect(message.android.notification.channel_id).toBe('buddy_briefings');
+    expect(Number.parseInt(message.android.ttl)).toBeLessThanOrEqual(60);
+    expect(Number(message.apns.headers['apns-expiration'])).toBeLessThanOrEqual(Math.floor(deadline.getTime()/1000));
+    expect(await client.send(token, 'reminder', undefined, new Date(Date.now()-1000))).toBe('failed');
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+  it('isolates one device failure and does not request devices after a deadline', async () => {
+    const f = fixture();
+    await f.service.register(session, id, { platform: 'android', token });
+    vi.mocked(f.store.active).mockResolvedValue([f.record()!, f.record()!]);
+    f.send.mockRejectedValueOnce(Error('transport')).mockResolvedValueOnce('accepted');
+    expect(await f.service.sendUpdate(session.userId, 'reminder', new Date(Date.now()+30000))).toEqual({ attempted: 2, accepted: 1 });
+    expect(await f.service.sendUpdate(session.userId, 'reminder', new Date(Date.now()-1000))).toEqual({ attempted: 0, accepted: 0 });
+    expect(f.store.active).toHaveBeenCalledOnce();
+  });
   it('prunes only exact FCM UNREGISTERED errors, not unrelated bad requests or auth failures', async () => {
     const fetcher = vi.fn<typeof fetch>();
     const client = new FcmClient(cfg, async () => 'access', fetcher);

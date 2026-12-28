@@ -34,9 +34,9 @@ internal object EventAlarm {
   private const val NOTIFICATION_ID = 3820
   private const val MAX = 32
   private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false) {
-    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing)
-    fun view() = mapOf("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing)
+  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false, val scheduled: Boolean = false) {
+    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing).put("scheduled", scheduled)
+    fun view() = mapOf("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing, "scheduled" to scheduled)
   }
   private fun prefs(c: Context) = c.getSharedPreferences("buddy_event_alarms", Context.MODE_PRIVATE)
   private fun manager(c: Context) = requireNotNull(c.getSystemService(NotificationManager::class.java))
@@ -62,18 +62,30 @@ internal object EventAlarm {
     val array = JSONArray(prefs(c).getString("entries", "[]") ?: "[]")
     return (0 until minOf(array.length(), MAX)).map { i ->
       val obj = array.getJSONObject(i)
-      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"))
+      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"), obj.optBoolean("scheduled"))
     }
   }
   private fun save(c: Context, entries: List<Entry>) {
     check(prefs(c).edit().putString("entries", JSONArray(entries.map { it.json() }).toString()).commit())
   }
-  private fun pending(c: Context, id: String, action: String, at: Long = 0L): PendingIntent =
-    PendingIntent.getBroadcast(c, 0, Intent(c, BuddyEventAlarmReceiver::class.java).setAction(action)
-      .setData(Uri.parse("buddy-event-alarm:" + id + (if (action == RING) "" else ":" + at))).putExtra("id", id).putExtra("at", at), flags)
-  private fun stop(c: Context, id: String) {
-    alarms(c).cancel(pending(c, id, RING))
-    manager(c).cancel(id, NOTIFICATION_ID)
+  private fun alarmIntent(c: Context, id: String, action: String, at: Long) =
+    Intent(c, BuddyEventAlarmReceiver::class.java).setAction(action)
+      .setData(Uri.parse(eventAlarmIdentity(id, at))).putExtra("id", id).putExtra("at", at)
+  private fun pending(c: Context, id: String, action: String, at: Long): PendingIntent =
+    PendingIntent.getBroadcast(c, 0, alarmIntent(c, id, action, at), flags)
+  private fun cancelRegistration(c: Context, item: Entry) {
+    // Cancel legacy registrations without creating or updating any PendingIntent.
+    for (intent in listOf(alarmIntent(c, item.id, RING, item.at),
+      Intent(c, BuddyEventAlarmReceiver::class.java).setAction(RING).setData(Uri.parse("buddy-event-alarm:" + item.id)))) {
+      runCatching {
+        PendingIntent.getBroadcast(c, 0, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+          ?.let { alarms(c).cancel(it); it.cancel() }
+      }
+    }
+  }
+  private fun stop(c: Context, item: Entry) {
+    cancelRegistration(c, item)
+    runCatching { manager(c).cancel(item.id, NOTIFICATION_ID) }
   }
   private fun schedule(c: Context, item: Entry) {
     val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
@@ -84,7 +96,7 @@ internal object EventAlarm {
     if (owner != null && prefs(c).getString("owner", null) != owner) return
     val old = entries(c)
     check(prefs(c).edit().clear().commit())
-    old.forEach { try { stop(c, it.id) } catch (_: Exception) { /* records are already invalidated */ } }
+    old.forEach { try { stop(c, it) } catch (_: Exception) { /* records are already invalidated */ } }
   }
   private var sessionOwner: String? = null
   fun reconcile(c: Context, owner: String?) {
@@ -92,27 +104,39 @@ internal object EventAlarm {
     if (owner == null || prefs(c).getString("owner", null) != owner) clear(c)
     else restore(c)
   }
+  private fun replace(c: Context, item: Entry) = save(c, entries(c).map { if (it.id == item.id) item else it })
   private fun restore(c: Context) {
     val now = System.currentTimeMillis()
     val old = entries(c)
-    val keep = old.filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now || eventAlarmRinging(it.at, now) }
-    old.filter { it !in keep }.forEach { stop(c, it.id) }
+    val activeTags = runCatching { manager(c).activeNotifications.filter { it.id == NOTIFICATION_ID }.map { it.tag }.toSet() }.getOrNull()
+    val keep = old.filter {
+      if (it.ringing) eventAlarmRinging(it.at, now) && (activeTags == null || it.id in activeTags)
+      else it.at > now || eventAlarmRinging(it.at, now)
+    }
     if (old != keep) save(c, keep)
-    if (exact(c) && canNotify(c)) keep.filterNot { it.ringing }.forEach {
-      try {
-        if (it.at <= now) receive(c, Intent().setAction(RING).putExtra("id", it.id).putExtra("at", it.at))
-        else schedule(c, it)
-      } catch (_: Exception) { /* permissions may change between checks */ }
+    old.filter { it !in keep }.forEach { stop(c, it) }
+    val allowed = exact(c) && canNotify(c)
+    keep.filterNot { it.ringing }.forEach { item ->
+      cancelRegistration(c, item)
+      replace(c, item.copy(scheduled = false))
+      if (allowed) try {
+        if (item.at <= now) receive(c, Intent().setAction(RING).putExtra("id", item.id).putExtra("at", item.at))
+        else { schedule(c, item); replace(c, item.copy(scheduled = true)) }
+      } catch (_: Exception) { cancelRegistration(c, item) }
     }
   }
   fun status(c: Context, owner: String): Map<String, Any> {
     val matching = prefs(c).getString("owner", null) == owner
     val allowed = canNotify(c)
     val now = System.currentTimeMillis()
-    val list = if (matching) entries(c).filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now } else emptyList()
+    // Refresh can repair a failed registration without depending on a network request.
+    if (matching && sessionOwner == owner && exact(c) && allowed &&
+      entries(c).any { !it.ringing && !it.scheduled && (it.at > now || eventAlarmRinging(it.at, now)) })
+      restore(c)
+    val list = if (matching) entries(c).filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now || eventAlarmRinging(it.at, now) } else emptyList()
     return mapOf("supported" to (Build.VERSION.SDK_INT >= 26), "exact" to exact(c), "notifications" to allowed,
       "fullscreen" to fullscreen(c), "audible" to (Build.VERSION.SDK_INT < 26 || manager(c).getNotificationChannel(CHANNEL)?.sound != null),
-      "items" to list.sortedBy { it.at }.map { it.view() })
+      "items" to list.sortedBy { it.at }.map { it.copy(scheduled = it.scheduled && it.at > now && exact(c) && allowed).view() })
   }
   fun add(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
     check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
@@ -142,9 +166,9 @@ internal object EventAlarm {
     val next = old.filterNot { it.eventId == eventId } + item
     check(prefs(c).edit().putString("owner", owner).commit())
     save(c, next)
-    try { schedule(c, item) }
-    catch (e: Exception) { save(c, old); throw e }
-    previous?.let { stop(c, it.id) }
+    try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
+    catch (e: Exception) { cancelRegistration(c, item); save(c, old); throw e }
+    previous?.let { stop(c, it) }
     return status(c, owner)
   }
   fun cancel(c: Context, owner: String, id: String): Map<String, Any> {
@@ -156,7 +180,7 @@ internal object EventAlarm {
     val old = entries(c)
     if (old.none { it.id == id }) return
     save(c, old.filterNot { it.id == id })
-    stop(c, id)
+    old.find { it.id == id }?.let { stop(c, it) }
   }
   private fun active(c: Context, id: String?): Entry? = entries(c).firstOrNull {
     it.id == id && it.ringing && eventAlarmRinging(it.at, System.currentTimeMillis())
@@ -169,15 +193,15 @@ internal object EventAlarm {
     val next = eventAlarmSnooze(current.start, System.currentTimeMillis()) ?: return
     if (!exact(c) || !canNotify(c)) return
     val old = entries(c)
-    val item = current.copy(at = next, ringing = false)
+    val item = current.copy(at = next, ringing = false, scheduled = false)
     save(c, old.map { if (it.id == item.id) item else it })
-    try { schedule(c, item) }
-    catch (_: Exception) { save(c, old); return }
+    try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
+    catch (_: Exception) { cancelRegistration(c, item); save(c, old); return }
     manager(c).cancel(item.id, NOTIFICATION_ID)
   }
   fun receive(c: Context, intent: Intent) {
     when (intent.action) {
-      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
       AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> restore(c)
       DISMISS -> { val item = active(c, intent.getStringExtra("id")); if (item != null && item.at == intent.getLongExtra("at", 0)) dismiss(c, item.id) }
       SNOOZE -> { val item = active(c, intent.getStringExtra("id")); if (item != null && item.at == intent.getLongExtra("at", 0)) snooze(c, item.id) }
@@ -185,11 +209,18 @@ internal object EventAlarm {
         val id = intent.getStringExtra("id")
         val item = entries(c).firstOrNull { it.id == id && !it.ringing && it.at == intent.getLongExtra("at", 0) } ?: return
         val now = System.currentTimeMillis()
-        if (now < item.at) return // A stale or early broadcast must never cancel a newer alarm.
-        if (!eventAlarmRinging(item.at, now) || !canNotify(c)) { remove(c, item.id); return }
-        val ringing = item.copy(ringing = true)
+        if (now < item.at) { // Preserve the exact same occurrence.
+          if (!exact(c) || !canNotify(c)) { replace(c, item.copy(scheduled = false)); return }
+          try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
+          catch (_: Exception) { replace(c, item.copy(scheduled = false)) }
+          return
+        }
+        if (!eventAlarmRinging(item.at, now)) { remove(c, item.id); return }
+        if (!exact(c) || !canNotify(c)) { replace(c, item.copy(scheduled = false)); return }
+        val ringing = item.copy(ringing = true, scheduled = false)
         save(c, entries(c).map { if (it.id == item.id) ringing else it })
-        post(c, ringing)
+        try { post(c, ringing) }
+        catch (_: Exception) { replace(c, item.copy(scheduled = false)) }
       }
     }
   }

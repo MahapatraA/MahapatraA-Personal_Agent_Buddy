@@ -35,6 +35,16 @@ describe('background jobs', () => {
     expect(enqueue.mock.calls).toEqual([[job], [job]]);
     expect(repo.scheduleMaintenance).toHaveBeenCalledWith(now);
   });
+  it('continues through independent housekeeping and enqueue failures without reporting a healthy tick', async () => {
+    const a = { id, attempt: 1 }, b = { id: randomUUID(), attempt: 1 };
+    const repo = { scheduleMaintenance: vi.fn().mockRejectedValue(Error('maintenance')), scheduleBriefings: vi.fn().mockResolvedValue(undefined),
+      scheduleMonitoring: vi.fn().mockResolvedValue(undefined), recover: vi.fn().mockResolvedValue(undefined), due: vi.fn().mockResolvedValue([a, b]) };
+    const enqueue = vi.fn().mockRejectedValueOnce(Error('queue')).mockResolvedValueOnce(undefined);
+    await expect(new JobDispatcher(repo, { enqueue }, () => now).tick()).rejects.toThrow('scheduler');
+    expect(repo.scheduleBriefings).toHaveBeenCalledOnce();
+    expect(repo.recover).toHaveBeenCalledOnce();
+    expect(enqueue.mock.calls).toEqual([[a], [b]]);
+  });
   it('ignores malformed and duplicate delivery; runs only trusted claimed job', async () => {
     const repo = new JobRepository();
     const claim = vi.spyOn(repo, 'claim').mockResolvedValueOnce(record('maintenance')).mockResolvedValue(null);
@@ -56,7 +66,7 @@ describe('background jobs', () => {
     const notify = vi.fn().mockResolvedValueOnce({ attempted: 2, accepted: 1 }).mockRejectedValueOnce(Error('network'));
     const processor = new JobProcessor(repo, vi.fn(), notify, () => now);
     await processor.process({ id, attempt: 1 }); await processor.process({ id, attempt: 1 });
-    expect(notify).toHaveBeenCalledWith(userId);
+    expect(notify).toHaveBeenCalledWith(userId, new Date(now.getTime() + 86400000));
     expect(finish).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenLastCalledWith(record('reminder'), 'delivery_unconfirmed', now);
   });

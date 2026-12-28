@@ -80,7 +80,7 @@ try {
   const assistantPermissions = (assistantManifest['uses-permission'] ?? []).map(item => item.$?.['android:name']).sort();
   const expectedAlarmPermissions = ['POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK'].map(name => 'android.permission.' + name).sort();
   const receiverActions = (alarmReceiver?.['intent-filter'] ?? []).flatMap(filter => (filter.action ?? []).map(action => action.$?.['android:name'])).sort();
-  const expectedReceiverActions = ['android.intent.action.BOOT_COMPLETED', 'android.intent.action.TIME_SET', 'android.intent.action.TIMEZONE_CHANGED', 'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED'].sort();
+  const expectedReceiverActions = ['android.intent.action.BOOT_COMPLETED', 'android.intent.action.MY_PACKAGE_REPLACED', 'android.intent.action.TIME_SET', 'android.intent.action.TIMEZONE_CHANGED', 'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED'].sort();
   if (JSON.stringify(assistantPermissions) !== JSON.stringify(expectedAlarmPermissions) ||
       alarm?.$?.['android:exported'] !== 'false' || alarm?.['intent-filter']?.length ||
       alarmReceiver?.$?.['android:exported'] !== 'false' ||

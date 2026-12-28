@@ -9,3 +9,5 @@ internal fun validEventAlarm(start: Long, at: Long, now: Long) =
 internal fun eventAlarmRinging(at: Long, now: Long) = now >= at && now - at < EVENT_ALARM_GRACE_MS
 internal fun eventAlarmSnooze(start: Long, now: Long): Long? =
   (now + EVENT_ALARM_SNOOZE_MS).takeIf { it <= start }
+
+internal fun eventAlarmIdentity(id: String, at: Long) = "buddy-event-alarm:$id:$at"

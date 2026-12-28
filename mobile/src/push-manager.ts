@@ -15,7 +15,7 @@ export interface PushStorage {
 }
 export type BackgroundRun = { id: string; kind: 'maintenance' | 'reminder' | 'briefing' | 'job_monitor'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; scheduledAt: string; finishedAt: string | null; errorCode: string | null };
 export type PushDisplay = 'posted' | 'blocked' | 'unavailable' | 'system_opened' | 'unknown';
-export type PushEvent = { kind: 'briefing_voice' | 'update' | 'test'; opened: boolean; testId?: string; display?: PushDisplay };
+export type PushEvent = { kind: 'briefing_voice' | 'briefing' | 'reminder' | 'update' | 'test'; opened: boolean; testId?: string; display?: PushDisplay };
 export type PushTest = { testId: string | null; startedAt: string; acceptance: 'sending' | 'accepted' | 'unconfirmed'; correlated: boolean; receivedAt: string | null; display: PushDisplay };
 export function describeBackgroundRun(run: BackgroundRun, now = Date.now()) {
   if (run.status === 'completed') return run.kind === 'reminder' ? 'Worker completed; FCM accepted, device delivery unconfirmed' : 'Worker completed; push may not have been requested';
