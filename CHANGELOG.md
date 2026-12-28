@@ -99,3 +99,8 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 - Recognize public current-information questions in chat and opted-in locked voice, preserving deterministic local tools and approval gates.
 - For unmatched public freshness cues, use a bounded strict intent classification and the original user-authored query; never generate search strings from private history or model output. Keep existing evidence and source validation.
 - Cover live scores, weather, news, prices/rates, software releases and officeholders, and test private/mixed inputs, failure, cancellation, consent, provenance and replay.
+
+### F3 — Multi-turn task execution and clarification
+
+- Collect Calendar event fields from sequential explicit user turns, with local clarification, cancellation, stale-context isolation and relative-date rollover checks. Final chat proposals and locked-screen preview confirmations retain the existing permission boundaries.
+- Restore validated semantic read/web context without a second classifier call; refine Gmail counts without expanding the selected time window. Added regression coverage for multi-turn slots, permission, idempotency, owner isolation, ambiguous inputs and locked lease expiry.

@@ -41,11 +41,12 @@ describe('same-conversation contextual task planning', () => {
   it('collects a named event and explicit date/time in separate turns without executing a write', async () => {
     const draft = 'Schedule a calendar event called OA';
     const detail = 'Tomorrow at 6 pm, remind me 15 minutes before';
-    expect(planWithContext(draft, [], now)).toEqual({ kind: 'single', command: { kind: 'calendar', draftTitle: 'OA' } });
-    const plan = planWithContext(detail, [turn(draft, 'calendar')], now);
-    expect(plan).toEqual({ kind: 'single', command: { kind: 'calendar', draftTitle: 'OA',
-      eventRequest: 'Schedule a calendar event called OA Tomorrow at 6 pm remind me 15 minutes before' } });
-    expect(planWithContext(detail, [turn(draft, 'calendar'), turn(detail, 'calendar')], now)).toEqual(plan);
+    expect(planWithContext(draft, [], now)).toMatchObject({ kind: 'clarify', content: expect.stringContaining('What date?') });
+    const plan = planWithContext(detail, [turn(draft, 'agent')], now);
+    expect(plan).toEqual({ kind: 'single', command: { kind: 'calendar', draftDayEnteredAt: +now,
+      eventRequest: 'Schedule a calendar event called OA tomorrow at 6 pm remind me 15 minutes before' } });
+    expect(planWithContext(detail, [turn(draft, 'calendar')], now)).toEqual(plan); // legacy named draft
+    expect(planWithContext(detail, [turn(draft, 'agent'), turn(detail, 'calendar')], now).kind).toBe('clarify');
     expect(planWithContext(detail, [turn('Summarise my emails', 'gmail')], now).kind).toBe('clarify');
     expect(planWithContext('Repeat that request', [turn(draft, 'calendar')], now).kind).toBe('clarify');
     const propose = vi.fn().mockResolvedValue(undefined);
@@ -59,6 +60,61 @@ describe('same-conversation contextual task planning', () => {
     expect(await router.execute(plan.command, 'owner', undefined, { id: 'event2', allowActions: true })).toContain('Review the exact proposal in Approvals');
     expect(propose).toHaveBeenCalledExactlyOnceWith('owner', 'event2', 'calendar-event', 'calendar_create', expect.objectContaining({ title: 'OA', start: '2026-12-28T12:30:00.000Z', reminderMinutes: 15 }));
   });
+  it('collects one missing slot at a time and never reuses a completed, cancelled or stale draft', () => {
+    const history: ContextTurn[] = [];
+    const step = (message: string) => {
+      const plan = planWithContext(message, history, now);
+      history.push(turn(message, planMarker(plan)));
+      return plan;
+    };
+    expect(step('Schedule an interview')).toMatchObject({ kind: 'clarify', content: expect.stringContaining('What date?') });
+    expect(step('Tomorrow')).toMatchObject({ kind: 'clarify', content: expect.stringContaining('exact start time') });
+    expect(step('At 10')).toMatchObject({ kind: 'clarify', content: expect.stringContaining('ambiguous') });
+    expect(step('Ten am')).toMatchObject({ kind: 'clarify', content: expect.stringContaining('How many minutes') });
+    expect(step('Fifteen minutes before')).toEqual({ kind: 'single', command: { kind: 'calendar',
+      eventRequest: 'Schedule a calendar event called interview tomorrow at 10 am remind me 15 minutes before', draftDayEnteredAt: +now } });
+    expect(step('Yes, do it').kind).toBe('clarify');
+    expect(step('15 minutes before').kind).toBe('clarify');
+    const incomplete = [turn('Schedule my interview tomorrow at 10 am', 'agent')];
+    for (const interruption of [turn('Cancel event', 'agent'), turn('Reset task context', 'agent'), turn('Tell me a joke', null),
+      turn('Tomorrow', 'agent', { status: 'failed' })])
+      expect(planWithContext('15 minutes before', [...incomplete, interruption], now).kind).not.toBe('single');
+    expect(planWithContext('15 minutes before', [turn(incomplete[0].content, 'agent', { finishedAt: new Date(+now - CONTEXT_TTL_MS - 1) })], now).kind).not.toBe('single');
+    expect(planWithContext('Show my calendar', incomplete, now)).toEqual({ kind: 'single', command: { kind: 'calendar' } });
+    expect(planWithContext('Remind me in 30 minutes', incomplete, now)).toEqual({ kind: 'single', command: { kind: 'reminder', request: 'Remind me in 30 minutes' } });
+  });
+
+  it('rejects mixed actions, invalid fields and local-day rollover before creating a proposal', async () => {
+    const draft = turn('Schedule interview tomorrow at 10 am', 'agent', { createdAt: new Date('2026-12-27T18:20:00Z') });
+    const later = new Date('2026-12-27T18:40:00Z');
+    const base = { ...draft, finishedAt: new Date('2026-12-27T18:20:00Z') };
+    for (const fragment of ['15 minutes before and send an email', 'Remind me 50000 minutes before', 'confirm event', 'yes'])
+      expect(planWithContext(fragment, [base], later).kind).not.toBe('single');
+    const p = planWithContext('15 minutes before', [base], later);
+    const propose = vi.fn();
+    const router = new CommandRouter({ now: () => later, calendar: { status: vi.fn().mockResolvedValue({ configured: true, connected: true, writeAccess: true }), list: vi.fn() },
+      approvals: { propose }, connection: async () => '00000000-0000-4000-8000-000000000001',
+      briefings: { settings: vi.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }), list: vi.fn() } });
+    if (p.kind !== 'single' || p.command.kind !== 'calendar') throw Error('expected proposal plan');
+    expect(await router.execute(p.command, 'owner', undefined, { id: 'r', allowActions: true })).toContain('local date changed');
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it('reconstructs validated F1/F2 read intents, preserving filters and requiring an explicit public repeat', () => {
+    const gmail = turn('Have any emails landed today?', 'gmail');
+    expect(planWithContext('Just the unread ones', [gmail], now)).toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'unreadToday' } });
+    expect(planWithContext('Only the last five', [gmail, turn('Just the unread ones', 'gmail')], now))
+      .toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'unreadToday', limit: 5, withinRecent: true } });
+    expect(planWithContext('Only the last five', [turn('Summarise my recent emails', 'gmail')], now))
+      .toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'recent', limit: 5, withinRecent: true } });
+    expect(planWithContext('Summarise my last 5 emails', [], now)).toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'recent', limit: 5 } });
+    expect(planWithContext('Only unread ones', [turn('Have any emails landed today?', 'calendar')], now).kind).toBe('clarify');
+    const web = turn('Has Android 17 launched yet?', 'web', { toolCalls: 1 });
+    expect(planWithContext('Search the web again', [web], now)).toEqual({ kind: 'single', command: { kind: 'web', query: 'Has Android 17 launched yet' } });
+    expect(planWithContext('Search the web again', [{ ...web, toolCalls: 0 }], now).kind).toBe('clarify');
+    expect(planWithContext('Search the web again', [turn('Has my account been hacked yet?', 'web', { toolCalls: 1 })], now).kind).toBe('clarify');
+  });
+
   it('uses fresh intent and fresh allowActions for a monitoring proposal, including a retry', async () => {
     const message = 'Monitor these jobs daily at 8 am and notify me';
     const plan = planWithContext(message, [job], now);

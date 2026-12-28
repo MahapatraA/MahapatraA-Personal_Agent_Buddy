@@ -36,7 +36,16 @@ internal object PublicVoicePolicy {
   fun calendarUtterance(text: String): Boolean {
     val clean = cleanCommand(text)
     val event = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:(?:schedule|create|add|book)\\b|i (?:have|want to (?:do|schedule|attend))\\b|my\\b)", RegexOption.IGNORE_CASE)
+    // Calendar capability also permits bounded partial requests, and an exact
+    // reminder fragment. The backend must have a matching active draft before
+    // interpreting a fragment. No new permission or local confirmation.
+    val partial = Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:i want to )?(?:schedule(?:\\s|$)|(?:create|add|book|arrange|set up) (?=(?:an? |the |my )?(?:(?:calendar )?event|meeting|interview|appointment|assessment|oa)\\b))", RegexOption.IGNORE_CASE)
+    val generic = Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:i want to )?schedule (?:an? |the )?(?:generic )?reminder\\b", RegexOption.IGNORE_CASE)
+    val number = "(?:[0-9]{1,5}|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)"
+    val units = "(?:minutes?|mins?|hours?|hrs?)"
+    val fragment = Regex("^remind me (?:before $number $units|$number $units(?: before)?)$", RegexOption.IGNORE_CASE)
     return confirmsEvent(text) || Regex("^(?:cancel(?: the)? event|no|cancel|do not create(?: the)? event)$", RegexOption.IGNORE_CASE).matches(clean) ||
+      (partial.containsMatchIn(clean) && !generic.containsMatchIn(clean)) || fragment.matches(clean) ||
       (event.containsMatchIn(clean) && Regex("\\b(?:remind me|calendar event)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean))
   }
   fun mayScheduleAlarm(scopes: Int, confirmed: Boolean, live: Boolean) = hasScope(scopes, CALENDAR) && confirmed && live

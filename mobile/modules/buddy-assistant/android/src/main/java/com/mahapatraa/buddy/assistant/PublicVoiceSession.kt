@@ -67,6 +67,7 @@ internal class PublicVoiceSession(
   private var turns = 0
   private var misses = 0
   private var confirmationPending = false
+  private var discardDraftOnNextRequest = false
   private var pendingCall: LockedCallPolicy.Pending? = null
   private var tts: TextToSpeech? = null
   private var recognizer: SpeechRecognizer? = null
@@ -151,6 +152,7 @@ internal class PublicVoiceSession(
           if (transcript.isNullOrBlank() && HandsFreeWake.platformSupported(context)) {
             pendingCall = null
             confirmationPending = false
+            discardDraftOnNextRequest = true
             useModel = false
             listen()
           } else heard(g, transcript)
@@ -198,6 +200,10 @@ internal class PublicVoiceSession(
     val question = transcript?.trim().orEmpty()
     val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
     confirmationPending = false
+    // If this utterance is handled locally, the next request must invalidate
+    // any backend event draft/preview. Forwarded turns consume the flag.
+    val discardDraft = discardDraftOnNextRequest
+    discardDraftOnNextRequest = true
     val priorCall = pendingCall
     pendingCall = null
     if (question.isEmpty() || question.length > 350) {
@@ -231,10 +237,11 @@ internal class PublicVoiceSession(
       speak("Please unlock Buddy to use personal information or perform an action.", ::listen)
       return
     }
+    discardDraftOnNextRequest = false
     phase("voice-thinking")
     val request = ++generation
     Thread({
-      val reply = runCatching { ask(question) }.getOrNull()
+      val reply = runCatching { ask(question, discardDraft) }.getOrNull()
       main.post {
         if (!live(request)) return@post
         if (reply == null) speak(if (confirmed) "Calendar creation could not be confirmed. Check Google Calendar before trying again." else "I couldn't reach Buddy. Please try again after opening the app.", { finish("Voice service unavailable.") })
@@ -265,6 +272,7 @@ internal class PublicVoiceSession(
     if (name == null) {
       speak("Use call followed by an exact saved contact name. Incoming calls use your phone app.", ::listen); return
     }
+    discardDraftOnNextRequest = false
     phase("voice-thinking")
     val request = ++generation
     Thread({
@@ -296,7 +304,7 @@ internal class PublicVoiceSession(
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
   private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?)
-  private fun ask(question: String): VoiceReply {
+  private fun ask(question: String, discardDraft: Boolean): VoiceReply {
     val conn = URL(grant.origin + "/api/locked-voice/answer").openConnection() as HttpsURLConnection
     try {
       synchronized(transportLock) {
@@ -311,7 +319,9 @@ internal class PublicVoiceSession(
       conn.setRequestProperty("Content-Type", "application/json")
       conn.setRequestProperty("Accept", "application/json")
       conn.doOutput = true
-      conn.outputStream.use { it.write(JSONObject().put("question", question).toString().toByteArray(Charsets.UTF_8)) }
+      val payload = JSONObject().put("question", question)
+      if (discardDraft) payload.put("discardDraft", true)
+      conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
       check(conn.responseCode == 200)
       val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
         val buffer = CharArray(4096)

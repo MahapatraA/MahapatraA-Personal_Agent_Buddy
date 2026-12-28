@@ -87,6 +87,64 @@ describe('locked tool execution', () => {
     expect((await f.ask('confirm event')).reply).toContain('No active');
     expect(f.createVoice).toHaveBeenCalledOnce();
   });
+  it('collects missing locked Calendar details locally across utterances and requires the exact preview confirmation', async () => {
+    const f = fixture();
+    expect((await f.ask('Schedule my interview')).reply).toContain('What date?');
+    expect((await f.ask('Tomorrow')).reply).toContain('exact start time');
+    expect((await f.ask('Ten am')).reply).toContain('How many minutes');
+    expect(f.previewVoice).not.toHaveBeenCalled();
+    expect(f.createVoice).not.toHaveBeenCalled();
+    expect(f.generate).not.toHaveBeenCalled();
+    const preview = await f.ask('Fifteen minutes before');
+    expect(preview).toMatchObject({ confirmationRequired: true, reply: expect.stringContaining('09:45') });
+    expect(f.previewVoice).toHaveBeenCalledExactlyOnceWith('owner',
+      'Schedule a calendar event called interview tomorrow at 10 am remind me 15 minutes before', zone, new Date(initial));
+    expect(f.createVoice).not.toHaveBeenCalled();
+    expect((await f.ask('confirm event')).alarm).toEqual({ eventId: 'abc123', start: Date.parse('2026-12-29T04:30:00Z'), at: Date.parse('2026-12-29T04:15:00Z') });
+    expect(f.createVoice).toHaveBeenCalledOnce();
+  });
+  it('bounds partial locked drafts by consent, timeout, cancellation, reset and independent session', async () => {
+    const disabled = fixture(false);
+    expect((await disabled.ask('Schedule interview')).reply).toContain('unlock');
+    expect(disabled.previewVoice).not.toHaveBeenCalled();
+    for (const interruption of ['cancel event', 'other', 'confirm event', 'expire', 'reset', 'revoke']) {
+      const f = fixture();
+      await f.ask('Schedule interview tomorrow at 10 am');
+      if (interruption === 'expire') f.advance(120_001);
+      else if (interruption === 'reset') await f.service.resetConversation(f.token);
+      else if (interruption === 'revoke') f.service.revoke(f.token);
+      else await f.ask(interruption);
+      if (interruption === 'revoke') await expect(f.ask('15 minutes before')).rejects.toMatchObject({ status: 401 });
+      else {
+        expect((await f.ask('15 minutes before')).confirmationRequired).toBeUndefined();
+        expect((await f.ask('confirm event')).reply).toContain('No active');
+      }
+      expect(f.previewVoice).not.toHaveBeenCalled();
+      expect(f.createVoice).not.toHaveBeenCalled();
+    }
+    const f = fixture();
+    await f.ask('Schedule interview tomorrow at 10 am');
+    const token = f.service.issue('other', 'family2', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar: true, web: true, timezone: zone } }).token;
+    expect((await f.service.answerResult(token, '15 minutes before')).confirmationRequired).toBeUndefined();
+    expect(f.previewVoice).not.toHaveBeenCalled();
+  });
+  it('discards server-side draft and preview after an intervening native-only utterance', async () => {
+    const f = fixture();
+    const app = express();
+    app.use(express.json()); app.use('/voice', createLockedVoiceRouter(f.service)); app.use(errorHandler);
+    const send = (question: string, discardDraft?: boolean) => request(app).post('/voice/answer')
+      .set('Authorization', 'Bearer ' + f.token).send({ question, ...(discardDraft === undefined ? {} : { discardDraft }) });
+    await send('Schedule interview tomorrow at 10 am').expect(200);
+    const discarded = await send('15 minutes before', true).expect(200);
+    expect(discarded.body.confirmationRequired).toBeUndefined();
+    expect(f.previewVoice).not.toHaveBeenCalled();
+    expect((await send(command).expect(200)).body.confirmationRequired).toBe(true);
+    expect((await send('confirm event', true).expect(200)).body.reply).toContain('No active');
+    expect(f.createVoice).not.toHaveBeenCalled();
+    // The flag clears old context, but a genuinely new full request still works.
+    expect((await send(command, true).expect(200)).body.confirmationRequired).toBe(true);
+    expect((await send('confirm event').expect(200)).body.alarm.eventId).toBe('abc123');
+  });
   it('invalidates confirmation with cancellation, another question, timeout, rearm or revocation', async () => {
     for (const interruption of ['cancel event', 'yes', 'other', 'expire', 'reset', 'logout']) {
       const f = fixture();
