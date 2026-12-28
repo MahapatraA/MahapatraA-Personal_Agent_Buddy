@@ -41,9 +41,12 @@ false activations, battery and temperature. Tap Stop and verify the system mic
 indicator disappears. Test unplugging in charging-only mode, signing out,
 expiry, Android permission denial, and a build without the model.
 
-If the offline recognizer fails during processing, Buddy tries Android's
-compatible offline recognizer when available. A startup timeout stops the
-session. Manual voice and text remain selectable. A successful wake still
-shows the existing unlock-first invitation. This milestone does not implement
-locked-screen command execution, automatic rearming after conversations,
-or physical-device certification. Continue using V1_DEVICE_ACCEPTANCE.md.
+If the offline recognizer fails during processing or stalls, F9 uses bounded
+retries and tries Android's compatible offline recognizer when available.
+A new capture cannot start until the cancelled Vosk worker actually releases
+its recorder. Failure to verify release disarms the session. Manual voice and
+text remain selectable; reopening Buddy may be necessary after a stuck native
+engine. A wake-only session still shows the unlock-first invitation. For the
+separately authorized public voice, automatic rearming and locked tools added
+after M32.1, see LOCKED_VOICE.md. Continue using V1_DEVICE_ACCEPTANCE.md;
+nothing here constitutes physical-device certification.

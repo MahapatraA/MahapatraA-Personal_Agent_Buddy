@@ -72,6 +72,48 @@ class HandsFreeWakePolicyTest {
     assertTrue(HandsFreeWakePolicy.retryDelay(4) > HandsFreeWakePolicy.retryDelay(1))
   }
 
+  @Test fun readyIdleWindowsDoNotDisarmAndResetTheFailureStreak() {
+    var failures = 4
+    repeat(20) {
+      failures = HandsFreeWakePolicy.nextFailures(failures, HandsFreeWakePolicy.windowTimedOut(true))
+      assertEquals(0, failures)
+      assertTrue(HandsFreeWakePolicy.leaseValid(100, 200, failures, false, false))
+    }
+    repeat(HandsFreeWakePolicy.MAX_FAILURES) {
+      failures = HandsFreeWakePolicy.nextFailures(failures, HandsFreeWakePolicy.windowTimedOut(false))
+    }
+    assertFalse(HandsFreeWakePolicy.leaseValid(100, 200, failures, false, false))
+  }
+
+  @Test fun attemptBudgetDoesNotInterruptTheFinalSuccessfulConversation() {
+    assertTrue(HandsFreeWakePolicy.leaseValid(100, 200, 0, true, true))
+    assertFalse(HandsFreeWakePolicy.canListen(100, 200, 180, 0, true, true))
+    assertFalse(HandsFreeWakePolicy.leaseValid(200, 200, 0, true, true))
+    assertFalse(HandsFreeWakePolicy.leaseValid(100, 200, 0, true, false))
+  }
+
+  @Test fun delayedRearmCannotCrossCancellationCallOrConversation() {
+    assertTrue(HandsFreeWakePolicy.scheduledAttempt(3, 3, false, false, false))
+    assertFalse(HandsFreeWakePolicy.scheduledAttempt(3, 4, false, false, false))
+    assertFalse(HandsFreeWakePolicy.scheduledAttempt(3, 3, true, false, false))
+    assertFalse(HandsFreeWakePolicy.scheduledAttempt(3, 3, false, true, false))
+    assertFalse(HandsFreeWakePolicy.scheduledAttempt(3, 3, false, false, true))
+  }
+
+  @Test fun offlineWorkerHoldsMicrophoneUntilActualRelease() {
+    val lease = OfflineWorkerLease()
+    val first = requireNotNull(lease.acquire())
+    assertTrue(lease.busy)
+    assertNull(lease.acquire())
+    lease.release(first)
+    val next = requireNotNull(lease.acquire())
+    lease.release(first)
+    assertTrue(lease.busy)
+    assertNull(lease.acquire())
+    lease.release(next)
+    assertFalse(lease.busy)
+  }
+
   @Test fun directVoiceEntryIsOneUseOwnerBoundAndUnlocked() {
     val lease = WakeVoiceEntryLease()
     lease.issue("alice", 100)

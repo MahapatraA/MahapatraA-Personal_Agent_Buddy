@@ -66,6 +66,7 @@ internal class PublicVoiceSession(
   private var generation = 0
   private var turns = 0
   private var misses = 0
+  private var captureFailures = 0
   private var confirmationPending = false
   private var discardDraftOnNextRequest = false
   private var pendingCall: LockedCallPolicy.Pending? = null
@@ -110,6 +111,7 @@ internal class PublicVoiceSession(
     main.postDelayed({ watch() }, 1000L)
   }
   private fun releaseMic() {
+    generation++ // Invalidate callbacks before cancellation can deliver an error.
     model?.cancel(); model = null
     val old = recognizer; recognizer = null
     runCatching { old?.cancel() }; runCatching { old?.destroy() }
@@ -138,6 +140,32 @@ internal class PublicVoiceSession(
       main.postDelayed({ if (live(g)) finish("Speech playback timed out.") }, 45_000L)
     } catch (_: Exception) { finish("Speech playback unavailable.") }
   }
+  private fun waitForMicRelease(g: Int, deadline: Long) {
+    if (!live(g)) return
+    if (!OfflineWakeEngine.busy) { listen(); return }
+    if (SystemClock.elapsedRealtime() >= deadline) {
+      finish("Microphone release not confirmed. Open Buddy to retry."); return
+    }
+    main.postDelayed({ waitForMicRelease(g, deadline) }, 200L)
+  }
+
+  private fun retryCapture(g: Int, fallback: Boolean = false) {
+    if (!live(g)) return
+    // A recognition failure is not confirmation; never carry a pending
+    // call or event approval across an interrupted capture.
+    pendingCall = null
+    confirmationPending = false
+    discardDraftOnNextRequest = true
+    if (fallback && HandsFreeWake.platformSupported(context)) useModel = false
+    releaseMic()
+    if (++captureFailures >= 3) {
+      endConversation("Offline command recognition repeatedly interrupted."); return
+    }
+    val retry = generation
+    phase("voice-starting")
+    main.postDelayed({ if (live(retry)) listen() }, HandsFreeWakePolicy.retryDelay(captureFailures))
+  }
+
   private fun listen() {
     if (!allowed() || closed) { finish("Public voice session ended."); return }
     if (turns >= PublicVoicePolicy.MAX_TURNS) {
@@ -146,30 +174,33 @@ internal class PublicVoiceSession(
     releaseMic()
     val g = ++generation
     phase("voice-starting")
+    if (OfflineWakeEngine.busy) {
+      waitForMicRelease(g, SystemClock.elapsedRealtime() + HandsFreeWakePolicy.MIC_RELEASE_WAIT_MS)
+      return
+    }
     if (useModel) {
-      val capture = OfflineWakeEngine(context, ready = { if (live(g)) phase("voice-listening") }, finished = {}, command = { transcript ->
+      val capture = OfflineWakeEngine(context, ready = { if (live(g)) phase("voice-listening") }, finished = {}, command = { transcript, failed ->
         if (live(g)) {
-          if (transcript.isNullOrBlank() && HandsFreeWake.platformSupported(context)) {
-            pendingCall = null
-            confirmationPending = false
-            discardDraftOnNextRequest = true
-            useModel = false
-            listen()
-          } else heard(g, transcript)
+          if (failed) retryCapture(g, fallback = true)
+          else heard(g, transcript)
         }
       })
       model = capture
-      capture.start()
-      main.postDelayed({ if (live(g)) finish("Offline command recognition timed out.") }, 35_000L)
+      if (!capture.start()) { retryCapture(g); return }
+      main.postDelayed({ if (live(g)) retryCapture(g, fallback = true) }, 35_000L)
       return
     }
     if (!HandsFreeWake.platformSupported(context)) { finish("Offline command recognition unavailable."); return }
     try {
       val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
       recognizer = engine
+      var ready = false
+      fun readyForSpeech() {
+        if (live(g)) { ready = true; phase("voice-listening") }
+      }
       engine.setRecognitionListener(object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { if (live(g)) phase("voice-listening") }
-        override fun onBeginningOfSpeech() {}
+        override fun onReadyForSpeech(params: Bundle?) { readyForSpeech() }
+        override fun onBeginningOfSpeech() { readyForSpeech() }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
@@ -177,8 +208,12 @@ internal class PublicVoiceSession(
         override fun onEvent(eventType: Int, params: Bundle?) {}
         override fun onError(error: Int) {
           if (!live(g)) return
-          if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) heard(g, null)
-          else finish("Offline command recognition error ($error).")
+          when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> heard(g, null)
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_AUDIO,
+            SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> retryCapture(g)
+            else -> finish("Offline command recognition error ($error).")
+          }
         }
         override fun onResults(results: Bundle?) {
           if (live(g)) heard(g, results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
@@ -190,13 +225,17 @@ internal class PublicVoiceSession(
         .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
-      main.postDelayed({ if (live(g)) heard(g, null) }, 15_000L)
-    } catch (_: Exception) { finish("Offline command recognition unavailable.") }
+      main.postDelayed({
+        if (live(g)) {
+          if (HandsFreeWakePolicy.windowTimedOut(ready)) retryCapture(g) else heard(g, null)
+        }
+      }, 15_000L)
+    } catch (_: Exception) { retryCapture(g) }
   }
   private fun heard(g: Int, transcript: String?) {
     if (!live(g)) return
     releaseMic()
-    generation++
+    captureFailures = 0
     val question = transcript?.trim().orEmpty()
     val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
     confirmationPending = false

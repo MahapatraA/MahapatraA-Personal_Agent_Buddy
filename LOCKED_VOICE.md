@@ -35,6 +35,11 @@ Explicit stop, expiry, app foreground return, account change, unplugging
 in charging-only mode or service failure disarms. Reset failure or exhausted
 quota also disarms. The wake engine does not interpret stop phrases while
 waiting for the wake word: use notification Stop or wake and say stop.
+F9: ready but silent recognition windows are ordinary listening, not failures.
+Transient startup/audio failures use bounded backoff and can use the Android
+on-device fallback; the prior Vosk worker must actually release its microphone
+before a new capture starts. Interrupted command capture invalidates pending
+call/event confirmation. No retry may outlive the original session or consent.
 No automatic restart after reboot, process death or removal from recents. Longer wake-only sessions and the existing unlock
 invitation remain available. Device OS restrictions can interrupt microphone
 recognition or playback; use manual voice/text if unavailable.
@@ -211,6 +216,11 @@ scope, stop the session and arm again without it.
 - Check expiry, server restart, logout and account switching. Verify old
   public capability cannot answer further questions or reach account APIs.
 
+- Leave Hey Buddy armed and silent for several minutes, then wake it. Verify
+  normal silence does not disarm the ready recognizer. Test unavailable/busy
+  recognizer and stop during retry. Confirm no overlapping microphone capture
+  or reactivation after Stop. Revoke microphone/notification permission in a
+  quiet listening window; verify the session ends.
 - Enable automatic rearm. End two conversations while locked, confirm wake
   listening resumes each time and the remaining duration continues to decrease.
   Ask a new question referring to the prior conversation; verify fresh context.
