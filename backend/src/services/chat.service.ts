@@ -1,6 +1,7 @@
 import { CommandRouter } from '../agents/commands';
 import { planRequest, planMarker, executeBatch } from '../agents/planner';
 import { resolveSemanticIntent } from '../agents/semantic-intent';
+import { classifyFreshness } from '../integrations/web-search/freshness';
 import { WebSearchService } from '../integrations/web-search/service';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
@@ -58,6 +59,14 @@ export class ChatService {
       plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
+      // Existing local, context and explicit search decisions win. A second,
+      // isolated classifier is only considered for unmatched public freshness cues.
+      if (plan.kind === 'chat') {
+        const web = await classifyFreshness(input.message, this.providerFactory,
+          () => emit({ kind: 'step', runId, step: 1 }),
+          usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
+        if (web) plan = { kind: 'single', command: web };
+      }
       const command = plan.kind === 'single' ? plan.command : null;
       if (plan.kind === 'clarify' || plan.kind === 'batch') {
         const content = plan.kind === 'clarify' ? plan.content : await executeBatch(plan.commands, (task, signal) => {
@@ -66,7 +75,7 @@ export class ChatService {
         }, input.signal);
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else if (command?.kind === 'web') {
-        // Public web search receives only this explicit query. No memory, private integrations,
+        // Public web search receives only the current user-authored public query. No memory, private integrations,
         // history, action proposals or credentials are supplied to the summarization model.
         const content = await this.web.answer(command.query, input.signal, e => {
           if (e.kind === 'search') emit({ kind: 'tool', runId, step: 1, tool: 'web_search', ok: e.ok });

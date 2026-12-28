@@ -93,3 +93,9 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 - For unmatched, short, personal-tool requests, classify the current user message with the configured AI provider. Strictly validate the result, ground supported date windows in user text, and dispatch only existing owner-scoped read operations. No model-selected writes, web search, jobs or credentials.
 - Add local career-focused inbox questions and priority digest paraphrases. Career matches use bounded keyword estimates, not verified sender or interview status.
 - Persist semantic read/clarification provenance with the completed run, exclude those turns from later model history and account for classification usage. Clarify on invalid output, timeout or unsupported filters.
+
+### F2 — Automatic search for current public information
+
+- Recognize public current-information questions in chat and opted-in locked voice, preserving deterministic local tools and approval gates.
+- For unmatched public freshness cues, use a bounded strict intent classification and the original user-authored query; never generate search strings from private history or model output. Keep existing evidence and source validation.
+- Cover live scores, weather, news, prices/rates, software releases and officeholders, and test private/mixed inputs, failure, cancellation, consent, provenance and replay.
