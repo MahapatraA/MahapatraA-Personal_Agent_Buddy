@@ -283,6 +283,12 @@ export class BuddyApi {
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
+  async issueLockedVoice() {
+    if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
+    const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(900) }),
+      '/api/locked-voice/lease', 'POST', { consent: true });
+    return { origin: this.base, token: lease.token };
+  }
   me() { return this.get(z.object({ user: accountSchema }), '/api/auth/me').then(r => r.user); }
   listConversations(offset = 0) { return this.get(conversationPage, '/api/conversations?limit=20&offset=' + offset); }
   createConversation(title?: string) { return this.get(conversationSchema, '/api/conversations', 'POST', title ? { title } : {}); }

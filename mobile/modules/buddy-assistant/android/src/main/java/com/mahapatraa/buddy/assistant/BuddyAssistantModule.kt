@@ -45,6 +45,9 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("armExtendedHandsFreeWake") { owner: String, chargingOnly: Boolean, language: String, minutes: Int, autoVoice: Boolean ->
       appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, autoVoice) } == true
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("armPublicVoiceWake") { owner: String, chargingOnly: Boolean, language: String, origin: String, token: String ->
+      appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language, PublicVoicePolicy.MINUTES, false, PublicVoiceGrant(origin, token)) } == true
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("resumeHandsFreeWake") { owner: String ->
       appContext.currentActivity?.let { HandsFreeWake.resume(it, owner) } == true
     }.runOnQueue(Queues.MAIN)

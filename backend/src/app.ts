@@ -8,6 +8,7 @@ import { healthRouter } from './routes/health.routes';
 import { authRouter } from './routes/auth.routes';
 import { notFoundHandler } from './middleware/notFound.middleware';
 import { createConversationRouter } from './routes/conversation.routes';
+import { createLockedVoiceRouter } from './routes/locked-voice.routes';
 import { createChatRouter } from './routes/chat.routes';
 import { ChatService } from './services/chat.service';
 import { createCalendarRouter } from './routes/calendar.routes';
@@ -43,6 +44,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/auth', authRouter);
   app.use('/api/conversations', createConversationRouter());
   app.use('/api/chat', createChatRouter(chatService));
+  app.use('/api/locked-voice', createLockedVoiceRouter());
   app.use('/api/integrations/calendar', createCalendarRouter(calendar));
   app.use('/api/integrations/google', createGoogleRouter(googleService, intelligence));
   app.use('/api/notifications', createNotificationRouter(notifications));

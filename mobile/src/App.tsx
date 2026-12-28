@@ -842,7 +842,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
-          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen owner={user.id} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen api={api} owner={user.id} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
             openChats={() => navigation.navigate('Conversations')}
             startChat={async () => {
               const account = entryAccount.current;
