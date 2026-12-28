@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -54,6 +55,7 @@ internal class PublicVoiceSession(
   private var turns = 0
   private var misses = 0
   private var confirmationPending = false
+  private var pendingCall: LockedCallPolicy.Pending? = null
   private var tts: TextToSpeech? = null
   private var recognizer: SpeechRecognizer? = null
   private var model: OfflineWakeEngine? = null
@@ -134,6 +136,8 @@ internal class PublicVoiceSession(
       val capture = OfflineWakeEngine(context, ready = { if (live(g)) phase("voice-listening") }, finished = {}, command = { transcript ->
         if (live(g)) {
           if (transcript.isNullOrBlank() && HandsFreeWake.platformSupported(context)) {
+            pendingCall = null
+            confirmationPending = false
             useModel = false
             listen()
           } else heard(g, transcript)
@@ -181,6 +185,8 @@ internal class PublicVoiceSession(
     val question = transcript?.trim().orEmpty()
     val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
     confirmationPending = false
+    val priorCall = pendingCall
+    pendingCall = null
     if (question.isEmpty() || question.length > 350) {
       if (++misses >= 2) endConversation("No speech detected. Public voice ended.")
       else speak("I didn't catch that. Try again.", ::listen)
@@ -193,6 +199,12 @@ internal class PublicVoiceSession(
       PublicVoicePolicy.SpokenEnd.NONE -> {}
     }
     turns++
+    if (priorCall != null && LockedCallPolicy.cancels(question)) {
+      speak("Call cancelled.", ::listen); return
+    }
+    if (LockedCallPolicy.handles(question)) {
+      handleCall(question, priorCall); return
+    }
     val calendarAllowed = PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.CALENDAR)
     if (PublicVoicePolicy.confirmsEvent(question) && (!calendarAllowed || !confirmed)) {
       speak("No active event confirmation. Ask me to schedule the event again.", ::listen)
@@ -227,6 +239,42 @@ internal class PublicVoiceSession(
       }
     }, "BuddyPublicVoiceRequest").start()
     main.postDelayed({ if (live(request)) finish("Voice request timed out. Check Calendar before retrying a confirmed event.") }, 45_000L)
+  }
+  private fun handleCall(question: String, prior: LockedCallPolicy.Pending?) {
+    if (!PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.CALL) || !LockedCall.ready(context)) {
+      speak("Locked phone calls are not authorized or available. Unlock Buddy to use your phone.", ::listen); return
+    }
+    val confirming = LockedCallPolicy.confirms(question)
+    val name = if (confirming) prior?.contact?.name else LockedCallPolicy.contact(question)
+    if (confirming && (prior == null || SystemClock.elapsedRealtime() >= prior.expires)) {
+      speak("No active call confirmation. Ask me to call the contact again.", ::listen); return
+    }
+    if (name == null) {
+      speak("Use call followed by an exact saved contact name. Incoming calls use your phone app.", ::listen); return
+    }
+    phase("voice-thinking")
+    val request = ++generation
+    Thread({
+      val contact = runCatching { LockedCall.resolve(context, name) }.getOrNull()
+      main.post {
+        if (!live(request)) return@post
+        if (contact == null) {
+          speak("No single callable saved contact matched. Unlock to choose a number.", ::listen)
+        } else if (confirming) {
+          if (!LockedCallPolicy.mayConfirm(prior, question, SystemClock.elapsedRealtime(), LockedCall.ready(context), contact)) {
+            speak("Call confirmation expired or contact changed. Ask again.", ::listen)
+          } else {
+            // No further microphone capture, AI request or auto-rearm after dialing.
+            val accepted = LockedCall.place(context, contact)
+            finish(if (accepted) "Call requested through Android. Wake listening stopped." else "Android could not request the call. Wake listening stopped.")
+          }
+        } else {
+          pendingCall = LockedCallPolicy.Pending(contact, SystemClock.elapsedRealtime() + LockedCallPolicy.CONFIRM_MS)
+          speak("Call $name, number ending in ${contact.number.takeLast(4).toList().joinToString(" ")}? Say confirm call or cancel call.", ::listen)
+        }
+      }
+    }, "BuddyLockedContactLookup").start()
+    main.postDelayed({ if (live(request)) finish("Contact lookup timed out. No call requested.") }, 8_000L)
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
   private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?)
@@ -318,6 +366,7 @@ internal class PublicVoiceSession(
   fun close(revoke: Boolean = true) {
     if (closed) return
     closed = true; generation++
+    pendingCall = null
     cancelled = true
     main.removeCallbacksAndMessages(null)
     releaseMic()

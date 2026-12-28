@@ -37,7 +37,8 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.mayScheduleAlarm(1, true, true))
     assertFalse(PublicVoicePolicy.mayScheduleAlarm(2, false, true))
     assertFalse(PublicVoicePolicy.mayScheduleAlarm(3, true, false))
-    assertFalse(PublicVoicePolicy.mayScheduleAlarm(7, true, true))
+    assertTrue(PublicVoicePolicy.mayScheduleAlarm(7, true, true))
+    assertFalse(PublicVoicePolicy.mayScheduleAlarm(8, true, true))
   }
 
   @Test fun exactStopAndPrivateCommandGate() {

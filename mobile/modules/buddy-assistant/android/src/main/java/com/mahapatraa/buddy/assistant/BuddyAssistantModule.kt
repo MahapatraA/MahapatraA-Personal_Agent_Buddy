@@ -57,7 +57,8 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("armToolVoiceWake") { owner: String, chargingOnly: Boolean, language: String, origin: String, token: String, minutes: Int, autoRearm: Boolean, scopes: Int ->
       val grant = PublicVoiceGrant(origin, token, scopes)
       val armed = appContext.currentActivity?.let {
-        PublicVoicePolicy.validScopes(scopes) && (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALENDAR) || EventAlarm.voiceReady(it, owner)) &&
+        PublicVoicePolicy.validScopes(scopes) && (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL) || LockedCall.ready(it)) &&
+          (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALENDAR) || EventAlarm.voiceReady(it, owner)) &&
           HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, false, grant, autoRearm)
       } == true
       if (!armed) grant.revokeAsync()

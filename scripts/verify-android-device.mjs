@@ -11,8 +11,8 @@ const PACKAGE = 'com.mahapatraa.buddy';
 const ASSISTANT = PACKAGE + '.assistant.';
 const PHONE = PACKAGE + '.telephony.';
 const requireThat = (condition, message) => { if (!condition) throw new Error(message); };
-const forbiddenPermissions = ['CALL_PHONE', 'READ_PHONE_STATE', 'ANSWER_PHONE_CALLS', 'READ_CALL_LOG', 'WRITE_CALL_LOG', 'USE_EXACT_ALARM'];
-const requiredPermissions = ['RECORD_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'];
+const forbiddenPermissions = ['ANSWER_PHONE_CALLS', 'READ_CALL_LOG', 'WRITE_CALL_LOG', 'USE_EXACT_ALARM'];
+const requiredPermissions = ['CALL_PHONE', 'READ_PHONE_STATE', 'READ_CONTACTS', 'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'];
 
 export function inspectBadging(raw, expectedVersion) {
   const pkg = raw.match(/^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m);

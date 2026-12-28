@@ -1,4 +1,4 @@
-# M32.2–M32.4 — Optional locked-screen voice and authorized tools
+# M32.2–M32.5 — Optional locked-screen voice and authorized tools
 
 ## Try on an Android device
 
@@ -64,7 +64,7 @@ has no tool access, regardless of what a transcript requests.
 
 ## M32.4: optional locked tools
 
-Both switches are off unless explicitly selected while unlocked before arming.
+All tool switches are off unless explicitly selected while unlocked before arming.
 Anyone within microphone range can activate public voice or speak the exact
 confirmation; voice recognition is not speaker authentication. Only enable
 Calendar in an environment where this risk is acceptable. To turn off either
@@ -108,11 +108,52 @@ scope, stop the session and arm again without it.
   Buddy reports that Calendar creation succeeded but the alarm was not set.
   Created alarms continue after the wake session ends. If you edit or remove
   the event in Google Calendar, update/cancel the local alarm in Buddy.
-- Standalone alarm commands, Gmail, existing Calendar reads, phone calls,
+- Standalone alarm commands, Gmail, existing Calendar reads,
   other account data, memory and unrestricted tool execution remain
   unlock-first. No new credentials are issued during rearm.
 
+## M32.5: optional locked outgoing calls
+
+- While unlocked, open Hands-free assistant, turn on Locked public voice and
+  **Locked phone calls**, then arm. Android requests Contacts, Phone (direct
+  calling) and phone-state access only for this optional scope. Decline or
+  turn this scope off to retain manual chat and other voice tools.
+- Lock the device, say "Hey Buddy" by itself, wait for the greeting, then say
+  "Call Maa" (the exact name saved in Contacts). Buddy asks for confirmation
+  with the last four digits. Say **confirm call** within 60 seconds, or
+  **cancel call**. Silence, any intervening command, expiry, account change,
+  permission loss or stopping the wake session invalidates the preview.
+- Only a single distinct eligible saved number is accepted. Multiple numbers,
+  partial matches, raw spoken numbers, emergency numbers, short codes and
+  special dialing syntax are rejected. The contact is resolved again at
+  confirmation; a changed number or lost permission invalidates the request.
+  Contact lookup, confirmation and dialing do not use the LLM, server, chat
+  history or notifications. The existing HTTPS public-voice lease is required
+  to arm; its server-side scopes do not include local phone calls.
+- Android Telecom handles the confirmed outgoing request and retains control
+  of the existing Phone app, SIM choice, lock screen, carrier and call UI.
+  Buddy does not promise that a submitted call connected. The wake microphone
+  session stops after a call request (including failed submission), and when
+  an active/ringing call is detected with phone-state permission. Arm again
+  manually after the call. No automatic callback, retry, or redial.
+- This mode is not speaker authentication: anyone nearby can request and
+  confirm a call. Carrier charges may apply; enable only in a trusted setting.
+  Use the system Phone app for emergencies. Incoming answer/reject remains
+  limited to the separately enabled debug-only default-dialer preview until
+  it passes physical-device acceptance. Do not change the default Phone app
+  just to use outgoing locked calls.
+
 ## Acceptance tests (pending on physical device)
+
+- With a consenting test contact and Android Phone app unchanged, verify
+  permission denial, wake while locked, exact name, confirmation, cancellation,
+  expiry, changed contacts, multiple numbers, no match, and a successful
+  outgoing call request. Do not make emergency or premium-number test calls.
+- Verify no contact or call confirmation reaches backend logs or requests,
+  and that a ringing/active call stops the wake microphone when phone-state
+  permission is granted. Confirm ordinary chat still works with all call
+  permissions denied and call scope off.
+
 
 - Verify greeting, two follow-up turns, and no self-trigger from TTS on locked
   screen and with screen on. Repeat with offline wake model and Android
