@@ -57,6 +57,12 @@ function gmail(text: string): LocalCommand | null {
 }
 
 export function naturalReadIntent(text: string): LocalCommand | null {
+  // A narrow local career digest answers common recruiter/interview questions
+  // without claiming sender verification or exposing unrelated highlights.
+  const career = /^(?:(?:any|are there any|have I got any|do I have any) (?:recruiter|recruitment|interview|hiring|job) emails?|did any recruiters? email me|have any recruiters? emailed me)(?: (today|in the last 24 hours))?$/i.exec(text);
+  if (career) return { kind: 'gmail', scope: career[1]?.toLowerCase() === 'today' ? 'today' : 'recent', focus: 'career' };
+  const important = /^(?:anything important|any important emails?|is there anything important) in my (?:inbox|gmail|mailbox)(?: (today))?$/i.exec(text);
+  if (important) return { kind: 'gmail', scope: important[1] ? 'today' : 'recent' };
   const mail = gmail(text);
   if (mail) return mail;
   const inboxQuestion = /^(?:tell me )?(?:what(?:'s| is) new (?:in|with) my (?:gmail|inbox|emails?)|(?:what|which) (?:new )?(?:emails?|mails?) (?:have I (?:got|received)|did I (?:get|receive)|I (?:got|received)))(?: (today|in the last 24 hours))?$/i.exec(text);

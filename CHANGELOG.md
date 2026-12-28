@@ -86,3 +86,10 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 - Independent optional charging-screen lease (foreground + unlocked + plugged, 15-minute bound, native teardown on power/lock/background), preserves M30.3/M30.4 consent and limits.
 - Keyboard and manual voice fallbacks for unsupported devices, default-assistant revocation and tile removal guidance, native compile/manifest CI and lease tests.
 - No always-on locked-screen keyword recognition, no background microphone service, and no new backend credentials. Native compile and physical device/OEM behavior remain to be verified.
+
+### F1 — Validated semantic intent routing
+
+- Preserve deterministic commands, contextual follow-ups, specific clarifications and existing approval gates.
+- For unmatched, short, personal-tool requests, classify the current user message with the configured AI provider. Strictly validate the result, ground supported date windows in user text, and dispatch only existing owner-scoped read operations. No model-selected writes, web search, jobs or credentials.
+- Add local career-focused inbox questions and priority digest paraphrases. Career matches use bounded keyword estimates, not verified sender or interview status.
+- Persist semantic read/clarification provenance with the completed run, exclude those turns from later model history and account for classification usage. Clarify on invalid output, timeout or unsupported filters.

@@ -278,6 +278,49 @@ describe('M5 chat and conversations', () => {
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Could you catch me up on my inbox please');
   });
 
+  it('classifies an unmatched fresh request once, persists private provenance and excludes the result from subsequent chat', async () => {
+    const generate = vi.fn<AIProvider['generate']>()
+      .mockResolvedValueOnce({ content: '{"intent":"gmail_digest"}', toolCalls: [], usage: { inputTokens: 30, outputTokens: 4 } })
+      .mockResolvedValue(final);
+    const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
+    const digest = { summarize: vi.fn().mockResolvedValue({ from: '2031-01-01T00:00:00Z', to: '2031-01-02T00:00:00Z', scanned: 1, complete: true,
+      counts: { career: 1, action: 0, security: 0, finance: 0, updates: 0, other: 0 },
+      highlights: [{ category: 'career', subject: 'Private semantic message', excerpt: 'Confidential semantic excerpt', actionCue: true }] }) };
+    const app = createApp(new ChatService(() => ({ generate }), new CommandRouter({ gmail, digest })));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
+    const data = { ...payload(id, 'Have any emails landed today?'), deviceTimezone: 'Asia/Kolkata', allowActions: true };
+    await request(app).post('/api/chat').set('Authorization', b.auth).send(data).expect(404);
+    expect(generate).not.toHaveBeenCalled();
+    const response = await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200);
+    expect(response.body.run).toMatchObject({ localCommand: 'gmail', providerCalls: 1, toolCalls: 1, inputTokens: 30, outputTokens: 4 });
+    expect(response.body.message.content).toContain('Private semantic message');
+    expect(digest.summarize.mock.calls[0][0]).toBe(a.userId);
+    expect(generate.mock.calls[0][0].tools).toEqual([]);
+    expect(generate.mock.calls[0][0].messages).toHaveLength(2);
+    expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential semantic excerpt');
+    const replay = await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200);
+    expect(replay.body.replayed).toBe(true);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(digest.summarize).toHaveBeenCalledOnce();
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(generate.mock.calls[1][0].messages)).not.toContain('Have any emails landed today');
+    expect(JSON.stringify(generate.mock.calls[1][0].messages)).not.toContain('Confidential semantic excerpt');
+  });
+
+  it('does not execute a model-selected write or mismatched domain even with actions enabled', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue({ content: '{"intent":"calendar_create"}', toolCalls: [] });
+    const router = new CommandRouter();
+    const dispatch = vi.spyOn(router, 'execute');
+    const app = createApp(new ChatService(() => ({ generate }), router));
+    const a = await account(app), id = await conversation(app, a.auth);
+    const response = await request(app).post('/api/chat').set('Authorization', a.auth)
+      .send({ ...payload(id, 'Have any emails landed today?'), allowActions: true }).expect(200);
+    expect(response.body.run).toMatchObject({ localCommand: 'agent', providerCalls: 1, toolCalls: 0 });
+    expect(response.body.message.content).toContain('Nothing was run');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('persists ordered turns, usage and bounded history; paginates and replays without model calls', async () => {
     const { app, generate } = mockApp();
     const { auth } = await account(app);

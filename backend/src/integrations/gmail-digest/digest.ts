@@ -54,3 +54,15 @@ export function formatDigest(digest: GmailDigest): string {
     'Check the original emails before acting. No content was sent to an AI provider.'
   ].join('\n');
 }
+
+/** A local topic estimate over the bounded scan, not a sender search. */
+export function formatCareerDigest(digest: GmailDigest): string {
+  const career = digest.highlights.filter(item => item.category === 'career');
+  return [
+    'Possible career-related emails: ' + digest.counts.career + ' of ' + digest.scanned + ' reviewed (local keyword estimates, not verified recruiter identities or interview status).',
+    ...(digest.complete ? [] : ['Partial scan: additional messages may exist or a page was unavailable.']),
+    ...career.map(item => '- ' + item.subject + (item.excerpt ? ' — ' + item.excerpt : '')),
+    ...(digest.counts.career > career.length ? ['Some matching highlights were omitted by the digest limit.'] : []),
+    'Check the original emails before acting. No email content was sent to an AI provider.'
+  ].join('\n');
+}

@@ -39,6 +39,21 @@ describe('explicit local commands', () => {
     expect(f.digest.summarize).toHaveBeenCalledWith(userId, { from: new Date(0), to: now, unreadOnly: false, limit: 5, latest: true }, expect.any(AbortSignal));
     expect(reply).toContain('Up to 5 messages in Gmail result order');
   });
+  it('shows only career-related highlights and discloses bounded keyword estimates', async () => {
+    const f = fixture();
+    f.digest.summarize.mockResolvedValue({ from: now.toISOString(), to: now.toISOString(), scanned: 3, complete: false,
+      counts: { career: 2, action: 0, security: 0, finance: 1, updates: 0, other: 0 },
+      highlights: [{ category: 'career', subject: 'Interview invitation', excerpt: 'Please confirm', actionCue: true },
+        { category: 'finance', subject: 'Private bank statement', excerpt: 'Sensitive', actionCue: false }] });
+    const reply = await f.router.execute({ kind: 'gmail', scope: 'today', focus: 'career' }, userId);
+    expect(reply).toContain('Possible career-related emails: 2 of 3');
+    expect(reply).toContain('not verified recruiter identities');
+    expect(reply).toContain('Partial scan');
+    expect(reply).toContain('Some matching highlights were omitted');
+    expect(reply).toContain('Interview invitation');
+    expect(reply).not.toContain('Private bank statement');
+    expect(f.digest.summarize.mock.calls[0][0]).toBe(userId);
+  });
   it('does not run tools for quoted, mixed, or indirect instructions', () => {
     for (const text of ['Explain how to search jobs', 'Summarise my emails and send them', '"show my calendar"', 'Find backend jobs in India and then apply', 'Search jobs for https://evil.example', 'Remember my calendar', 'x'.repeat(351)]) {
       expect(classifyCommand(text), text).toBeNull();
