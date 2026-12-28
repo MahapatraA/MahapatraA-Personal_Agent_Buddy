@@ -9,8 +9,8 @@ describe('natural spoken/typed routing regression corpus', () => {
     ['Sum up my emails I received today', { kind: 'gmail', scope: 'today' }],
     ['Recap the last 24 hours of my emails', { kind: 'gmail', scope: 'recent' }],
     ['Did any recruiter email me today?', { kind: 'gmail', scope: 'today', focus: 'career' }],
-    ['Any interview emails today?', { kind: 'gmail', scope: 'today', focus: 'career' }],
-    ['Anything important in my inbox?', { kind: 'gmail', scope: 'recent' }],
+    ['Any interview emails today?', { kind: 'gmail', scope: 'today', focus: 'interview' }],
+    ['Anything important in my inbox?', { kind: 'gmail', scope: 'recent', focus: 'important' }],
     ['Summerise gmail', { kind: 'gmail', scope: 'recent' }],
     ['Buddy, summarise my latest gmails', { kind: 'gmail', scope: 'recent' }],
     ['Could you please give me a quick summary of my inbox?', { kind: 'gmail', scope: 'recent' }],
@@ -39,7 +39,7 @@ describe('natural spoken/typed routing regression corpus', () => {
   });
 
   it.each([
-    'Summarize my emails from yesterday', 'Summarize my last 50 emails',
+    'Summarize my last 50 emails',
     'Summarize my last constructor emails', 'Summarize my last five unread emails', 'Check my emails from Alice',
     'Show my calendar this week', 'Find developer jobs at Google', 'Find backend jobs in India posted today',
     'Find software developer positions on LinkedIn', 'Catch me up on my emails and apply to those jobs',

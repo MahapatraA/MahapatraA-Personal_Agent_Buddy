@@ -18,7 +18,12 @@ export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'a
     else if (item.sourceStatus === 'unavailable') sections.push('Gmail was unavailable.');
     else if (item.gmailDigest) {
       sections.push('Inbox: ' + item.gmailDigest.scanned + ' messages reviewed. ' + Object.entries(item.gmailDigest.counts).filter(([, n]) => n > 0).map(([k,n]) => n + ' ' + k).join(', ') + '.');
-      for (const h of item.gmailDigest.highlights.slice(0,5)) sections.push((h.actionCue ? 'Possible action: ' : '') + clean(h.subject) + '. ' + clean(h.excerpt,220));
+      if (item.gmailDigest.actionCount) sections.push(item.gmailDigest.actionCount + (item.gmailDigest.actionCount === 1 ? ' message mentions a possible action.' : ' messages mention possible actions.'));
+      for (const h of item.gmailDigest.highlights.slice(0,5)) {
+        sections.push((h.actionCue ? 'Possible action: ' : '') + clean(h.subject) + '. ' + clean(h.excerpt,220));
+        const timing = h.actions?.find(action => action.timing)?.timing;
+        if (timing) sections.push('Email mentions ' + clean(timing) + '. Verify in Gmail.');
+      }
       if (!item.gmailDigest.complete || item.gmailDigest.highlights.length > 5) sections.push('This is a partial spoken summary. Check the written briefing.');
     } else {
       sections.push(item.emails.length ? 'Matching email subjects: ' + item.emails.map(m => clean(m.subject || 'No subject')).join('. ') + '.' : 'No matching emails.');

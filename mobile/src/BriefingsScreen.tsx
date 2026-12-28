@@ -194,10 +194,15 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
       {item.sourceStatus === 'not_requested' ? null : item.sourceStatus === 'unavailable' ? <Text>Gmail unavailable for this briefing.</Text> : item.gmailDigest ? <View>
         <Text style={styles.subject}>Inbox digest · {item.gmailDigest.scanned} reviewed</Text>
         <Text>{Object.entries(item.gmailDigest.counts).filter(([, count]) => count > 0).map(([category, count]) => category + ': ' + count).join(' · ') || 'No messages returned.'}</Text>
+        {!!item.gmailDigest.actionCount && <Text>{item.gmailDigest.actionCount} messages contain possible action requests.</Text>}
         {!item.gmailDigest.complete && <Text>Partial scan; more messages may exist or a page was unavailable.</Text>}
         {item.gmailDigest.highlights.map((highlight, index) => <View key={index} style={{ marginTop: 8 }}>
           <Text selectable style={styles.subject}>{highlight.actionCue ? 'Possible action: ' : ''}{highlight.subject}</Text>
           {!!highlight.excerpt && <Text selectable>{highlight.excerpt}</Text>}
+          {highlight.actions?.map(action => <View key={action.kind}>
+            <Text selectable>Possible {action.kind}: {action.evidence}</Text>
+            {!!action.timing && <Text selectable>Timing mentioned: {action.timing} (verify in Gmail)</Text>}
+          </View>)}
         </View>)}
         {item.gmailDigest.scanned > item.gmailDigest.highlights.length && <Text>Showing {item.gmailDigest.highlights.length} highlights.</Text>}
         <Text>Local keyword estimates. Check original emails before acting.</Text>

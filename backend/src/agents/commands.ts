@@ -1,5 +1,6 @@
+import type { GmailFocus, GmailFilters, GmailPeriod } from '../integrations/gmail-digest/filters';
 import { GmailDigestService } from '../integrations/gmail-digest/service';
-import { classifyDigestMessage, formatDigest, formatCareerDigest } from '../integrations/gmail-digest/digest';
+import { classifyDigestMessage, formatDigest, formatFocusedDigest } from '../integrations/gmail-digest/digest';
 import { localDayStart, localDate, nextRun, validTimezone } from '../briefings/schedule';
 import { CalendarService } from '../integrations/calendar/service';
 import { GoogleService } from '../integrations/google/service';
@@ -20,7 +21,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: 'career' } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -157,16 +158,24 @@ export class CommandRouter {
             if (!status.configured) return 'Gmail is not configured on the backend. Open Gmail in Tools to check setup.';
             if (!status.connected) return 'Connect your chosen Gmail account in Tools first. No emails were accessed.';
             if (!command.scope) return 'Gmail is connected. Say “summarise my recent emails” to request a private inbox digest, or open Gmail. No email contents were accessed or shared.';
-            const to = now();
+            const instant = now();
             const today = command.scope === 'today' || command.scope === 'unreadToday';
             const unread = command.scope === 'unread' || command.scope === 'unreadToday';
-            const timezone = today ? await commandZone() : 'UTC';
-            const latest = !!command.limit && !today && !command.withinRecent;
-            const from = latest ? new Date(0) : today ? localDayStart(timezone, to) : new Date(to.getTime() - 86400000);
+            const timezone = today || command.period === 'yesterday' ? await commandZone() : 'UTC';
+            const latest = !!command.limit && !today && !command.withinRecent && !command.period;
+            const to = command.period === 'yesterday' ? localDayStart(timezone, instant) : instant;
+            const from = latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
+              today ? localDayStart(timezone, to) : new Date(+to - (command.period === 'week' ? 7 : 1) * 86400000);
             signal.throwIfAborted();
-            const summary = await digest.summarize(userId, { from, to, unreadOnly: unread, ...(command.limit ? { limit: command.limit, ...(latest ? { latest: true } : {}) } : {}) }, signal);
-            const label = latest ? 'Inbox (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' : unread ? 'Unread inbox, last 24 hours' : 'Inbox, last 24 hours';
-            return (command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + '\n' + (command.focus === 'career' ? formatCareerDigest(summary) : formatDigest(summary));
+            const summary = await digest.summarize(userId, { from, to, unreadOnly: unread,
+              ...(command.limit ? { limit: command.limit, ...(latest ? { latest: true } : {}) } : {}),
+              ...(command.period === 'week' ? { periodDays: 7 as const } : {}),
+              ...(command.filters ? { filters: command.filters } : {}), ...(command.focus ? { focus: command.focus } : {}) }, signal);
+            const label = latest ? 'Inbox (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' :
+              (unread ? 'Unread inbox, ' : 'Inbox, ') + (command.period === 'yesterday' ? 'yesterday (' + timezone + ')' : command.period === 'week' ? 'last 7 days' : 'last 24 hours');
+            const filterLabel = command.filters ? ' · ' + [command.filters.sender ? 'From ' + command.filters.sender : '', command.filters.subject ? 'Subject contains “' + command.filters.subject + '”' : ''].filter(Boolean).join(' · ') : '';
+            return (command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + filterLabel + '\n' +
+              (command.focus ? formatFocusedDigest(summary, command.focus) : formatDigest(summary));
           }
           case 'calendar': {
             const status = await calendar.status(userId);

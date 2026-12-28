@@ -1,3 +1,4 @@
+import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
 import type { LocalCommand } from './commands';
 import { parseJobFields } from '../monitoring/command';
 
@@ -57,6 +58,8 @@ function gmail(text: string): LocalCommand | null {
 }
 
 export function naturalReadIntent(text: string): LocalCommand | null {
+  const filtered = filteredGmailIntent(text);
+  if (filtered) return filtered;
   // A narrow local career digest answers common recruiter/interview questions
   // without claiming sender verification or exposing unrelated highlights.
   const career = /^(?:(?:any|are there any|have I got any|do I have any) (?:recruiter|recruitment|interview|hiring|job) emails?|did any recruiters? email me|have any recruiters? emailed me)(?: (today|in the last 24 hours))?$/i.exec(text);
@@ -95,7 +98,7 @@ export function unsupportedReadIntent(text: string): string | null {
   // Keep general educational questions in chat; mark private/specific tool
   // requests as clarifications so they are not fed into the ordinary LLM.
   if (/\b(?:my|the|today'?s|unread|recent|latest|all)\b.*\b(?:gmail|gmails|emails?|inbox|mails?)\b|\b(?:summari[sz]e|summeri[sz]e|sum up|recap|catch me up on)\s+(?:gmail|gmails|emails?|inbox)\b/i.test(text))
-    return 'Which inbox messages should I summarize? Try today, unread, the last 24 hours, or the latest 1–25 emails. I haven’t accessed your email.';
+    return 'Which inbox messages should I summarize? Try today, yesterday, the last seven days, unread, the latest 1–25 emails, a sender’s full email address, a subject phrase, or emails needing a reply. I haven’t accessed your email.';
   if (/\bmy\s+(?:calendar|schedule|agenda|meetings|appointments|events)\b|\b(?:calendar|schedule|agenda|meetings|appointments|events)\b.*\bthis week$/i.test(text))
     return 'Which calendar window would you like: today, tomorrow or the next seven days? No events were read.';
   if (/^(?:find|search|look for|show|give me|list|help me find|I(?:'m| am) looking for)\b.*\b(?:jobs?|openings?|vacancies|positions|roles)\b/i.test(text))

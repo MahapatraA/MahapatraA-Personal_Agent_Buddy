@@ -104,3 +104,8 @@ Version remains RC.1 until the required acceptance checks and maintainer release
 
 - Collect Calendar event fields from sequential explicit user turns, with local clarification, cancellation, stale-context isolation and relative-date rollover checks. Final chat proposals and locked-screen preview confirmations retain the existing permission boundaries.
 - Restore validated semantic read/web context without a second classifier call; refine Gmail counts without expanding the selected time window. Added regression coverage for multi-turn slots, permission, idempotency, owner isolation, ambiguous inputs and locked lease expiry.
+
+### F4 — Gmail intelligence
+- Add bounded inbox sender/subject filters, yesterday/rolling seven-day windows, and action, deadline, reply, interview, assessment, offer, finance and importance focus.
+- Preserve filters in contextual refinements, validate Gmail candidates locally, and extract literal action/timing evidence before ranking highlights.
+- Surface action cues in written and spoken opted-in briefings without new OAuth scopes, model disclosure, or automatic writes.

@@ -2,6 +2,7 @@ import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
 import { commandText, naturalReadIntent } from './natural-intent';
+import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
 import { orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
 import { recoverSemanticRead } from './semantic-intent';
 import { freshnessCandidate, publicQuery } from '../integrations/web-search/command';
@@ -92,6 +93,22 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
     // Limit refinements must preserve the prior date and unread scope.
     return single({ ...prior, limit: parsed.limit, ...(prior.limit && !prior.withinRecent ? {} : { withinRecent: true }) });
   }
+  // Refine only an established inbox request, not arbitrary chat or another
+  // account. A filter is replaced only when the user explicitly names it.
+  const mailRefinement = /^(?:only |just |what about |how about )?(from [^ ]+|(?:with )?subject(?: containing)? .+|(?:emails? )?(?:that )?(?:need|requiring) (?:a )?(?:reply|response|confirmation|action)|(?:with |mentioning )deadlines?|(?:interview|assessment|job offer|career|important|actionable|financial) (?:emails?|ones)|yesterday|(?:the )?(?:last|past) (?:7|seven) days)$/i.exec(text);
+  if (mailRefinement && direct.kind !== 'single') {
+    const detail = mailRefinement[1].replace(/^subject/i, 'with subject').replace(/^emails? /i, '').replace(/ (?:emails?|ones)$/i, '');
+    const topic = /^(?:interview|assessment|job offer|career|important|actionable|financial)$/i.test(detail);
+    const parsed = filteredGmailIntent(topic ? 'Show my ' + detail + ' emails' : 'Show my emails ' + detail);
+    if (prior?.kind === 'gmail' && prior.scope && parsed) {
+      const unread = prior.scope === 'unread' || prior.scope === 'unreadToday';
+      if (parsed.period) return single({ ...prior, scope: unread ? 'unread' : 'recent', period: parsed.period,
+        ...(prior.limit ? { withinRecent: true } : {}) });
+      return single({ ...prior, ...(parsed.focus ? { focus: parsed.focus } : {}),
+        ...(parsed.filters ? { filters: { ...prior.filters, ...parsed.filters } } : {}) });
+    }
+    if (prior?.kind === 'gmail' || precedingLocal || parsed?.focus || parsed?.filters) return missing();
+  }
   const days = /^(?:(?:what|how) about |(?:show (?:me )?)?only )?(today|tomorrow)$/i.exec(text);
   const unread = /^(?:(?:show )?(?:only|just) (?:show )?(?:the )?unread(?: (?:ones|emails?|messages))?|(?:what|how) about (?:the )?unread(?: (?:ones|emails?|messages))?)$/i.test(text);
   const recent = /^(?:what about |show (?:me )?)?(?:the )?last 24 hours$/i.test(text);
@@ -101,7 +118,10 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
       const today = !recent && (!!days || prior.scope === 'today' || prior.scope === 'unreadToday');
       const onlyUnread = unread || prior.scope === 'unread' || prior.scope === 'unreadToday';
       if (prior.limit && !today && !prior.withinRecent && (onlyUnread || recent)) return missing();
-      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit, ...(prior.withinRecent || recent ? { withinRecent: true } : {}) } : {}), ...(prior.focus ? { focus: prior.focus } : {}) });
+      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent',
+        ...(prior.limit ? { limit: prior.limit, ...(prior.withinRecent || recent ? { withinRecent: true } : {}) } : {}),
+        ...(prior.focus ? { focus: prior.focus } : {}), ...(prior.filters ? { filters: prior.filters } : {}),
+        ...(!today && !recent && prior.period ? { period: prior.period } : {}) });
     }
     if (prior?.kind === 'calendar' && !prior.eventRequest && !prior.draftTitle && days)
       return single({ kind: 'calendar', window: days[1].toLowerCase() as 'today' | 'tomorrow' });

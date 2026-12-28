@@ -5,6 +5,7 @@ import { inArray, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
+import { GmailDigestService } from '../../src/integrations/gmail-digest/service';
 import { CommandRouter } from '../../src/agents/commands';
 import { ChatService } from '../../src/services/chat.service';
 import { WebSearchService } from '../../src/integrations/web-search/service';
@@ -356,6 +357,37 @@ describe('M5 chat and conversations', () => {
     expect(generate).toHaveBeenCalledOnce();
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential excerpt');
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Could you catch me up on my inbox please');
+  });
+
+  it('keeps focused Gmail summaries and action evidence private across owners and turns', async () => {
+    const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const scanInbox = vi.fn().mockResolvedValue({ items: [
+      { id: 'mail1', subject: 'Private interview invitation', snippet: 'Please confirm by Friday. Private evidence.' },
+      { id: 'mail2', subject: 'Newsletter', snippet: 'Unrelated private excerpt.' }
+    ], complete: true });
+    const gmail = { status: vi.fn().mockResolvedValue({ configured: true, connected: true }) };
+    const router = new CommandRouter({ gmail, digest: new GmailDigestService({ scanInbox }),
+      briefings: { settings: vi.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }), list: vi.fn() } });
+    const app = createApp(new ChatService(() => ({ generate }), router));
+    const a = await account(app), b = await account(app), id = await conversation(app, a.auth);
+    const data = { ...payload(id, 'Show my interview emails from recruiter@example.test yesterday'), deviceTimezone: 'Asia/Kolkata' };
+    await request(app).post('/api/chat').set('Authorization', b.auth).send(data).expect(404);
+    expect(scanInbox).not.toHaveBeenCalled();
+    const first = await request(app).post('/api/chat').set('Authorization', a.auth).send(data).expect(200);
+    expect(first.body.run).toMatchObject({ localCommand: 'gmail', providerCalls: 0 });
+    expect(first.body.message.content).toContain('Private evidence');
+    expect(first.body.message.content).not.toContain('Unrelated private excerpt');
+    expect(scanInbox.mock.calls[0]![0]).toBe(a.userId);
+    expect(scanInbox.mock.calls[0]![1]).toMatchObject({ filters: { sender: 'recruiter@example.test' } });
+    const follow = await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Only unread ones')).expect(200);
+    expect(follow.body.run.localCommand).toBe('gmail');
+    expect(scanInbox.mock.calls[1]![1]).toMatchObject({ unreadOnly: true, filters: { sender: 'recruiter@example.test' } });
+    expect(+scanInbox.mock.calls[1]![1].from).toBe(+scanInbox.mock.calls[0]![1].from);
+    expect(generate).not.toHaveBeenCalled();
+    await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'Tell me a joke')).expect(200);
+    const prompt = JSON.stringify(generate.mock.calls[0]![0].messages);
+    expect(prompt).not.toContain('recruiter@example.test');
+    expect(prompt).not.toContain('Private evidence');
   });
 
   it('classifies an unmatched fresh request once, persists private provenance and excludes the result from subsequent chat', async () => {

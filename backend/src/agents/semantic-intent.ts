@@ -14,7 +14,7 @@ type Candidate = { domain: Domain; text: string };
 
 const prompt = `Classify the current user-authored request for Buddy. Return exactly one JSON object {"intent":"..."} and no other text.
 Allowed intents:
-gmail_digest: explicitly asks to read, summarize or check recent inbox messages, today, or unread messages. The digest uses local keyword estimates. No sender, folder, subject, date range, exact count or other unsupported filtering.
+gmail_digest: explicitly asks to read, summarize or check recent inbox messages, today, or unread messages. The digest uses local keyword estimates. Specific sender, topic, action, subject, date range or count filters are handled only by deterministic user-authored grammar; never infer or drop a filter.
 calendar_read: explicitly asks to see their own events today, tomorrow or upcoming seven days.
 briefing_read: asks to hear or see their latest saved briefing, not to generate or schedule one.
 notifications_status: asks only whether Buddy push notifications are configured, not to send, change or test one.
@@ -65,7 +65,7 @@ function validatedCommand(c: Candidate, intent: Intent): LocalCommand | null {
   if (intent === 'gmail_digest' && domain === 'gmail') {
     // The model cannot discard a date, count, sender, folder or topical filter.
     if (/\b(?:status|connected|configured|permission|permissions|access|already read|previously read|unopened|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty)\b/i.test(text) || tomorrow || unsupportedWindow(text.replace(/\bsince midnight\b/gi, '')) ||
-        /\b(?:from|by|about|regarding|related to|containing|with|subject|sender|sent|spam|trash|drafts?|archive|starred|attachments?|recruiters?|interviews?|jobs?|bank|payment|invoice|only|on|labeled|labelled|folder|another|other account|all time)\b/i.test(text.replace(/\b(?:from today|from the last 24 hours|from the past 24 hours|landed on my inbox)\b/gi, ''))) return null;
+        /\b(?:from|by|about|regarding|related to|containing|with|subject|sender|sent|spam|trash|drafts?|archive|starred|attachments?|recruiters?|interviews?|jobs?|bank|payment|invoice|important|urgent|action|actionable|reply|respond|response|confirm|deadlines?|assessment|offer|finance|financial|only|on|labeled|labelled|folder|another|other account|all time)\b/i.test(text.replace(/\b(?:from today|from the last 24 hours|from the past 24 hours|landed on my inbox)\b/gi, ''))) return null;
     const unread = /\bunread\b/i.test(text);
     if (/\b(?:read|unopened) (?:only|ones)\b/i.test(text)) return null;
     return { kind: 'gmail', scope: today ? unread ? 'unreadToday' : 'today' : unread ? 'unread' : 'recent' };
