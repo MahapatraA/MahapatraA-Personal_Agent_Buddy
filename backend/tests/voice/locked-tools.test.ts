@@ -1,0 +1,147 @@
+import express from 'express';
+import request from 'supertest';
+import { randomUUID } from 'node:crypto';
+import { createLockedVoiceRouter } from '../../src/routes/locked-voice.routes';
+import { errorHandler } from '../../src/middleware/error.middleware';
+import { signAccessToken } from '../../src/utils/jwt';
+import { describe, expect, it, vi } from 'vitest';
+import { LockedVoiceService } from '../../src/voice/locked-voice';
+import { parseLockedEvent } from '../../src/voice/locked-tools';
+import type { CalendarService } from '../../src/integrations/calendar/service';
+import type { WebSearchService } from '../../src/integrations/web-search/service';
+
+const connectionId = '10000000-0000-4000-8000-000000000001';
+const initial = Date.parse('2026-12-28T10:00:00Z');
+const command = 'Buddy, I have an interview tomorrow at ten am remind me before fifteen minutes';
+const zone = 'Asia/Kolkata';
+function fixture(calendar = true, web = true) {
+  let now = initial;
+  const previewVoice = vi.fn<CalendarService['previewVoice']>().mockImplementation(async (_owner, text, timezone, date) => parseLockedEvent(text, date, timezone, connectionId));
+  const createVoice = vi.fn<CalendarService['createVoice']>().mockImplementation(async (_owner, _req, _event, auth) => {
+    await auth.check(); auth.signal.throwIfAborted();
+    return { id: 'abc123' };
+  });
+  const webAnswer = vi.fn<WebSearchService['answer']>().mockResolvedValue('Based on public sources, example answer.');
+  const generate = vi.fn().mockResolvedValue({ content: 'Ordinary answer.', toolCalls: [] });
+  const active = vi.fn().mockResolvedValue(true);
+  const service = new LockedVoiceService(() => ({ generate }), active, () => now, { previewVoice, createVoice }, { answer: webAnswer });
+  const token = service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar, web, timezone: zone } }).token;
+  return { service, token, previewVoice, createVoice, webAnswer, generate, active,
+    ask: (text: string) => service.answerResult(token, text), advance: (ms: number) => { now += ms; } };
+}
+describe('locked tool execution', () => {
+  it('validates authenticated tool consent and returns structured preview and alarm over the dedicated route', async () => {
+    const f = fixture();
+    const app = express();
+    app.use(express.json()); app.use('/voice', createLockedVoiceRouter(f.service)); app.use(errorHandler);
+    const owner = randomUUID(), header = 'Bearer ' + signAccessToken(owner, randomUUID());
+    const options = { consent: true, tools: { calendar: true, web: false, timezone: zone } };
+    expect((await request(app).post('/voice/lease').send(options)).status).toBe(401);
+    expect((await request(app).post('/voice/lease').set('Authorization', header).send({ ...options, consent: false })).status).toBe(400);
+    expect((await request(app).post('/voice/lease').set('Authorization', header).send({ ...options, tools: { ...options.tools, email: true } })).status).toBe(400);
+    const issued = await request(app).post('/voice/lease').set('Authorization', header).send(options);
+    expect(issued.status).toBe(200);
+    const capability = 'Bearer ' + issued.body.token;
+    const send = (question: string) => request(app).post('/voice/answer').set('Authorization', capability).send({ question });
+    expect((await send(command)).body.confirmationRequired).toBe(true);
+    expect(f.previewVoice.mock.calls[0]![0]).toBe(owner);
+    const confirmed = await send('confirm event');
+    expect(confirmed.body.alarm.eventId).toBe('abc123');
+    expect(confirmed.headers['cache-control']).toBe('no-store');
+    expect((await send('Search the web for cricket')).body.reply).toContain('off');
+    expect((await request(app).post('/voice/lease').set('Authorization', capability).send(options)).status).toBe(401);
+  });
+  it('requires explicit scoped permission and never calls account tools by default', async () => {
+    const f = fixture(false, false);
+    expect((await f.ask(command)).reply).toContain('unlock');
+    expect((await f.ask('confirm event')).reply).toContain('No active');
+    expect((await f.ask('Search the web for India cricket')).reply).toContain('off');
+    expect(f.previewVoice).not.toHaveBeenCalled();
+    expect(f.createVoice).not.toHaveBeenCalled();
+    expect(f.webAnswer).not.toHaveBeenCalled();
+  });
+  it('parses numeric and spoken dates/times, checks reminder and timezone, rejects ambiguity', () => {
+    const now = new Date(initial);
+    const parsed = parseLockedEvent(command, now, zone, connectionId);
+    expect(parsed).toMatchObject({ title: 'interview', start: '2026-12-29T04:30:00.000Z', end: '2026-12-29T05:00:00.000Z', reminderMinutes: 15, timezone: zone });
+    expect(parseLockedEvent('Schedule coding test tomorrow at six thirty pm and remind me twenty minutes before', now, zone, connectionId)).toMatchObject({ start: '2026-12-29T13:00:00.000Z', reminderMinutes: 20 });
+    expect(parseLockedEvent('Schedule interview on 3 January 2027 at 10 am remind me 15 minutes before', now, zone, connectionId)?.start).toBe('2027-01-03T04:30:00.000Z');
+    for (const text of ['schedule interview tomorrow at 10 remind me 15 minutes before','schedule interview at 10 am remind me 15 minutes before',
+      'schedule interview next Tuesday at 10 am remind me 15 minutes before','schedule interview yesterday at 10 am remind me 15 minutes before',
+      'schedule interview tomorrow at 10 am','schedule interview tomorrow at 10 am invite others remind me 15 minutes before'])
+      expect(parseLockedEvent(text, now, zone, connectionId), text).toBeNull();
+    expect(parseLockedEvent('schedule interview 2027-03-14 at 2:30 am remind me 15 minutes before', now, 'America/New_York', connectionId)).toBeNull();
+  });
+  it('reads the exact preview, creates only once on explicit confirmation and returns alarm data', async () => {
+    const f = fixture();
+    const preview = await f.ask(command);
+    expect(preview.confirmationRequired).toBe(true);
+    expect(preview.reply).toContain('Asia/Kolkata');
+    expect(preview.reply).toContain('09:45');
+    expect(f.createVoice).not.toHaveBeenCalled();
+    const created = await f.ask('confirm event');
+    expect(created).toEqual({ reply: 'Google Calendar event created.', alarm: { eventId: 'abc123', start: Date.parse('2026-12-29T04:30:00Z'), at: Date.parse('2026-12-29T04:15:00Z') } });
+    expect(f.createVoice).toHaveBeenCalledOnce();
+    expect(f.createVoice.mock.calls[0]![0]).toBe('owner');
+    expect(f.generate).not.toHaveBeenCalled();
+    expect((await f.ask('confirm event')).reply).toContain('No active');
+    expect(f.createVoice).toHaveBeenCalledOnce();
+  });
+  it('invalidates confirmation with cancellation, another question, timeout, rearm or revocation', async () => {
+    for (const interruption of ['cancel event', 'yes', 'other', 'expire', 'reset', 'logout']) {
+      const f = fixture();
+      await f.ask(command);
+      if (interruption === 'expire') f.advance(90_001);
+      else if (interruption === 'reset') await f.service.resetConversation(f.token);
+      else if (interruption === 'logout') f.active.mockResolvedValue(false);
+      else await f.ask(interruption);
+      if (interruption === 'logout') await expect(f.ask('confirm event')).rejects.toMatchObject({ status: 401 });
+      else expect((await f.ask('confirm event')).reply).toContain('No active');
+      expect(f.createVoice).not.toHaveBeenCalled();
+    }
+  });
+  it('does not claim an alarm when Google creation fails, bounds attempts, and never retries an uncertain insert', async () => {
+    const f = fixture();
+    f.createVoice.mockRejectedValue(Error('failure'));
+    for (let i = 0; i < 3; i++) {
+      await f.ask(command);
+      const reply = await f.ask('confirm event');
+      expect(reply.reply).toContain('could not be confirmed');
+      expect(reply.alarm).toBeUndefined();
+    }
+    expect((await f.ask(command)).reply).toContain('limit');
+    expect(f.createVoice).toHaveBeenCalledTimes(3);
+  });
+  it('rechecks the parent session and rejects a late confirmed insert response', async () => {
+    const f = fixture();
+    await f.ask(command);
+    f.createVoice.mockImplementationOnce(async (_owner, _req, _event, auth) => {
+      f.service.revoke(f.token);
+      expect(auth.signal.aborted).toBe(true);
+      await auth.check();
+      return { id: 'abc123' };
+    });
+    await expect(f.ask('confirm event')).rejects.toMatchObject({ status: 401 });
+  });
+  it('sends only public query to the evidence-checked web service, not history or calendar details', async () => {
+    const f = fixture();
+    await f.ask(command);
+    expect((await f.ask('Search the web for India cricket')).reply).toContain('public sources');
+    expect(f.webAnswer.mock.calls[0]![0]).toBe('India cricket');
+    expect(f.webAnswer.mock.calls[0]![3]).toBe('voice');
+    expect(f.generate).not.toHaveBeenCalled();
+    expect((await f.ask('Search the web for my address')).reply).toContain('No search');
+    expect((await f.ask('confirm event')).reply).toContain('No active');
+    expect(f.webAnswer).toHaveBeenCalledOnce();
+    expect((await f.ask('Call Maa')).reply).toContain('unlock');
+  });
+  it('rejects invalid timezone and does not expose calendar reads or other personal tools', async () => {
+    const f = fixture();
+    expect(() => f.service.issue('owner', 'family', { autoRearm: false, minutes: 15, chargingOnly: false,
+      tools: { calendar: true, web: true, timezone: 'Invalid/Zone' } })).toThrow();
+    for (const request of ['What is on my calendar?', 'Summarise Gmail', 'Delete my event', 'Set alarm for seven'])
+      expect((await f.ask(request)).reply).toContain('unlock');
+    expect(f.previewVoice).not.toHaveBeenCalled();
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+});

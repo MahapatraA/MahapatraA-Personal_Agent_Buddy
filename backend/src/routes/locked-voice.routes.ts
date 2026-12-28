@@ -10,6 +10,7 @@ const leaseSchema = z.strictObject({
   autoRearm: z.boolean().default(false),
   minutes: z.number().int().default(15),
   chargingOnly: z.boolean().default(false),
+  tools: z.strictObject({ web: z.boolean(), calendar: z.boolean(), timezone: z.string().min(1).max(100) }).optional(),
 });
 const requestSchema = z.strictObject({ question: z.string().trim().min(1).max(350) });
 function capability(req: Request): string {
@@ -29,7 +30,7 @@ export function createLockedVoiceRouter(service = new LockedVoiceService()) {
     const token = capability(req);
     const parsed = requestSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid voice question.');
-    res.json({ reply: await service.answer(token, parsed.data.question) });
+    res.json(await service.answerResult(token, parsed.data.question));
   });
   router.post('/conversation/end', async (req, res) => {
     await service.resetConversation(capability(req));

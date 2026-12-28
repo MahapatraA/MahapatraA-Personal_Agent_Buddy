@@ -7,6 +7,7 @@ import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/con
 import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
 import { CalendarClient, validateWindow } from './client';
 import { buildManualEvent, validateEvent, type EventInput, type ManualEventInput } from './event';
+import { parseLockedEvent } from '../../voice/locked-tools';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Calendar connection attempt. Start again.');
@@ -106,19 +107,42 @@ export class CalendarService {
     });
     return result;
   }
-  // Only called from the approval repository while holding the owner lock. Disconnect/reconnect
+  // Called only while holding the owner lock. Disconnect/reconnect
   // cannot race insertion; the preview is bound to the exact authorized connection.
-  async createApproved(tx: Transaction, userId: string, approvalId: string, event: EventInput, now: Date) {
+  async createApproved(tx: Transaction, userId: string, approvalId: string, event: EventInput, now: Date, authorization?: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }) {
     if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
     validateEvent(event, now);
     const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
     if (!connection?.writeAccess || connection.connectionId !== event.connectionId) throw notConnected();
     const cfg = this.configuration(), client = this.clientFactory(cfg, true);
-    const signal = AbortSignal.timeout(15000);
+    const deadline = AbortSignal.timeout(15000);
+    const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline;
+    await authorization?.check(tx);
+    signal.throwIfAborted();
     const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
     if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
     // Persist a rotated refresh token even if insertion times out or its response is invalid.
-    try { return await client.create(pair.access, approvalId, event, new Date(), signal); } catch { return null; }
+    try {
+      await authorization?.check(tx);
+      signal.throwIfAborted();
+      return await client.create(pair.access, approvalId, event, new Date(), signal);
+    } catch { return null; }
+  }
+  async previewVoice(userId: string, text: string, timezone: string, now: Date) {
+    if (!this.enabled() || !this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
+    const [connection] = await this.database().select({ connectionId: calendarConnections.connectionId, writeAccess: calendarConnections.writeAccess })
+      .from(calendarConnections).where(eq(calendarConnections.userId, userId));
+    if (!connection?.writeAccess) throw notConnected();
+    return parseLockedEvent(text, now, timezone, connection.connectionId);
+  }
+  async createVoice(userId: string, requestId: string, event: EventInput, authorization: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }) {
+    const result = await this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      await authorization.check(tx);
+      return this.createApproved(tx, userId, requestId, event, new Date(), authorization);
+    });
+    if (!result) throw new HttpError(502, 'Calendar creation not confirmed. Check Google Calendar before trying again.');
+    return { id: result.replace(/-/g, '') };
   }
   async previewManual(userId: string, input: ManualEventInput, now = new Date()) {
     if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');

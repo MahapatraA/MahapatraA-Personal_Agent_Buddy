@@ -16,7 +16,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
-internal class PublicVoiceGrant(val origin: String, val token: String) {
+internal class PublicVoiceGrant(val origin: String, val token: String, val scopes: Int = 0) {
   private val revoked = AtomicBoolean(false)
   fun revokeAsync() {
     if (!PublicVoicePolicy.validGrant(origin, token) || !revoked.compareAndSet(false, true)) return
@@ -41,6 +41,8 @@ internal class PublicVoiceSession(
   private val context: Context,
   private val grant: PublicVoiceGrant,
   private val language: String,
+  private val owner: String,
+  private val wakeToken: String,
   private val autoRearm: Boolean,
   private val allowed: () -> Boolean,
   private val phase: (String) -> Unit,
@@ -51,6 +53,7 @@ internal class PublicVoiceSession(
   private var generation = 0
   private var turns = 0
   private var misses = 0
+  private var confirmationPending = false
   private var tts: TextToSpeech? = null
   private var recognizer: SpeechRecognizer? = null
   private var model: OfflineWakeEngine? = null
@@ -176,6 +179,8 @@ internal class PublicVoiceSession(
     releaseMic()
     generation++
     val question = transcript?.trim().orEmpty()
+    val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
+    confirmationPending = false
     if (question.isEmpty() || question.length > 350) {
       if (++misses >= 2) endConversation("No speech detected. Public voice ended.")
       else speak("I didn't catch that. Try again.", ::listen)
@@ -188,7 +193,16 @@ internal class PublicVoiceSession(
       PublicVoicePolicy.SpokenEnd.NONE -> {}
     }
     turns++
-    if (PublicVoicePolicy.requiresUnlock(question)) {
+    val calendarAllowed = PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.CALENDAR)
+    if (PublicVoicePolicy.confirmsEvent(question) && (!calendarAllowed || !confirmed)) {
+      speak("No active event confirmation. Ask me to schedule the event again.", ::listen)
+      return
+    }
+    if (confirmed && !EventAlarm.voiceReady(context, owner)) {
+      speak("Buddy alarm permissions or storage are unavailable. Unlock Buddy to schedule this event.", ::listen)
+      return
+    }
+    if (PublicVoicePolicy.requiresUnlock(question) && !(calendarAllowed && PublicVoicePolicy.calendarUtterance(question))) {
       speak("Please unlock Buddy to use personal information or perform an action.", ::listen)
       return
     }
@@ -198,13 +212,25 @@ internal class PublicVoiceSession(
       val reply = runCatching { ask(question) }.getOrNull()
       main.post {
         if (!live(request)) return@post
-        if (reply == null) speak("I couldn't reach Buddy. Please try again after opening the app.", { finish("Voice service unavailable.") })
-        else speak(reply, ::listen)
+        if (reply == null) speak(if (confirmed) "Calendar creation could not be confirmed. Check Google Calendar before trying again." else "I couldn't reach Buddy. Please try again after opening the app.", { finish("Voice service unavailable.") })
+        else {
+          confirmationPending = calendarAllowed && reply.confirmationRequired
+          val spoken = if (reply.alarm != null) {
+            val alarm = reply.alarm
+            if (PublicVoicePolicy.mayScheduleAlarm(grant.scopes, confirmed, live(request)) &&
+              runCatching { EventAlarm.addFromVoice(context, owner, wakeToken, alarm.eventId, alarm.start, alarm.at) }.isSuccess)
+              reply.text + " Buddy alarm scheduled."
+            else reply.text + " Buddy alarm was not set. Open Buddy to check it."
+          } else reply.text
+          speak(spoken, ::listen)
+        }
       }
     }, "BuddyPublicVoiceRequest").start()
-    main.postDelayed({ if (live(request)) finish("Voice request timed out.") }, 25_000L)
+    main.postDelayed({ if (live(request)) finish("Voice request timed out. Check Calendar before retrying a confirmed event.") }, 45_000L)
   }
-  private fun ask(question: String): String {
+  private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
+  private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?)
+  private fun ask(question: String): VoiceReply {
     val conn = URL(grant.origin + "/api/locked-voice/answer").openConnection() as HttpsURLConnection
     try {
       synchronized(transportLock) {
@@ -214,7 +240,7 @@ internal class PublicVoiceSession(
       conn.requestMethod = "POST"
       conn.instanceFollowRedirects = false
       conn.connectTimeout = 8_000
-      conn.readTimeout = 18_000
+      conn.readTimeout = 35_000
       conn.setRequestProperty("Authorization", "Bearer " + grant.token)
       conn.setRequestProperty("Content-Type", "application/json")
       conn.setRequestProperty("Accept", "application/json")
@@ -232,7 +258,16 @@ internal class PublicVoiceSession(
         }
         text.toString()
       }
-      return JSONObject(body).getString("reply").also { check(it.isNotBlank() && it.length <= 700) }
+      val result = JSONObject(body)
+      val text = result.getString("reply").also { check(it.isNotBlank() && it.length <= 700) }
+      val alarm = result.optJSONObject("alarm")?.let {
+        val id = it.getString("eventId")
+        val start = it.getLong("start")
+        val at = it.getLong("at")
+        check(id.matches(Regex("[a-zA-Z0-9_-]{1,1024}")))
+        AlarmResult(id, start, at)
+      }
+      return VoiceReply(text, result.optBoolean("confirmationRequired", false), alarm)
     } finally {
       synchronized(transportLock) { if (connection === conn) connection = null }
       conn.disconnect()

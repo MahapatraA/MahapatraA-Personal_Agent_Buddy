@@ -110,6 +110,16 @@ describe('Calendar OAuth and briefing persistence', () => {
     enabled = true;
     expect(await getDatabase().transaction(tx => service.createApproved(tx, user, id, event, new Date()))).toBe(id);
     expect(create).toHaveBeenCalledExactlyOnceWith('new-access', id, event, expect.any(Date), expect.any(AbortSignal));
+    create.mockClear();
+    const preview = await service.previewVoice(user, 'schedule OA tomorrow at 10 am remind me 15 minutes before', 'UTC', new Date());
+    expect(preview).toMatchObject({ connectionId: connection.connectionId, reminderMinutes: 15 });
+    // Revocation during refresh must stop the external write, not just suppress its reply.
+    const check = vi.fn<() => Promise<void>>().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('revoked'));
+    await expect(service.createVoice(user, randomUUID(), event, { signal: new AbortController().signal, check })).rejects.toMatchObject({ status: 502 });
+    expect(create).not.toHaveBeenCalled();
+    const voiceId = randomUUID();
+    expect(await service.createVoice(user, voiceId, event, { signal: new AbortController().signal, check: async () => {} })).toEqual({ id: voiceId.replace(/-/g, '') });
+    expect(create).toHaveBeenCalledOnce();
     await service.disconnect(user);
     expect(await service.status(user)).toMatchObject({ connected: false, writeAccess: false });
   });
