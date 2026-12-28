@@ -12,6 +12,10 @@ See [CHANGELOG.md](CHANGELOG.md). The frozen candidate includes private Gmail di
 
 **M27.8:** verify the updated candidate, not the original M24 build. Follow the [final integration checklist](LIVE_TESTING.md#m278--final-integration-and-single-rebuild). A valid configuration, passing mock tests or a successful bundle is not live-provider/device evidence.
 
+## M31.8 release stabilization
+
+Use the [V1 device acceptance runbook](V1_DEVICE_ACCEPTANCE.md) for a single consistent backend and Android APK rebuild, installed APK preflight and prioritized real-device/live integration tests. The previously merged M31.7 candidate passed Backend, Mobile, Deployment and native Android preview CI. These are automated checks, not evidence of live providers or a physical device. The ordinary release still disables default-dialer control; keep hands-free/device-specific functions optional until proven on the intended device. Retain RC metadata and do not tag/distribute a stable release until the gates pass.
+
 ## Repository and CI gates
 
 - [ ] Merge the release-candidate PR only after Backend, Mobile and Deployment CI pass on the reviewed head. Do not bypass failed or skipped checks.

@@ -253,3 +253,7 @@ Use a single rebuilt native APK after the backend and worker have been updated t
   Android's intermittent speech recognizer is not an always-on hotword DSP.
   Record observed detection success, time to wake, missed alerts, battery/heat and
   microphone-indicator behavior before calling the extended mode production-ready.
+
+### M31.8 — Final integration and physical-device gate
+
+Follow [V1_DEVICE_ACCEPTANCE.md](V1_DEVICE_ACCEPTANCE.md) in order with the exact reviewed backend/APK. The new read-only APK verifier checks signature, binary manifest safety, and (if a single authorized non-emulator device is connected) installed APK SHA-256 equality. It does not install anything, read account data, validate actual voice, deliver a notification, or perform provider operations. CI and fixture successes do not satisfy the device acceptance matrix; record individual observed passes/failures/blocked optional features before approving a stable release.
