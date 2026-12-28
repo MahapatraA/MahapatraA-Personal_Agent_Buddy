@@ -35,7 +35,7 @@ internal object HandsFreeWake {
   const val LISTENING_ID = 4191
   const val DETECTED_ID = 4192
   const val TOKEN = "buddyWakeToken"
-  data class Session(val token: String, val owner: String, val until: Long, val chargingOnly: Boolean, val language: String, val autoVoice: Boolean, val maxAttempts: Int, val publicVoice: PublicVoiceGrant? = null)
+  data class Session(val token: String, val owner: String, val until: Long, val chargingOnly: Boolean, val language: String, val autoVoice: Boolean, val maxAttempts: Int, val publicVoice: PublicVoiceGrant? = null, val autoRearm: Boolean = false)
   var session: Session? = null
     private set
   private var serviceToken: String? = null
@@ -78,7 +78,7 @@ internal object HandsFreeWake {
   fun status(context: Context, owner: String): Map<String, Any> {
     val own = session?.takeIf { it.owner == owner }
     val power = context.getSystemService(PowerManager::class.java)
-    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
+    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
       "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
@@ -88,10 +88,10 @@ internal object HandsFreeWake {
       "remainingSeconds" to ((own?.until?.minus(SystemClock.elapsedRealtime()) ?: 0L).coerceAtLeast(0L) / 1000L).toInt(),
       "chargingOnly" to (own?.chargingOnly ?: false))
   }
-  fun arm(activity: Activity, owner: String, chargingOnly: Boolean, language: String, minutes: Int = 15, autoVoice: Boolean = false, publicVoice: PublicVoiceGrant? = null): Boolean {
-    if (publicVoice != null && (minutes != PublicVoicePolicy.MINUTES || autoVoice || !PublicVoicePolicy.validGrant(publicVoice.origin, publicVoice.token))) return false
+  fun arm(activity: Activity, owner: String, chargingOnly: Boolean, language: String, minutes: Int = 15, autoVoice: Boolean = false, publicVoice: PublicVoiceGrant? = null, autoRearm: Boolean = false): Boolean {
+    if ((autoRearm && publicVoice == null) || (publicVoice != null && ((!autoRearm && minutes != PublicVoicePolicy.MINUTES) || autoVoice || !PublicVoicePolicy.validGrant(publicVoice.origin, publicVoice.token)))) return false
     val duration = HandsFreeWakePolicy.durationMs(minutes, chargingOnly) ?: return false
-    val current = Session(UUID.randomUUID().toString(), owner, SystemClock.elapsedRealtime() + duration, chargingOnly, language, autoVoice, HandsFreeWakePolicy.attemptBudget(duration), publicVoice)
+    val current = Session(UUID.randomUUID().toString(), owner, SystemClock.elapsedRealtime() + duration, chargingOnly, language, autoVoice, HandsFreeWakePolicy.attemptBudget(duration), publicVoice, autoRearm)
     continuation = null
     val started = startAuthorized(activity, current)
     if (!started) publicVoice?.revokeAsync()
@@ -350,7 +350,16 @@ class BuddyHandsFreeWakeService : Service() {
     failures = 0
     if (active.publicVoice != null) {
       val conversation = PublicVoiceSession(applicationContext, active.publicVoice, active.language,
-        allowed = { allowed() }, phase = { HandsFreeWake.update(active.token, it) }, ended = { end(it) })
+        autoRearm = active.autoRearm,
+        allowed = { allowed() }, phase = { HandsFreeWake.update(active.token, it) },
+        ended = { reason, rearm ->
+          if (PublicVoicePolicy.canRearm(active.autoRearm, allowed(), rearm)) {
+            publicConversation = null
+            HandsFreeWake.update(active.token, "waiting")
+            showListeningState(active, false)
+            handler.postDelayed({ if (!finishing) attempt() }, 750L)
+          } else end(reason)
+        })
       publicConversation = conversation
       showListeningState(active, false)
       conversation.start()

@@ -283,11 +283,16 @@ export class BuddyApi {
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
-  async issueLockedVoice() {
+  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false) {
     if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
-    const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(900) }),
-      '/api/locked-voice/lease', 'POST', { consent: true });
+    const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(minutes * 60) }),
+      '/api/locked-voice/lease', 'POST', autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });
     return { origin: this.base, token: lease.token };
+  }
+  async revokeLockedVoice(token: string) {
+    if (this.base.startsWith('https://') && /^[A-Za-z0-9_-]{43}$/.test(token)) {
+      await this.raw('/api/locked-voice/lease', 'DELETE', undefined, token, 5000).catch(() => undefined);
+    }
   }
   me() { return this.get(z.object({ user: accountSchema }), '/api/auth/me').then(r => r.user); }
   listConversations(offset = 0) { return this.get(conversationPage, '/api/conversations?limit=20&offset=' + offset); }

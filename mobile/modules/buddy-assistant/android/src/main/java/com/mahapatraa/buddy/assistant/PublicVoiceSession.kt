@@ -41,9 +41,10 @@ internal class PublicVoiceSession(
   private val context: Context,
   private val grant: PublicVoiceGrant,
   private val language: String,
+  private val autoRearm: Boolean,
   private val allowed: () -> Boolean,
   private val phase: (String) -> Unit,
-  private val ended: (String) -> Unit
+  private val ended: (String, Boolean) -> Unit
 ) {
   private val main = Handler(Looper.getMainLooper())
   private var closed = false
@@ -119,7 +120,10 @@ internal class PublicVoiceSession(
     } catch (_: Exception) { finish("Speech playback unavailable.") }
   }
   private fun listen() {
-    if (!allowed() || closed || turns >= PublicVoicePolicy.MAX_TURNS) { finish("Public voice session ended."); return }
+    if (!allowed() || closed) { finish("Public voice session ended."); return }
+    if (turns >= PublicVoicePolicy.MAX_TURNS) {
+      endConversation("Conversation question limit reached."); return
+    }
     releaseMic()
     val g = ++generation
     phase("voice-starting")
@@ -149,7 +153,11 @@ internal class PublicVoiceSession(
         override fun onEndOfSpeech() {}
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
-        override fun onError(error: Int) { if (live(g)) heard(g, null) }
+        override fun onError(error: Int) {
+          if (!live(g)) return
+          if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) heard(g, null)
+          else finish("Offline command recognition error ($error).")
+        }
         override fun onResults(results: Bundle?) {
           if (live(g)) heard(g, results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
         }
@@ -169,12 +177,16 @@ internal class PublicVoiceSession(
     generation++
     val question = transcript?.trim().orEmpty()
     if (question.isEmpty() || question.length > 350) {
-      if (++misses >= 2) finish("No speech detected. Public voice ended.")
+      if (++misses >= 2) endConversation("No speech detected. Public voice ended.")
       else speak("I didn't catch that. Try again.", ::listen)
       return
     }
     misses = 0
-    if (PublicVoicePolicy.stop(question)) { speak("Goodbye.", { finish("Stopped by voice.") }); return }
+    when (PublicVoicePolicy.spokenEnd(question)) {
+      PublicVoicePolicy.SpokenEnd.DISARM -> { speak("Goodbye.", { finish("Stopped by voice.") }); return }
+      PublicVoicePolicy.SpokenEnd.CONVERSATION -> { endConversation("Conversation ended by voice."); return }
+      PublicVoicePolicy.SpokenEnd.NONE -> {}
+    }
     turns++
     if (PublicVoicePolicy.requiresUnlock(question)) {
       speak("Please unlock Buddy to use personal information or perform an action.", ::listen)
@@ -226,12 +238,49 @@ internal class PublicVoiceSession(
       conn.disconnect()
     }
   }
+  private fun endConversation(reason: String) {
+    if (!autoRearm) { speak("Goodbye.", { finish(reason) }); return }
+    if (closed || !allowed()) { finish(reason); return }
+    releaseMic()
+    val request = ++generation
+    phase("voice-resetting")
+    // Clear server context before another person can wake the service. Keep
+    // the original lease and quota, never mint or renew a token while locked.
+    Thread({
+      val reset = runCatching { resetConversation() }.getOrDefault(false)
+      main.post {
+        if (!live(request)) return@post
+        if (!reset) { finish("Could not rearm: voice lease expired, limit reached, or network unavailable."); return@post }
+        speak("Say Hey Buddy when you need me again.", {
+          if (allowed()) {
+            close(revoke = false)
+            ended(reason, true)
+          } else finish(reason)
+        })
+      }
+    }, "BuddyPublicVoiceReset").start()
+    main.postDelayed({ if (live(request)) finish("Could not rearm: voice reset timed out.") }, 15_000L)
+  }
+  private fun resetConversation(): Boolean {
+    val conn = URL(grant.origin + "/api/locked-voice/conversation/end").openConnection() as HttpsURLConnection
+    try {
+      synchronized(transportLock) { check(!cancelled); connection = conn }
+      conn.requestMethod = "POST"
+      conn.instanceFollowRedirects = false
+      conn.connectTimeout = 5_000; conn.readTimeout = 8_000
+      conn.setRequestProperty("Authorization", "Bearer " + grant.token)
+      return conn.responseCode == 204
+    } finally {
+      synchronized(transportLock) { if (connection === conn) connection = null }
+      conn.disconnect()
+    }
+  }
   private fun finish(reason: String) {
     if (closed) return
     close()
-    ended(reason)
+    ended(reason, false)
   }
-  fun close() {
+  fun close(revoke: Boolean = true) {
     if (closed) return
     closed = true; generation++
     cancelled = true
@@ -242,6 +291,6 @@ internal class PublicVoiceSession(
     // parent account session and automatically expires the scoped capability.
     val active = synchronized(transportLock) { connection }
     Thread({ runCatching { active?.disconnect() } }, "BuddyPublicVoiceStop").start()
-    grant.revokeAsync()
+    if (revoke) grant.revokeAsync()
   }
 }
