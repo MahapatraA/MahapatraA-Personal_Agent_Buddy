@@ -99,7 +99,7 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
       const today = !recent && (!!days || prior.scope === 'today' || prior.scope === 'unreadToday');
       const onlyUnread = unread || prior.scope === 'unread' || prior.scope === 'unreadToday';
       if (prior.limit && !today && (onlyUnread || recent)) return missing();
-      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit } : {}) });
+      return single({ kind: 'gmail', scope: today ? onlyUnread ? 'unreadToday' : 'today' : onlyUnread ? 'unread' : 'recent', ...(prior.limit ? { limit: prior.limit } : {}), ...(prior.focus ? { focus: prior.focus } : {}) });
     }
     if (prior?.kind === 'calendar' && !prior.eventRequest && !prior.draftTitle && days)
       return single({ kind: 'calendar', window: days[1].toLowerCase() as 'today' | 'tomorrow' });

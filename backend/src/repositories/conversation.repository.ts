@@ -125,7 +125,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
 }
 export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }
 export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
-export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics) {
+export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind) {
   return db.transaction(async tx => {
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
@@ -140,7 +140,7 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
       [message] = await tx.insert(messages).values({ conversationId: id, runId, sequence: row.nextSequence, role: 'assistant', content: finish.content }).returning();
       await tx.update(conversations).set({ nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now }).where(owner(userId, id));
     }
-    const [updated] = await tx.update(agentRuns).set({ ...metrics, status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
+    const [updated] = await tx.update(agentRuns).set({ ...metrics, ...(semanticMarker && (!run.localCommand || run.localCommand === 'agent') ? { localCommand: semanticMarker } : {}), status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
     if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })
       .where(and(eq(approvals.runId, runId), eq(approvals.status, 'pending')));

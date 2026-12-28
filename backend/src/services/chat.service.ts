@@ -1,5 +1,6 @@
 import { CommandRouter } from '../agents/commands';
-import { planRequest, executeBatch } from '../agents/planner';
+import { planRequest, planMarker, executeBatch } from '../agents/planner';
+import { resolveSemanticIntent } from '../agents/semantic-intent';
 import { WebSearchService } from '../integrations/web-search/service';
 import { elapsed, startTimer, telemetry } from '../observability/telemetry';
 import { ApprovalRepository } from '../approvals/repository';
@@ -36,8 +37,8 @@ export class ChatService {
     const db = getDatabase();
     const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true);
     if (started.replayed) return started;
-    const plan = started.plan ?? planRequest(input.message);
-    const command = plan.kind === 'single' ? plan.command : null;
+    let plan = started.plan ?? planRequest(input.message);
+    const originalPlan = plan;
     const runId = started.run.id;
     const timer = startTimer();
     const notify = (name: string, data: unknown) => { try { event(name, data); } catch { /* transport failure cannot invalidate persistence */ } };
@@ -54,6 +55,10 @@ export class ChatService {
     };
     let finish: FinishRun;
     try {
+      plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
+        () => emit({ kind: 'step', runId, step: 1 }),
+        usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
+      const command = plan.kind === 'single' ? plan.command : null;
       if (plan.kind === 'clarify' || plan.kind === 'batch') {
         const content = plan.kind === 'clarify' ? plan.content : await executeBatch(plan.commands, (task, signal) => {
           toolCalls++;
@@ -72,7 +77,7 @@ export class ChatService {
       } else if (command) {
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
-        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: input.allowActions ?? false, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
+        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);
@@ -91,10 +96,10 @@ export class ChatService {
       finish = { status: code === 'cancelled' ? 'cancelled' : 'failed', errorCode: code };
     }
     const usageKnown = providerCalls > 0 && usageReports === providerCalls;
-    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && (command?.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && (command?.kind !== 'web' || providerCalls === 0) ? 0 : usageKnown ? outputTokens : null };
+    const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
-      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics);
+      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined);
       telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
         { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
       return saved;
