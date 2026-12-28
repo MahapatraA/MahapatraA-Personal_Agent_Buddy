@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, AppState, Modal, StyleSheet, View } from 'react-native';
+import { Alert, AppState, Modal, Platform, StyleSheet, View } from 'react-native';
 import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
@@ -43,7 +43,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const [conversation] = useState(() => new VoiceConversation({
     voice: {
       snapshot: () => voice.snapshot(),
-      dictate: (commit, _purpose, complete, requestPermission) => voice.dictate(commit, 'briefing', complete, requestPermission),
+      dictate: (commit, purpose, complete, requestPermission) => voice.dictate(commit, purpose === 'conversation-network' ? 'briefing-network' : 'briefing', complete, requestPermission),
       speak: (text, _purpose, complete) => voice.speak(text, 'briefing', complete),
       cancelConversation: () => voice.cancelBriefing()
     },
@@ -134,6 +134,18 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     else void voice.speak(briefingNarration(item), 'briefing');
   };
   const askVoice = () => { if (talkingRef.current && foreground()) conversation.start(); };
+  const askWithSystemSpeech = () => {
+    const item = talkingRef.current;
+    const stamp = generation.current;
+    if (!item || !foreground() || conversation.snapshot().phase !== 'inactive') return;
+    Alert.alert('Use system speech for this briefing?', 'Your Android speech provider may process microphone audio online. Buddy uses only your final questions in this open briefing. This does not authorize AI follow-ups, actions or background listening.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Continue', onPress: () => {
+        if (foreground() && talkingRef.current === item && stamp === generation.current)
+          conversation.start(true);
+      } }
+    ]);
+  };
   sendRef.current = async text => {
     const item = talkingRef.current;
     if (!item || !foreground() || conversation.snapshot().phase !== 'processing') return null;
@@ -252,6 +264,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       {conversationState.phase === 'inactive' && voiceState.phase === 'idle' ? <>
         <Button title="Repeat briefing" onPress={() => startVoice(talking)} />
         <Button title="Continue voice conversation" onPress={askVoice} />
+        {Platform.OS === 'android' && <Button title="Continue with system speech" onPress={askWithSystemSpeech} />}
         <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
           if (aiEnabled) { aiRef.current = false; setAiEnabled(false); } else enableAI();
         }} />

@@ -22,7 +22,7 @@ function fixture() {
   return { device, voice, conversation, send, events: () => events, done: () => done, playbackError: () => playbackError,
     foreground: (value: boolean) => { foreground = value; }, ready: (value: boolean) => { ready = value; } };
 }
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 async function begin(f: ReturnType<typeof fixture>) {
   expect(f.conversation.start()).toBe(true);
   await flush();
@@ -230,5 +230,41 @@ describe('foreground voice conversation', () => {
     await begin(expiring); await utter(expiring, 'hello');
     await vi.advanceTimersByTimeAsync(MAX_VOICE_SESSION_MS);
     expect(expiring.conversation.snapshot().phase).toBe('inactive');
+  });
+});
+
+
+describe('conversation startup recovery', () => {
+  it('retries a timed-out startup only after native teardown, preserving consent boundaries', async () => {
+    const f = fixture(); f.device.requiresReadyEvent = true;
+    expect(f.conversation.start()).toBe(true); await flush();
+    expect(f.voice.snapshot().phase).toBe('starting');
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(f.device.abort).toHaveBeenCalledOnce();
+    expect(f.device.start).toHaveBeenCalledOnce();
+    f.events().end();
+    expect(f.conversation.snapshot().phase).toBe('between');
+    expect(f.conversation.snapshot().allowActions).toBe(false);
+    await vi.advanceTimersByTimeAsync(VOICE_RECOVERY_GAP_MS); await flush();
+    expect(f.device.start).toHaveBeenCalledTimes(2); expect(f.device.requestMicrophone).toHaveBeenCalledOnce();
+    f.events().ready(); await utter(f, 'hello');
+    expect(f.send).toHaveBeenCalledExactlyOnceWith('hello', false);
+  });
+  it('never retries a timed-out startup if the user ends the conversation', async () => {
+    const f = fixture(); f.device.requiresReadyEvent = true;
+    f.conversation.start(); await flush(); await vi.advanceTimersByTimeAsync(10000);
+    f.conversation.end(); f.events().end();
+    await vi.advanceTimersByTimeAsync(VOICE_RECOVERY_GAP_MS * 2);
+    expect(f.device.start).toHaveBeenCalledOnce(); expect(f.device.abort).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it('continues through a lost native end without duplicate requests or overlapping playback', async () => {
+    const f = fixture(); await begin(f);
+    f.events().result('hello');
+    expect(f.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000); await flush();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith('hello', false);
+    expect(f.voice.snapshot().phase).toBe('speaking');
+    await next(f); expect(f.device.start).toHaveBeenCalledTimes(2);
   });
 });

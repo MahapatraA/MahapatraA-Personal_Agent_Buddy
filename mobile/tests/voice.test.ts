@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { appendDictation, MAX_DRAFT, VoiceController, type VoiceDevice } from '../src/voice';
+import { appendDictation, MAX_DRAFT, isSystemRecognition, VoiceController, type VoiceDevice } from '../src/voice';
 
 function fixture() {
   let events: Parameters<VoiceDevice['listen']>[0];
@@ -47,8 +47,8 @@ describe('voice controls', () => {
     const { voice, device, events, off } = fixture(); const commit = vi.fn();
     await voice.dictate(commit); await voice.dictate(vi.fn());
     expect(device.start).toHaveBeenCalledOnce();
-    events().result('test'); expect(commit).not.toHaveBeenCalled();
-    voice.stopDictation(); expect(device.stop).toHaveBeenCalledOnce(); events().end();
+    voice.stopDictation(); expect(device.stop).toHaveBeenCalledOnce();
+    events().result('test'); expect(commit).not.toHaveBeenCalled(); events().end();
     expect(commit).toHaveBeenCalledExactlyOnceWith('test'); expect(off).toHaveBeenCalledOnce();
     events().result('late'); events().end(); expect(commit).toHaveBeenCalledOnce();
   });
@@ -203,4 +203,140 @@ it('times out stalled setup and ignores a late microphone grant', async () => {
   grant(true); await first;
   expect(device.start).not.toHaveBeenCalled();
   expect(complete).toHaveBeenCalledOnce();
+});
+
+
+describe('voice recovery regressions', () => {
+  it('waits for permission-dialog foreground restoration, never starting while inactive', async () => {
+    vi.useFakeTimers();
+    const { voice, device } = fixture();
+    vi.mocked(device.requestMicrophone).mockImplementation(async () => {
+      vi.mocked(device.isForeground).mockReturnValue(false);
+      return true;
+    });
+    const capture = voice.dictate(vi.fn());
+    await vi.advanceTimersByTimeAsync(300);
+    expect(device.start).not.toHaveBeenCalled();
+    vi.mocked(device.isForeground).mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(150);
+    await capture;
+    expect(device.start).toHaveBeenCalledOnce();
+  });
+  it('does not start if permission restoration is cancelled before the window returns', async () => {
+    vi.useFakeTimers();
+    const { voice, device } = fixture();
+    vi.mocked(device.requestMicrophone).mockImplementation(async () => {
+      vi.mocked(device.isForeground).mockReturnValue(false); return true;
+    });
+    const capture = voice.dictate(vi.fn());
+    await vi.advanceTimersByTimeAsync(150);
+    await voice.cancel();
+    vi.mocked(device.isForeground).mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(150); await capture;
+    expect(device.start).not.toHaveBeenCalled();
+  });
+  it('allows the previous native recognition to settle before starting the next', async () => {
+    vi.useFakeTimers();
+    const { voice, device } = fixture();
+    vi.mocked(device.recognitionIdle).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const capture = voice.dictate(vi.fn());
+    await vi.advanceTimersByTimeAsync(199);
+    expect(device.start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); await capture;
+    expect(device.start).toHaveBeenCalledOnce();
+  });
+  it('recovers a lost end after the final result only with confirmed native inactivity', async () => {
+    vi.useFakeTimers();
+    const { voice, device, events } = fixture(); const commit = vi.fn();
+    await voice.dictate(commit);
+    events().result('complete message'); events().result('duplicate');
+    expect(voice.snapshot().phase).toBe('finishing'); expect(commit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(commit).toHaveBeenCalledExactlyOnceWith('complete message');
+    expect(voice.snapshot().phase).toBe('idle'); expect(device.abort).not.toHaveBeenCalled();
+    events().end(); expect(commit).toHaveBeenCalledOnce();
+  });
+  it('does not forward a final transcript when the native state probe stalls', async () => {
+    vi.useFakeTimers();
+    const { voice, device, events } = fixture(); const commit = vi.fn();
+    await voice.dictate(commit);
+    vi.mocked(device.recognitionIdle).mockReturnValue(new Promise(() => {}));
+    events().result('private'); await vi.advanceTimersByTimeAsync(4500);
+    expect(device.abort).toHaveBeenCalledOnce(); expect(voice.snapshot().phase).toBe('cancelling');
+    await vi.advanceTimersByTimeAsync(6500);
+    expect(voice.snapshot().error).toContain('stop not confirmed');
+    expect(commit).not.toHaveBeenCalled();
+    await voice.speak('reply'); expect(device.speak).not.toHaveBeenCalled();
+    vi.mocked(device.recognitionIdle).mockResolvedValue(true);
+    await voice.cancel(); await vi.advanceTimersByTimeAsync(5000);
+    expect(voice.snapshot().phase).toBe('idle');
+  });
+  it('does not send after cancellation races with the lost-end idle probe', async () => {
+    vi.useFakeTimers();
+    const { voice, device, events } = fixture(); const commit = vi.fn();
+    await voice.dictate(commit);
+    let settle!: (value: boolean) => void;
+    vi.mocked(device.recognitionIdle).mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+    events().result('private'); await vi.advanceTimersByTimeAsync(3000);
+    await voice.cancel(); settle(true); await vi.advanceTimersByTimeAsync(0);
+    expect(voice.snapshot().phase).toBe('cancelling'); expect(commit).not.toHaveBeenCalled();
+    events().end(); expect(voice.snapshot().phase).toBe('idle');
+  });
+  it('does not issue duplicate aborts while native cancellation is pending', async () => {
+    vi.useFakeTimers();
+    const { voice, device, events } = fixture();
+    await voice.dictate(vi.fn()); await voice.cancel(); await voice.cancel();
+    expect(device.abort).toHaveBeenCalledOnce();
+    events().end(); expect(voice.snapshot().phase).toBe('idle');
+  });
+  it('reports stalled playback stop while preserving the voice lock until actual completion', async () => {
+    vi.useFakeTimers();
+    const { voice, device } = fixture(); let settle!: () => void;
+    vi.mocked(device.stopSpeaking).mockReturnValue(new Promise(resolve => { settle = resolve; }));
+    await voice.speak('reply'); const work = voice.cancel();
+    await vi.advanceTimersByTimeAsync(5000); await work;
+    expect(voice.snapshot().phase).toBe('cancelling');
+    expect(voice.snapshot().error).toContain('not responding');
+    await voice.cancel(); await voice.dictate(vi.fn()); expect(device.start).not.toHaveBeenCalled();
+    expect(device.stopSpeaking).toHaveBeenCalledOnce();
+    settle(); await vi.advanceTimersByTimeAsync(0); expect(voice.snapshot().phase).toBe('idle');
+  });
+  it('bounds an unresponsive native state probe before capture', async () => {
+    vi.useFakeTimers();
+    const { voice, device } = fixture();
+    vi.mocked(device.recognitionIdle).mockReturnValue(new Promise(() => {}));
+    const work = voice.dictate(vi.fn()); await vi.advanceTimersByTimeAsync(1500); await work;
+    expect(device.start).not.toHaveBeenCalled(); expect(voice.snapshot().error).toContain('did not report');
+  });
+  it('does not abort or restart native capture when cancelled before native startup', async () => {
+    const { voice, device } = fixture(); device.requiresReadyEvent = true;
+    voice.subscribe(state => { if (state.phase === 'starting') void voice.cancel(); });
+    await voice.dictate(vi.fn());
+    expect(device.start).not.toHaveBeenCalled(); expect(device.abort).not.toHaveBeenCalled();
+    expect(voice.snapshot().phase).toBe('idle');
+  });
+});
+
+
+it('ignores queued events delivered during listener registration before native startup', async () => {
+  const { voice, device } = fixture(); device.requiresReadyEvent = true;
+  const listen = vi.mocked(device.listen).getMockImplementation()!;
+  vi.mocked(device.listen).mockImplementation(callbacks => {
+    callbacks.ready(); callbacks.result('stale'); callbacks.end();
+    return listen(callbacks);
+  });
+  const commit = vi.fn(); await voice.dictate(commit);
+  expect(voice.snapshot().phase).toBe('starting');
+  expect(device.start).toHaveBeenCalledOnce(); expect(commit).not.toHaveBeenCalled();
+});
+
+it('scopes consented system speech for briefing follow-ups separately from other voice sessions', async () => {
+  const { voice, device, events } = fixture();
+  expect(isSystemRecognition('briefing-network')).toBe(true);
+  expect(isSystemRecognition('briefing')).toBe(false);
+  const commit = vi.fn(); await voice.dictate(commit, 'briefing-network');
+  expect(device.start).toHaveBeenCalledExactlyOnceWith('briefing-network');
+  await voice.cancelConversation(); expect(device.abort).not.toHaveBeenCalled();
+  await voice.cancelBriefing(); expect(device.abort).toHaveBeenCalledOnce();
+  events().result('private'); events().end(); expect(commit).not.toHaveBeenCalled();
 });

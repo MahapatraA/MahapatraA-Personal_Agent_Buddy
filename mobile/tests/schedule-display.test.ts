@@ -14,5 +14,7 @@ describe('device scheduling and speech defaults', () => {
     expect(englishLocale(['hi-IN', 'en_IN'], 'en-US')).toBe('en-IN');
     expect(englishLocale(['en-IN', 'en-US'], 'en-US')).toBe('en-US');
     expect(englishLocale([], 'en-IN')).toBe('en-IN');
+    expect(englishLocale(['en-US', 'en-IN'], 'hi-IN')).toBe('en-IN');
+    expect(englishLocale(['en-US', 'en-IN'], 'en_IN')).toBe('en-IN');
   });
 });
