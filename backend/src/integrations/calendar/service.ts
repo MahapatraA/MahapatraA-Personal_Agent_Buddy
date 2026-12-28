@@ -6,7 +6,7 @@ import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
 import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
 import { CalendarClient, validateWindow } from './client';
-import { validateEvent, type EventInput } from './event';
+import { buildManualEvent, validateEvent, type EventInput, type ManualEventInput } from './event';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Calendar connection attempt. Start again.');
@@ -119,6 +119,22 @@ export class CalendarService {
     if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
     // Persist a rotated refresh token even if insertion times out or its response is invalid.
     try { return await client.create(pair.access, approvalId, event, new Date(), signal); } catch { return null; }
+  }
+  async previewManual(userId: string, input: ManualEventInput, now = new Date()) {
+    if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
+    const [connection] = await this.database().select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
+    if (!connection?.writeAccess) throw notConnected();
+    return buildManualEvent(input, connection.connectionId, now);
+  }
+  // The form is an explicit user action, not an agent/tool call. Its request UUID
+  // also determines the provider event ID; ambiguous inserts are not retried.
+  async createManual(userId: string, requestId: string, event: EventInput) {
+    const result = await this.database().transaction(async tx => {
+      await lockUser(tx, userId);
+      return this.createApproved(tx, userId, requestId, event, new Date());
+    });
+    if (!result) throw new HttpError(502, 'Calendar creation not confirmed. Check Google Calendar before trying again.');
+    return { id: result.replace(/-/g, '') };
   }
   async list(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);

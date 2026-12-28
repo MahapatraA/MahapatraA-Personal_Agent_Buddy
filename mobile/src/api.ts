@@ -11,6 +11,10 @@ const resultSchema = z.object({ run: runSchema, message: messageSchema.nullable(
 const conversationPage = z.object({ items: z.array(conversationSchema), nextOffset: z.number().int().nullable() });
 const messagePage = z.object({ items: z.array(messageSchema), nextAfter: z.number().int().nullable() });
 const jobSourceSchema = z.object({ provider: z.enum(['greenhouse', 'lever']), board: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/), company: z.string().min(1).max(100) });
+const calendarPreviewSchema = z.object({ title: z.string().min(1).max(120), start: z.iso.datetime(), end: z.iso.datetime(),
+  timezone: z.string(), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() });
+export type CalendarPreview = z.infer<typeof calendarPreviewSchema>;
+export type ManualCalendarInput = { title: string; date: string; time: string; timezone: string; durationMinutes: number; reminderMinutes: number };
 const approvalPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
   z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() }),
@@ -116,7 +120,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -362,6 +366,12 @@ export class BuddyApi {
   }
   calendarComplete(proof: string) { return this.get(z.object({ connected: z.boolean() }), '/api/integrations/calendar/complete', 'POST', { proof }); }
   calendarDisconnect() { return this.get(z.object({ disconnected: z.boolean(), revoked: z.boolean() }), '/api/integrations/calendar/connection', 'DELETE'); }
+  calendarPreview(input: ManualCalendarInput) {
+    return this.get(calendarPreviewSchema, '/api/integrations/calendar/events/preview', 'POST', input);
+  }
+  calendarCreate(requestId: string, event: CalendarPreview) {
+    return this.get(z.object({ id: z.string().regex(/^[0-9a-f]{32}$/) }), '/api/integrations/calendar/events/create', 'POST', { requestId, event, consent: true }, 25000);
+  }
   calendarEvents(from: string, to: string, pageToken?: string) {
     const params = new URLSearchParams({ from, to });
     if (pageToken) params.set('pageToken', pageToken);

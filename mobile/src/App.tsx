@@ -12,6 +12,8 @@ import { pushNative, createPushStorage } from './native-push';
 import ApplicationsScreen from './ApplicationsScreen';
 import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
+import { deviceTimezone } from './schedule-display';
+import { eventAlarm } from './event-alarm';
 import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
@@ -364,7 +366,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
     }
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
-    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions };
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions, deviceTimezone: deviceTimezone() };
     setPending(input); setPanel(null);
     try {
       const result = await api.chat(input);
@@ -656,7 +658,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void briefingAlarm.clear(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void briefingAlarm.clear(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -724,6 +726,8 @@ export default function App() {
     let active = true;
     const sync = async () => {
       try {
+        if (!active || (owner && entryAccount.current !== owner)) return;
+        await eventAlarm.reconcile(owner);
         await briefingAlarm.reconcile(owner);
         if (!owner || !active || entryAccount.current !== owner) return;
         const status = await briefingAlarm.status(owner);
@@ -742,6 +746,7 @@ export default function App() {
     entryAccount.current = null;
     setReady(false);
     try {
+      await eventAlarm.reconcile(null).catch(() => undefined);
       await briefingAlarm.clear(user?.id ?? null).catch(() => undefined);
       const stopping = pushRef.current?.signOut();
       const revoked = await api.logout();
@@ -775,7 +780,7 @@ export default function App() {
           <Stack.Screen name="Contacts" options={{ title: "Call contacts" }}>{({ route }) => <ContactsScreen initialName={route.params?.initialName} />}</Stack.Screen>
           <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
-          <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} />}</Stack.Screen>
+          <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} owner={user.id} alarm={route.params?.alarm} invite={route.params?.invite} openChat={async question => {
             const item = await api.createConversation();
@@ -784,7 +789,7 @@ export default function App() {
           <Stack.Screen name="JobMonitoring" options={{ title: "Job monitoring" }}>{({ navigation }) => <JobMonitoringScreen api={api} openHistory={() => navigation.navigate('JobDiscovery')} />}</Stack.Screen>
           <Stack.Screen name="JobDiscovery" options={{ title: "Job discovery" }}>{({ navigation }) => <JobDiscoveryScreen api={api} prepare={(jobKey, jobTitle) => navigation.navigate('Applications', { jobKey, jobTitle })} />}</Stack.Screen>
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
-          <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} />}</Stack.Screen>
+          <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs?.owner === user.id ? chatPrefs : { useMemory: false, allowActions: false }} setPrefs={prefs => setChatPrefs({ owner: user.id, ...prefs })} />}</Stack.Screen>
         </Stack.Navigator>

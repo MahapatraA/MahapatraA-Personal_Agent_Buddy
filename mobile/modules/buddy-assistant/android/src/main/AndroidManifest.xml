@@ -15,6 +15,17 @@
         <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
       </intent-filter>
     </receiver>
+    <activity android:name="com.mahapatraa.buddy.assistant.BuddyEventAlarmActivity"
+      android:exported="false" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <receiver android:name="com.mahapatraa.buddy.assistant.BuddyEventAlarmReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+      </intent-filter>
+    </receiver>
     <!-- An optional ACTION_ASSIST activity, not an always-listening voice interaction service. -->
     <activity android:name="com.mahapatraa.buddy.assistant.BuddyAssistActivity"
       android:exported="true" android:excludeFromRecents="true"

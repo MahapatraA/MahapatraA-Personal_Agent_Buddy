@@ -80,6 +80,25 @@ describe('Calendar read-only integration', () => {
     const reply = await request(app).get('/calendar/callback').query({ state: secret(), code: 'oauth-code' });
     expect(reply.headers['cache-control']).toBe('no-store'); expect(reply.text).not.toContain('oauth-code'); expect(callback).toHaveBeenCalledOnce();
   });
+  it('requires authentication and exact explicit consent for manual event creation', async () => {
+    const service = new CalendarService();
+    const input = { title: 'Interview', date: '2031-01-02', time: '10:00', timezone: 'Asia/Kolkata', durationMinutes: 30, reminderMinutes: 15 };
+    const preview = { title: input.title, start: '2031-01-02T04:30:00.000Z', end: '2031-01-02T05:00:00.000Z', timezone: input.timezone, reminderMinutes: 15, connectionId: randomUUID() };
+    const review = vi.spyOn(service, 'previewManual').mockResolvedValue(preview);
+    const create = vi.spyOn(service, 'createManual').mockResolvedValue({ id: 'a'.repeat(32) });
+    const app = express(); app.use(express.json()); app.use('/calendar', createCalendarRouter(service)); app.use(errorHandler);
+    const actor = randomUUID(), auth = 'Bearer ' + signAccessToken(actor, randomUUID()), requestId = randomUUID();
+    const post = (path: string, data: unknown) => request(app).post('/calendar/events/' + path).set('Authorization', auth).send(data as object);
+    expect((await request(app).post('/calendar/events/preview').send(input)).status).toBe(401);
+    expect((await post('preview', { ...input, timezone: 'not-a-zone' })).status).toBe(400);
+    expect((await post('preview', input)).body).toEqual(preview);
+    expect(review).toHaveBeenCalledWith(actor, input);
+    expect((await post('create', { requestId, event: preview, consent: false })).status).toBe(400);
+    expect((await post('create', { requestId, event: { ...preview, attendees: ['x@example.org'] }, consent: true })).status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+    expect((await post('create', { requestId, event: preview, consent: true })).status).toBe(201);
+    expect(create).toHaveBeenCalledExactlyOnceWith(actor, requestId, preview);
+  });
   it('requires separate briefing source consent and handles calendar-only briefing without Gmail calls', async () => {
     const repo = new BriefingRepository(), settings = { enabled: true, time: '08:00', timezone: 'UTC', push: false, includeGmail: false, includeCalendar: true };
     const configure = vi.spyOn(repo, 'configure').mockResolvedValue({ ...settings, includeGmailDigest: false, nextRunAt: from });

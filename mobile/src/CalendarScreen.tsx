@@ -1,11 +1,20 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, Linking, StyleSheet, View } from 'react-native';
+import { Alert, Linking, StyleSheet, View, AppState } from 'react-native';
 import { Button, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
-import { ApiError, type BuddyApi, type CalendarStatus, type CalendarEvent } from './api';
+import { ApiError, type BuddyApi, type CalendarStatus, type CalendarEvent, type CalendarPreview } from './api';
 
-export default function CalendarScreen({ api }: { api: BuddyApi }) {
+import * as Crypto from 'expo-crypto';
+import { deviceTimezone, validScheduleTimezone, wallTimeLabel } from './schedule-display';
+import { alarmTimes, eventAlarm, type EventAlarmStatus } from './event-alarm';
+
+function localDay(offset = 0) {
+  const d = new Date(); d.setDate(d.getDate() + offset);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+const formatEvent = (iso: string, timezone: string) => new Date(iso).toLocaleString(undefined, { timeZone: timezone });
+export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: BuddyApi; owner: string; isCurrentOwner: () => boolean }) {
   const [status, setStatus] = useState<CalendarStatus | null>(null);
   const [proof, setProof] = useState('');
   const [items, setItems] = useState<CalendarEvent[]>([]);
@@ -13,11 +22,22 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
   const [next, setNext] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [alarms, setAlarms] = useState<EventAlarmStatus | null>(null);
+  const [notice, setNotice] = useState('');
+  const [title, setTitle] = useState('');
+  const [date, setDate] = useState(localDay(1));
+  const [time, setTime] = useState('10:00');
+  const [zone, setZone] = useState(deviceTimezone);
+  const [duration, setDuration] = useState('30');
+  const [minutes, setMinutes] = useState('15');
+  const [existingMinutes, setExistingMinutes] = useState('15');
+  const [preview, setPreview] = useState<{ event: CalendarPreview; requestId: string } | null>(null);
+  const [creating, setCreating] = useState(false);
   const lock = useRef(false);
   const action = async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
-    try { await work(); } catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to load Calendar.'); }
+    try { await work(); } catch (e) { setError(e instanceof ApiError || e instanceof Error ? e.message : 'Unable to manage Calendar.'); }
     finally { lock.current = false; setBusy(false); }
   };
   const load = async (more = false) => {
@@ -27,21 +47,66 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
     setItems(old => more ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
   };
   const refresh = async () => {
+    setAlarms(await eventAlarm.status(owner).catch(() => null));
     const value = await api.calendarStatus(); setStatus(value);
     setItems([]); setNext(null); setWindow(null);
     if (value.connected) await load();
   };
-  useFocusEffect(useCallback(() => { void action(refresh); }, [api]));
-  const disconnect = () => Alert.alert('Disconnect Calendar?', 'This removes the stored Calendar token and disables Calendar in future briefings. Existing briefing history can be deleted separately.', [
+  useFocusEffect(useCallback(() => { void action(refresh); }, [api, owner]));
+  const disconnect = () => Alert.alert('Disconnect Calendar?', 'This removes the stored Calendar token, cancels Buddy Calendar alarms on this device and disables Calendar in future briefings. Existing briefing history can be deleted separately.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void action(async () => {
-      const result = await api.calendarDisconnect(); await refresh();
+      const result = await api.calendarDisconnect(); await eventAlarm.clear(owner); setPreview(null); await refresh();
       if (!result.revoked) setError('Disconnected locally. Revoke access in Google Account settings.');
     }) }
   ]);
+  const canAlarm = !!alarms?.supported && alarms.exact && alarms.notifications;
+  const prepare = () => void action(async () => {
+    setNotice(''); setPreview(null);
+    if (!validScheduleTimezone(zone) || !/^\d+$/.test(duration) || !/^\d+$/.test(minutes)) throw Error('Enter a valid time zone, duration and reminder minutes.');
+    const event = await api.calendarPreview({ title: title.trim(), date, time, timezone: zone, durationMinutes: Number(duration), reminderMinutes: Number(minutes) });
+    setPreview({ event, requestId: Crypto.randomUUID() });
+  });
+  const create = (withAlarm: boolean) => {
+    if (!preview || creating) return;
+    const { event, requestId } = preview;
+    Alert.alert('Confirm Calendar event', event.title + '\n' + formatEvent(event.start, event.timezone) + ' (' + event.timezone + ')\nReminder: ' + event.reminderMinutes + ' minutes before.' +
+      (withAlarm ? '\nAlso ring a local Buddy alarm on this phone.' : '\nGoogle Calendar notification only.'), [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Create', onPress: () => void action(async () => {
+        if (!isCurrentOwner() || AppState.currentState !== 'active') return;
+        setCreating(true); setNotice(''); setPreview(null);
+        try {
+          let result;
+          try { result = await api.calendarCreate(requestId, event); }
+          catch { setError('Calendar creation was not confirmed. Check Google Calendar before creating another event.'); return; }
+          if (!isCurrentOwner()) return;
+          setTitle(''); setNotice('Calendar event created with Google reminder.');
+          if (withAlarm) {
+            try { setAlarms(await eventAlarm.add(owner, result.id, event.start, event.reminderMinutes)); setNotice('Calendar event created and Buddy alarm scheduled.'); }
+            catch { setError('Calendar event created, but Buddy alarm could not be scheduled. Set it from the event list after checking Android permissions.'); }
+          }
+          await refresh();
+        } finally { setCreating(false); }
+      }) }
+    ]);
+  };
+  const addExisting = (event: CalendarEvent) => {
+    let at: number;
+    try {
+      if (!/^\d+$/.test(existingMinutes)) throw Error('Enter whole reminder minutes.');
+      at = alarmTimes(event.start, Number(existingMinutes)).at;
+    } catch (e) { setError(e instanceof Error ? e.message : 'Invalid alarm time.'); return; }
+    Alert.alert('Set Buddy alarm?', event.title + '\nRing at ' + new Date(at).toLocaleString() + '\nThis replaces any existing Buddy alarm for this event on this phone. Google Calendar is not changed.', [
+      { text: 'Cancel', style: 'cancel' }, { text: 'Set alarm', onPress: () => void action(async () => {
+        if (!isCurrentOwner() || AppState.currentState !== 'active') return;
+        setAlarms(await eventAlarm.add(owner, event.id, event.start, Number(existingMinutes))); setNotice('Buddy alarm scheduled.');
+      }) }
+    ]);
+  };
   return <ScrollView contentContainerStyle={styles.content}>
     <Text style={styles.heading}>Google Calendar</Text>
-    <Text>Primary calendar access. Read-only by default. With optional write permission, Buddy can propose a new event with a custom reminder; you must approve it separately. No invitations, edits, deletion or AI sharing.</Text>
-    <Busy visible={busy} /><Notice text={error} />
+    <Text>Primary calendar access. With optional write permission, create an event manually or approve a voice/chat proposal. A separate Buddy alarm is optional. No invitations, Google event editing or deletion.</Text>
+    <Busy visible={busy} /><Notice text={error} /><Notice text={notice} success />
     <Button title="Refresh" disabled={busy} onPress={() => void action(refresh)} />
     {status && !status.configured && <Text>Calendar OAuth is not configured on the backend.</Text>}
     {status?.configured && !status.connected && <>
@@ -56,15 +121,59 @@ export default function CalendarScreen({ api }: { api: BuddyApi }) {
     {status?.connected && <>
       <Button tone="danger" title="Disconnect Calendar" disabled={busy} onPress={disconnect} />
       <Text>{status.writeAccess ? 'Event creation authorized. In chat, enable Actions and say “Schedule OA tomorrow at 6 pm remind me 15 minutes before.” Review in Approvals.' : status.writeAvailable ? 'Read-only. Disconnect and reconnect with event creation permission to enable proposals.' : 'Read-only mode.'}</Text>
-      <Text>Reminders are delivered by Google Calendar; enable its event notifications on your device.</Text>
+      <Text>Google Calendar reminders remain available separately from Buddy device alarms.</Text>
+      {status.writeAccess && <>
+        <Text style={styles.heading}>Create an event</Text>
+        <TextInput style={styles.input} accessibilityLabel="Event title" placeholder="Interview, online assessment…" value={title} maxLength={120} onChangeText={v => { setTitle(v); setPreview(null); }} />
+        <Text>Date (YYYY-MM-DD)</Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}><Button title="Today" onPress={() => { setDate(localDay()); setPreview(null); }} /><Button title="Tomorrow" onPress={() => { setDate(localDay(1)); setPreview(null); }} /></View>
+        <TextInput style={styles.input} accessibilityLabel="Event date" value={date} maxLength={10} onChangeText={v => { setDate(v); setPreview(null); }} />
+        <Text>Start time · {wallTimeLabel(time)}</Text>
+        <TextInput style={styles.input} accessibilityLabel="Start time (24-hour HH:MM)" value={time} maxLength={5} onChangeText={v => { setTime(v); setPreview(null); }} />
+        <Text>Time zone</Text>
+        <Button title={'Use device time zone (' + deviceTimezone() + ')'} onPress={() => { setZone(deviceTimezone()); setPreview(null); }} />
+        <TextInput style={styles.input} accessibilityLabel="Time zone" autoCapitalize="none" autoCorrect={false} value={zone} onChangeText={v => { setZone(v); setPreview(null); }} />
+        <Text>Duration (minutes)</Text>
+        <TextInput style={styles.input} accessibilityLabel="Duration minutes" keyboardType="number-pad" value={duration} maxLength={3} onChangeText={v => { setDuration(v); setPreview(null); }} />
+        <Text>Remind me this many minutes before</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{['5', '15', '30', '60'].map(v => <Button key={v} title={v + ' min'} tone={minutes === v ? 'primary' : undefined} onPress={() => { setMinutes(v); setPreview(null); }} />)}</View>
+        <TextInput style={styles.input} accessibilityLabel="Reminder minutes before" keyboardType="number-pad" value={minutes} maxLength={5} onChangeText={v => { setMinutes(v); setPreview(null); }} />
+        <Button title="Review event" tone="primary" disabled={busy || !title.trim()} onPress={prepare} />
+        {preview && <View style={styles.card}>
+          <Text style={styles.heading}>{preview.event.title}</Text>
+          <Text>{formatEvent(preview.event.start, preview.event.timezone)} – {formatEvent(preview.event.end, preview.event.timezone)}</Text>
+          <Text>{preview.event.timezone} · Reminder {preview.event.reminderMinutes} min before</Text>
+          <Button tone="primary" title="Create event + ring Buddy alarm" disabled={busy || !canAlarm} onPress={() => create(true)} />
+          <Button title="Create event (Google reminder only)" disabled={busy} onPress={() => create(false)} />
+          {!canAlarm && <Text>Enable Buddy alarm permissions below to ring on this phone.</Text>}
+        </View>}
+      </>}
       <Text style={styles.heading}>Upcoming seven days</Text>
       {!items.length && !busy && !error && <Text>No events in this page.</Text>}
+      {canAlarm && <><Text>Reminder minutes before an existing event</Text><TextInput style={styles.input} accessibilityLabel="Existing event alarm minutes before" keyboardType="number-pad" maxLength={5} value={existingMinutes} onChangeText={setExistingMinutes} /></>}
       {items.map(event => <View key={event.id} style={styles.card}>
         <Text style={styles.heading}>{event.title || '(No title)'}</Text>
         <Text>{event.allDay ? event.start + ' – ' + event.end + ' (all-day, end exclusive)' : new Date(event.start).toLocaleString() + ' – ' + new Date(event.end).toLocaleString()}</Text>
+        {!event.allDay && canAlarm && <Button title="Set Buddy alarm" disabled={busy} onPress={() => addExisting(event)} />}
       </View>)}
       {next && <Button title="Load more events" disabled={busy} onPress={() => void action(() => load(true))} />}
     </>}
+      <Text style={styles.heading}>Buddy device alarms</Text>
+      <Text>Optional, local ringing even when offline. Android controls sound, exact timing and full-screen access. Snooze for 5 minutes if still before the event. If you change an event in Google Calendar, cancel and replace its Buddy alarm manually.</Text>
+      {alarms?.supported ? <>
+        <Text>Exact alarms: {alarms.exact ? 'Allowed' : 'Not allowed'} · Notifications: {alarms.notifications ? 'Allowed' : 'Blocked'}</Text>
+        <Text>Sound: {alarms.audible ? 'Configured' : 'Silent'} · Full screen: {alarms.fullscreen ? 'Allowed' : 'Optional, not allowed'}</Text>
+        <Button title="Manage exact alarm permission" onPress={() => void action(() => eventAlarm.permission('exact'))} />
+        <Button title="Manage alarm notification settings" onPress={() => void action(() => eventAlarm.permission('notifications'))} />
+        <Button title="Manage full-screen alarm access" onPress={() => void action(() => eventAlarm.permission('fullscreen'))} />
+        {alarms.items.length === 0 && <Text>No Buddy alarms scheduled on this device.</Text>}
+        {alarms.items.map(alarm => <View key={alarm.id} style={styles.card}>
+          <Text style={styles.heading}>{items.find(item => item.id === alarm.eventId)?.title || 'Calendar event reminder'}</Text>
+          <Text>{alarm.ringing ? 'Ringing' : !canAlarm ? 'Permission required' : 'Scheduled'}: {new Date(alarm.at).toLocaleString()}</Text>
+          <Text>Event: {new Date(alarm.start).toLocaleString()}</Text>
+          <Button tone="danger" title="Cancel Buddy alarm" disabled={busy} onPress={() => void action(async () => { setAlarms(await eventAlarm.cancel(owner, alarm.id)); setNotice('Buddy alarm cancelled; Google Calendar unchanged.'); })} />
+        </View>)}
+      </> : <Text>Local alarms require the updated Android APK. Google reminders remain available.</Text>}
     {status && !status.configured && <Button tone="danger" title="Remove stored Calendar connection" disabled={busy} onPress={disconnect} />}
   </ScrollView>;
 }

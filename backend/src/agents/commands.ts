@@ -10,7 +10,7 @@ import { MonitoringRepository } from '../monitoring/repository';
 import { sourceFingerprint } from '../monitoring/types';
 import { jobsConfig } from '../jobs/config';
 import { withAbort } from './abort';
-import { eventRequest, parseEventRequest, resolveWallTime } from '../integrations/calendar/event';
+import { eventRequest, normalizeEventRequest, parseEventRequest, resolveWallTime } from '../integrations/calendar/event';
 import { ApprovalRepository } from '../approvals/repository';
 import { getDatabase } from '../db/client';
 import { calendarConnections } from '../db/schema';
@@ -54,7 +54,7 @@ export function parseReminderRequest(text: string, now: Date, zone: string): str
 // history, model output, or an arbitrary keyword mention as permission to run a tool.
 export function classifyCommand(message: string): LocalCommand | null {
   if (message.length > 350) return null;
-  const text = clean(message).replace(/^\s*(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[?!.,]+$/, '').trim();
+  const text = normalizeEventRequest(clean(message).replace(/^\s*(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[?!.,]+$/, '').trim());
   const numbered = /^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|read|brief me on|give me a summary of) (?:my |the )?(?:last|latest|recent|most recent) (\d{1,3}) (?:gmails?|emails?|messages?|mails?)(?: (?:from )?today)?$/i.exec(text);
   if (numbered && Number(numbered[1]) >= 1 && Number(numbered[1]) <= 25)
     return { kind: 'gmail', scope: /\btoday$/i.test(text) ? 'today' : 'recent', limit: Number(numbered[1]) };
@@ -110,7 +110,7 @@ export class CommandRouter {
       monitoring: new MonitoringRepository(), jobsEnabled: () => !!jobsConfig(), briefings: new BriefingRepository(), digest: new GmailDigestService(), now: () => new Date(), approvals: new ApprovalRepository(),
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
-  async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean }): Promise<string> {
+  async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean; deviceTimezone?: string }): Promise<string> {
     const timeout = AbortSignal.timeout(15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
@@ -168,13 +168,13 @@ export class CommandRouter {
               if (!status.writeAccess) return 'Calendar writing requires separate authorization. Open Calendar in Tools to check write access. No event was created.';
               const connectionId = await this.dependencies.connection(userId);
               if (!connectionId) return 'Reconnect Calendar with event creation permission.';
-              const zone = (await briefings.settings(userId)).timezone;
+              const zone = run.deviceTimezone && validTimezone(run.deviceTimezone) ? run.deviceTimezone : (await briefings.settings(userId)).timezone;
               const event = parseEventRequest(command.eventRequest, now(), zone, connectionId);
-              if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (set in Daily briefing). No event was created.';
+              if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (device time zone when available; otherwise Daily briefing). No event was created.';
               signal.throwIfAborted();
               await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
               return 'Calendar proposal ready: ' + event.title + '\nStart: ' + event.start + '\nEnd: ' + event.end + '\nTime zone: ' + zone +
-                '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals. No event has been created.';
+                '\nReminder: ' + event.reminderMinutes + ' minutes before via Google Calendar. Review the exact proposal in Approvals, where you can also choose a Buddy device alarm. No event has been created.';
             }
             signal.throwIfAborted();
             const current = now();

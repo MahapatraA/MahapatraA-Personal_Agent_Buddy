@@ -84,6 +84,25 @@ class BuddyAssistantModule : Module() {
       postDiagnostic(requireNotNull(appContext.reactContext), false, false)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("eventAlarmStatus") { owner: String ->
+      EventAlarm.status(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addEventAlarm") { owner: String, eventId: String, start: Double, at: Double ->
+      check(start.isFinite() && at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.add(requireNotNull(appContext.reactContext), owner, eventId, start.toLong(), at.toLong())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelEventAlarm") { owner: String, id: String ->
+      EventAlarm.cancel(requireNotNull(appContext.reactContext), owner, id)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearEventAlarms") { owner: String? ->
+      EventAlarm.clear(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reconcileEventAlarms") { owner: String? ->
+      EventAlarm.reconcile(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("briefingAlarmStatus") { owner: String ->
       BriefingAlarm.status(requireNotNull(appContext.reactContext), owner)
     }.runOnQueue(Queues.MAIN)
@@ -193,6 +212,6 @@ private fun postDiagnostic(context: Context, briefing: Boolean, local: Boolean):
     @Suppress("DEPRECATION")
     builder.setDefaults(Notification.DEFAULT_SOUND or Notification.DEFAULT_VIBRATE)
   }
-  manager.notify(if (local) { if (briefing) 3811 else 3810 } else 3812, builder.build())
+  manager.notify(if (local) { if (briefing) 3831 else 3830 } else 3832, builder.build())
   return true
 }

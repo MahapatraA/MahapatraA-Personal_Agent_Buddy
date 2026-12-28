@@ -2,11 +2,12 @@ import { boundedWork } from '../middleware/security.middleware';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ChatService } from '../services/chat.service';
+import { validTimezone } from '../briefings/schedule';
 import { parse, userId } from './conversation.controller';
 
 const runChat = boundedWork(8);
 const body = z.strictObject({
-  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false)
+  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional()
 });
 export function chatController(service: ChatService) {
   return async (req: Request, res: Response): Promise<void> => {

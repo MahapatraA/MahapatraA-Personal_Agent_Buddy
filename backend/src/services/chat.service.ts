@@ -31,7 +31,7 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
     const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true);
@@ -72,7 +72,7 @@ export class ChatService {
       } else if (command) {
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
-        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: input.allowActions ?? false });
+        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: input.allowActions ?? false, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);

@@ -1,7 +1,7 @@
 import { classifyCommand, type LocalCommand, type LocalCommandKind } from './commands';
 import { classifyWebCommand, type WebCommand } from '../integrations/web-search/command';
 import { withAbort } from './abort';
-import { eventRequest } from '../integrations/calendar/event';
+import { eventRequest, normalizeEventRequest } from '../integrations/calendar/event';
 import { commandText, naturalReadIntent, unsupportedReadIntent } from './natural-intent';
 
 type Command = LocalCommand | WebCommand;
@@ -15,12 +15,12 @@ const separate = 'Please make those requests separately. Buddy can combine up to
 const prefix = /^(?:hey[ ,]+)?buddy[,: ]+/i;
 const polite = /^(?:(?:can|could|would) you(?: please)?|please) +/i;
 const delimiter = /(?:\s+and\s+(?:then\s+)?|,\s*(?:and\s+)?(?:then\s+)?|\s+then\s+|;\s*)/gi;
-const reminderSuffix = /^remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before)[?!.]?$/i;
+const reminderSuffix = /^remind me (?:before \d{1,5} (?:minutes?|mins?|hours?|hrs?)|\d{1,5} (?:minutes?|mins?|hours?|hrs?) before)[?!.]?$/i;
 const taskStart = /^(?:(?:can|could|would|will) you(?: please)? |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|add|call|dial|send|email|delete|apply|submit|tailor|cancel|enable|disable|give|what|do|tell|catch|help|play|set|are|which|sum|recap)\b/i;
 
 function localIntent(message: string): Command | null {
-  let text = commandText(message);
-  if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?)|\d{1,5} (?:minutes?|mins?) before))$/i, ' $1');
+  let text = normalizeEventRequest(commandText(message));
+  if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?|hours?|hrs?)|\d{1,5} (?:minutes?|mins?|hours?|hrs?) before))$/i, ' $1');
   text = text.replace(/’/g, "'")
     .replace(/^(?:set|create) (?:a )?reminder (?:for )?(?=(?:in |at |today at |tomorrow at ))/i, 'Remind me ');
   const draft = /^(?:schedule|create|add|book) (?:an? )?(?:calendar )?event (?:called|for) ([\p{L}\p{N} ._()&'-]{1,100})$/iu.exec(text);
@@ -64,9 +64,10 @@ function readOnly(command: Command): command is LocalCommand {
 /** A bounded, fail-closed planner for fresh user instructions. No model, memory,
  * previous tool result, or external page participates in permission decisions. */
 export function planRequest(message: string): RequestPlan {
-  const text = message.trim().replace(prefix, '');
+  const original = message.trim().replace(prefix, '');
+  const text = normalizeEventRequest(original.replace(polite, ''));
   // Never normalize invisible characters into an executable command.
-  if (/[\p{Cc}\p{Cf}]/u.test(message) || text.length > 350) {
+  if (/[\p{Cc}\p{Cf}]/u.test(message) || original.length > 350 || text.length > 350) {
     if (classifyWebCommand(text)) return { kind: 'single', command: { kind: 'web', query: null } };
     if (/^(?:(?:can|could|would|will) you |please )?(?:summari[sz]e|summeri[sz]e|brief|show|read|check|open|list|find|search|look|monitor|track|schedule|remind|create|call|dial)\b/i.test(text) && /\b(?:gmail|emails?|inbox|calendar|jobs?|briefing|reminder|web|online|contacts?|call|dial|notifications?|applications?)\b/i.test(text)) return { kind: 'clarify', content: 'Use a short, single-line request for Buddy tools (up to 350 characters). No tool was run.' };
     return { kind: 'chat' };

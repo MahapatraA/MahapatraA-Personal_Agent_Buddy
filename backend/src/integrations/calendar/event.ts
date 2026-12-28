@@ -37,13 +37,51 @@ export function resolveWallTime(day: string, hour: number, minute: number, zone:
   // Reject missing or repeated wall times rather than silently moving an event.
   return candidates.size === 1 ? new Date([...candidates][0]) : null;
 }
+export const manualEventInput = z.strictObject({
+  title: eventInput.shape.title,
+  date: z.iso.date(),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  timezone: eventInput.shape.timezone,
+  durationMinutes: z.number().int().min(1).max(480),
+  reminderMinutes: eventInput.shape.reminderMinutes
+});
+export type ManualEventInput = z.infer<typeof manualEventInput>;
+export function buildManualEvent(input: ManualEventInput, connectionId: string, now: Date): EventInput {
+  const [hour, minute] = input.time.split(':').map(Number);
+  const start = resolveWallTime(input.date, hour, minute, input.timezone);
+  if (!start) throw new HttpError(400, 'Choose an unambiguous local date and time.');
+  const event = eventInput.parse({ title: input.title, start: start.toISOString(),
+    end: new Date(+start + input.durationMinutes * 60000).toISOString(), timezone: input.timezone,
+    reminderMinutes: input.reminderMinutes, connectionId });
+  validateEvent(event, now);
+  return event;
+}
 export const eventRequest = /^(?:please )?(?:(?:schedule|create|add|book) (?:an? (?:calendar )?event(?: (?:called|for))? |my )?|(?:i want to (?:do|schedule|attend)) )/i;
+// A declarative event plus an explicit reminder is an action request, not a
+// bare statement about the user's schedule. Preserve the title as user text.
+export function normalizeEventRequest(text: string): string {
+  if (!eventRequest.test(text) && !/^(?:please )?(?:i have |my )/i.test(text)) return text;
+  // Accept speech transcripts with explicit month names and year, without
+  // guessing ambiguous numeric formats or missing years.
+  const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+  const month = '(' + months.join('|') + ')';
+  const day = '(\\d{1,2})(?:st|nd|rd|th)?';
+  const iso = (y: string, m: string, d: string) => y + '-' + String(months.indexOf(m.toLowerCase()) + 1).padStart(2, '0') + '-' + d.padStart(2, '0');
+  text = text.replace(new RegExp('(?: on)? ' + day + ' ' + month + ' (\\d{4})(?= at )', 'i'), (_all, d, m, y) => ' ' + iso(y, m, d))
+    .replace(new RegExp('(?: on)? ' + month + ' ' + day + ',? (\\d{4})(?= at )', 'i'), (_all, m, d, y) => ' ' + iso(y, m, d))
+    .replace(/ on (\d{4}-\d{2}-\d{2})(?= at )/i, ' $1')
+    .replace(/\b([ap])\.m\.?(?=\s|,|$)/gi, '$1m');
+  const m = /^(?:please )?(?:i have (?:an? |my )?|my )(.{1,120}?) (?:is )?(today|tomorrow|\d{4}-\d{2}-\d{2}) at (.+?)(?:,? (?:and )?remind me )(.+)$/i.exec(text);
+  return m ? 'Schedule ' + m[1] + ' ' + m[2] + ' at ' + m[3] + ' remind me ' + m[4] : text;
+}
 export function parseEventRequest(text: string, now: Date, timezone: string, connectionId: string): EventInput | null {
-  if (!validTimezone(timezone) || !eventRequest.test(text)) return null;
-  const rest = text.replace(eventRequest, '');
-  const match = /^(.{1,120}?)(?: (today|tomorrow|\d{4}-\d{2}-\d{2}))? at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?: for (\d{1,3}) (?:minutes?|mins?))?[, ]+remind me (?:before (\d{1,5}) (?:minutes?|mins?)|(\d{1,5}) (?:minutes?|mins?) before)$/i.exec(rest);
+  if (!validTimezone(timezone)) return null;
+  const normalized = normalizeEventRequest(text);
+  if (!eventRequest.test(normalized)) return null;
+  const rest = normalized.replace(eventRequest, '');
+  const match = /^(.{1,120}?)(?: (today|tomorrow|\d{4}-\d{2}-\d{2}))? at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?: for (\d{1,3}) (?:minutes?|mins?))?[, ]+remind me (?:before (\d{1,5}) (minutes?|mins?|hours?|hrs?)|(\d{1,5}) (minutes?|mins?|hours?|hrs?) before)$/i.exec(rest);
   if (!match) return null;
-  const [, title, day, hourText, minuteText, ampm, duration, before, after] = match;
+  const [, title, day, hourText, minuteText, ampm, duration, before, beforeUnit, after, afterUnit] = match;
   if (/\b(?:and then|then|invite|send|delete|edit|cancel|ignore)\b/i.test(title) || /https?:|["\n]/i.test(title)) return null;
   let hour = Number(hourText), minute = Number(minuteText ?? 0);
   if (minute > 59 || (ampm ? hour < 1 || hour > 12 : hour > 23 || minuteText === undefined)) return null;
@@ -54,7 +92,7 @@ export function parseEventRequest(text: string, now: Date, timezone: string, con
   const start = resolveWallTime(date, hour, minute, timezone);
   if (!start) return null;
   const parsed = eventInput.safeParse({ title, timezone, start: start.toISOString(), end: new Date(+start + Number(duration ?? 30) * 60000).toISOString(),
-    reminderMinutes: Number(before ?? after), connectionId });
+    reminderMinutes: Number(before ?? after) * (/^(?:hours?|hrs?)$/i.test(beforeUnit ?? afterUnit) ? 60 : 1), connectionId });
   if (!parsed.success) return null;
   try { validateEvent(parsed.data, now); return parsed.data; } catch { return null; }
 }
