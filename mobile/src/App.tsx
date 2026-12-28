@@ -862,9 +862,12 @@ export default function App() {
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} owner={user.id} alarm={route.params?.alarm} invite={route.params?.invite} openChat={async question => {
-            const item = await api.createConversation();
-            if (navigation.isFocused() && AppState.currentState === 'active') navigation.navigate('Chat', { id: item.id, title: item.title, initialDraft: question });
+          <Stack.Screen name="Briefings" options={{ title: "Daily briefing" }}>{({ route, navigation }) => <BriefingsScreen api={api} owner={user.id} alarm={route.params?.alarm} invite={route.params?.invite} isCurrentOwner={() => entryAccount.current === user.id} openChat={async (question, conversationId, current) => {
+            const account = user.id;
+            if (!current() || entryAccount.current !== account || !navigation.isFocused() || AppState.currentState !== 'active') return;
+            const item = conversationId ? { id: conversationId, title: 'Briefing follow-up' } : await api.createConversation();
+            if (current() && entryAccount.current === account && navigation.isFocused() && AppState.currentState === 'active')
+              navigation.navigate('Chat', { id: item.id, title: item.title, initialDraft: question });
           }} />}</Stack.Screen>
           <Stack.Screen name="JobMonitoring" options={{ title: "Job monitoring" }}>{({ navigation }) => <JobMonitoringScreen api={api} openHistory={() => navigation.navigate('JobDiscovery')} />}</Stack.Screen>
           <Stack.Screen name="JobDiscovery" options={{ title: "Job discovery" }}>{({ navigation }) => <JobDiscoveryScreen api={api} prepare={(jobKey, jobTitle) => navigation.navigate('Applications', { jobKey, jobTitle })} />}</Stack.Screen>

@@ -2,12 +2,15 @@ import type { Briefing } from './api';
 
 export type BriefingVoiceTopic = 'all' | 'gmail' | 'calendar' | 'jobs';
 export function briefingTopic(question: string): BriefingVoiceTopic | null {
-  const q = question.toLowerCase().trim().replace(/[.!?]+$/, '');
+  const q = question.toLowerCase().trim().replace(/^(?:hey )?buddy[, :]+/, '').replace(/[.!?]+$/, '');
   if (/^(repeat|repeat (the |my )?briefing|read (the |my )?briefing|read it again)$/.test(q)) return 'all';
-  if (/^(emails?|gmail|read (my |the )?emails?|summari[sz]e (my |the )?emails?|tell me about (my |the )?emails?)$/.test(q)) return 'gmail';
-  if (/^(calendar|events|schedule|read (my |the )?calendar|what is on my calendar|what is my schedule|tell me about (my |the )?calendar)$/.test(q)) return 'calendar';
+  if (/^(emails?|gmail|read (my |the )?emails?|summari[sz]e (my |the )?(recent |latest )?(emails?|gmail)|summerise (my |the )?(recent |latest )?(emails?|gmail)|tell me about (my |the )?emails?)$/.test(q)) return 'gmail';
+  if (/^(calendar|events|schedule|read (my |the )?calendar|what is on my calendar|what(?: is|'s) my schedule|what(?: is|'s) on my calendar|what(?: is|'s) on my schedule|tell me about (my |the )?calendar)$/.test(q)) return 'calendar';
   if (/^(jobs|read (my |the )?jobs|tell me about (my |the )?jobs|what jobs did you find)$/.test(q)) return 'jobs';
   return null;
+}
+export function isBriefingStop(text: string) {
+  return /^(?:(?:hey )?buddy[, :]+)?(?:stop|end|finish)(?: (?:the |my )?(?:briefing|voice briefing|conversation))?[.!?]?$/i.test(text.trim());
 }
 const clean = (text: string, max = 180) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0,max);
 export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {

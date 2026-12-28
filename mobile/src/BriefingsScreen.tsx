@@ -5,11 +5,14 @@ import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
 import { deviceTimezone, validScheduleTimezone, wallTimeLabel, nextRunLabel } from './schedule-display';
 import { voice } from './native-voice';
-import { briefingNarration, briefingTopic } from './briefing-voice';
+import * as Crypto from 'expo-crypto';
+import { VoiceConversation } from './voice-conversation';
+import { briefingFollowup } from './briefing-followup';
+import { briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 import { briefingAlarm, noAlarm, matchAlarmBriefing, type AlarmInvitation } from './briefing-alarm';
 import { ApiError, type BuddyApi, type Briefing, type BriefingSettings } from './api';
 
-export default function BriefingsScreen({ api, owner, alarm, invite, openChat }: { api: BuddyApi; owner: string; alarm?: AlarmInvitation; invite?: string; openChat: (question: string) => Promise<void> }) {
+export default function BriefingsScreen({ api, owner, alarm, invite, openChat, isCurrentOwner }: { api: BuddyApi; owner: string; alarm?: AlarmInvitation; invite?: string; isCurrentOwner: () => boolean; openChat: (question: string, conversationId: string | undefined, current: () => boolean) => Promise<void> }) {
   const [settings, setSettings] = useState<BriefingSettings>({ enabled: false, time: '08:00', times: ['08:00'], voiceCall: false, timezone: deviceTimezone(), push: false, includeGmail: true, includeGmailDigest: false, includeCalendar: false, includeJobs: false });
   const [alarmStatus, setAlarmStatus] = useState(noAlarm);
   const [saved, setSaved] = useState<BriefingSettings | null>(null);
@@ -28,26 +31,67 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
   const [talking, setTalking] = useState<Briefing | null>(null);
   const [question, setQuestion] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
+  const talkingRef = useRef<Briefing | null>(null);
+  const ownerCheck = useRef(isCurrentOwner); ownerCheck.current = isCurrentOwner;
+  const aiRef = useRef(false), aiId = useRef<string | undefined>(undefined);
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [answer, setAnswer] = useState('');
+  const sendRef = useRef<(text: string) => Promise<string | null>>(async () => null);
+  const foreground = () => focused.current && ownerCheck.current() && AppState.currentState === 'active';
+  // Reuse the bounded, serial conversation loop, but scope both capture and
+  // playback to the briefing modal. Ending it cannot cancel another feature.
+  const [conversation] = useState(() => new VoiceConversation({
+    voice: {
+      snapshot: () => voice.snapshot(),
+      dictate: (commit, _purpose, complete, requestPermission) => voice.dictate(commit, 'briefing', complete, requestPermission),
+      speak: (text, _purpose, complete) => voice.speak(text, 'briefing', complete),
+      cancelConversation: () => voice.cancelBriefing()
+    },
+    foreground, ready: () => !!talkingRef.current,
+    send: text => sendRef.current(text)
+  }));
+  const [conversationState, setConversationState] = useState(conversation.snapshot());
   const times = settings.times ?? [settings.time];
   const validTimes = times.length >= 1 && times.length <= 6 && new Set(times).size === times.length && times.every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
-  const stopVoice = () => { generation.current++; clearTimeout(alarmPoll.current); setWaitingAlarm(false); setInvitation(null); setTalking(null); setQuestion(''); void voice.cancel(); };
+  const stopVoice = () => {
+    generation.current++; clearTimeout(alarmPoll.current);
+    if (alarm) alarmConsumed.current = alarm.id;
+    if (invite) consumedInvite.current = invite;
+    talkingRef.current = null; aiRef.current = false; aiId.current = undefined;
+    if (conversation.snapshot().phase !== 'inactive') conversation.end();
+    else void voice.cancelBriefing();
+    setWaitingAlarm(false); setInvitation(null); setTalking(null); setQuestion(''); setAiEnabled(false); setAnswer('');
+  };
+  const pendingAlarm = () => !!alarm && alarm.id !== alarmConsumed.current && Date.now() >= alarm.at && Date.now() - alarm.at < 300000;
+  const retryAlarm = (stamp: number) => {
+    if (!foreground() || stamp !== generation.current || !pendingAlarm()) return false;
+    setWaitingAlarm(true); clearTimeout(alarmPoll.current);
+    alarmPoll.current = setTimeout(() => {
+      if (foreground() && stamp === generation.current) {
+        if (lock.current) { if (!retryAlarm(stamp)) { setWaitingAlarm(false); setError('The scheduled briefing is not ready. Refresh history to listen when available.'); } }
+        else void action(refresh);
+      }
+    }, 5000);
+    return true;
+  };
   const refresh = async () => {
     const stamp = generation.current;
     const [config, history] = await Promise.all([api.briefingSettings(), api.listBriefings()]);
+    if (!foreground() || stamp !== generation.current) return;
     const { available, nextRunAt, ...values } = config;
     setSaved(values);
     try { setAlarmStatus(await briefingAlarm.sync(owner, values)); } catch { setAlarmStatus(await briefingAlarm.status(owner).catch(() => noAlarm)); }
+    if (!foreground() || stamp !== generation.current) return;
     setAvailable(available); setNextRun(nextRunAt); setSavedTimezone(values.timezone); setSettings(!values.enabled && values.timezone === 'UTC' ? { ...values, timezone: deviceTimezone() } : values); setItems(history.items); setLoaded(true);
     if (alarm && alarm.id !== alarmConsumed.current && focused.current && stamp === generation.current && AppState.currentState === 'active') {
       const matching = matchAlarmBriefing(alarm, values, history.items);
       if (matching) {
-        alarmConsumed.current = alarm.id; setWaitingAlarm(false);
+        alarmConsumed.current = alarm.id; clearTimeout(alarmPoll.current); setWaitingAlarm(false);
         // Native Answer explicitly authorized this foreground briefing; still require an idle voice engine.
         if (voice.snapshot().phase === 'idle') startVoice(matching, true);
         else setInvitation(matching);
-      } else if (values.enabled && Date.now() - alarm.at < 300000 && Date.now() >= alarm.at) {
-        setWaitingAlarm(true); clearTimeout(alarmPoll.current);
-        alarmPoll.current = setTimeout(() => { if (focused.current && stamp === generation.current && AppState.currentState === 'active') void action(refresh); }, 5000);
+      } else if (values.enabled && retryAlarm(stamp)) {
+        // Wait only for this occurrence, never play previous history.
       } else { alarmConsumed.current = alarm.id; setWaitingAlarm(false); setError('The scheduled briefing is not ready. Refresh history to listen when available.'); }
     } else if (invite && invite !== consumedInvite.current && focused.current && stamp === generation.current && AppState.currentState === 'active') {
       consumedInvite.current = invite;
@@ -58,14 +102,19 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
   const action = async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
-    try { await work(); } catch (e) { setWaitingAlarm(false); setError(e instanceof ApiError ? e.message : 'Unable to load briefing.'); }
+    const stamp = generation.current;
+    try { await work(); } catch (e) {
+      if (work !== refresh || !retryAlarm(stamp)) setWaitingAlarm(false);
+      setError(e instanceof ApiError ? e.message : 'Unable to load briefing.');
+    }
     finally { lock.current = false; setBusy(false); }
   };
   useFocusEffect(useCallback(() => {
     focused.current = true; generation.current++;
     const unsubscribe = voice.subscribe(setVoiceState);
+    const offConversation = conversation.subscribe(setConversationState);
     const state = AppState.addEventListener('change', next => {
-      if (next === 'active') void briefingAlarm.status(owner).then(setAlarmStatus).catch(() => undefined);
+      if (next === 'active') void briefingAlarm.status(owner).then(value => { if (foreground()) setAlarmStatus(value); }).catch(() => undefined);
       if (next === 'background' || (next !== 'active' && voice.snapshot().phase !== 'permission')) stopVoice();
     });
     const load = () => {
@@ -74,29 +123,54 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
       void action(refresh);
     };
     load();
-    return () => { focused.current = false; unsubscribe(); state.remove(); stopVoice(); };
+    return () => { focused.current = false; unsubscribe(); offConversation(); state.remove(); stopVoice(); };
   }, [api, owner, invite, alarm?.id]));
   const startVoice = (item: Briefing, interactive = false) => {
-    if (!focused.current || AppState.currentState !== 'active' || voice.snapshot().phase !== 'idle') return;
+    if (!foreground() || voice.snapshot().phase !== 'idle' || conversation.snapshot().phase !== 'inactive') return;
+    if (talkingRef.current !== item) { aiRef.current = false; aiId.current = undefined; setAiEnabled(false); setAnswer(''); }
+    talkingRef.current = item;
     setInvitation(null); setTalking(item); setQuestion('');
+    if (interactive) conversation.start(false, briefingNarration(item));
+    else void voice.speak(briefingNarration(item), 'briefing');
+  };
+  const askVoice = () => { if (talkingRef.current && foreground()) conversation.start(); };
+  sendRef.current = async text => {
+    const item = talkingRef.current;
+    if (!item || !foreground() || conversation.snapshot().phase !== 'processing') return null;
     const stamp = generation.current;
-    void voice.speak(briefingNarration(item), 'reply', outcome => {
-      if (!interactive || outcome.error || outcome.cancelled || !focused.current || stamp !== generation.current || AppState.currentState !== 'active') return;
-      setTimeout(() => { if (focused.current && stamp === generation.current && AppState.currentState === 'active') listenQuestion(item, stamp); }, 500);
+    const current = () => foreground() && stamp === generation.current &&
+      talkingRef.current === item && conversation.snapshot().phase === 'processing';
+    const reply = await briefingFollowup(item, text, aiRef.current, {
+      current, conversationId: () => aiId.current, create: () => api.createConversation('Briefing follow-up'),
+      remember: id => { aiId.current = id; }, chat: input => api.chat(input),
+      requestId: () => Crypto.randomUUID(), timezone: deviceTimezone
     });
+    if (!current() || reply.kind === 'stale') return null;
+    if (reply.kind === 'stop') { stopVoice(); return null; }
+    if (reply.kind === 'local') { setQuestion(''); return reply.text; }
+    if (reply.kind === 'ai') { setAnswer(reply.text); return reply.text; }
+    if (reply.kind === 'draft') {
+      setQuestion(reply.text);
+      conversation.end('Review this question in chat, or enable optional AI follow-ups.');
+    } else conversation.end('Check the saved conversation before retrying this question.');
+    return null;
   };
-  const askVoice = () => {
-    if (!talking || !focused.current || voice.snapshot().phase !== 'idle') return;
-    listenQuestion(talking, generation.current);
+  const enableAI = () => {
+    const stamp = generation.current, item = talkingRef.current;
+    Alert.alert('Enable AI follow-ups for this briefing?', 'Other spoken questions will be sent as chat messages to your configured AI provider. The briefing itself is not attached. Memory and actions remain off. You can pause or end the session at any time. Sent requests may finish after you stop.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Enable', onPress: () => {
+        if (foreground() && stamp === generation.current && item === talkingRef.current && conversation.snapshot().phase === 'inactive') {
+          aiRef.current = true; setAiEnabled(true);
+        }
+      }}
+    ]);
   };
-  const listenQuestion = (item: Briefing, stamp: number) => {
-    if (voice.snapshot().phase !== 'idle') return;
-    void voice.dictate(text => {
-      if (!focused.current || stamp !== generation.current || AppState.currentState !== 'active') return;
-      const topic = briefingTopic(text);
-      if (topic) { setQuestion(''); void voice.speak(briefingNarration(item, topic)); }
-      else setQuestion(text);
-    }, 'briefing');
+  const reviewChat = (draft: string) => {
+    const id = aiId.current;
+    stopVoice();
+    const stamp = generation.current;
+    void action(() => openChat(draft, id, () => foreground() && stamp === generation.current));
   };
   const save = () => {
     const persist = () => void action(async () => { await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest); await refresh(); });
@@ -166,26 +240,37 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat }:
         <Text>Your voice briefing</Text>
         <Button tone="primary" title="Answer and listen" disabled={voiceState.phase !== 'idle'} onPress={() => { if (invitation) startVoice(invitation); }} />
         <Button title="Answer and talk" disabled={voiceState.phase !== 'idle'} onPress={() => { if (invitation) startVoice(invitation, true); }} />
-        <Text>Answer and talk reads the briefing, then listens once for your follow-up. Other commands can be reviewed in chat.</Text>
+        <Text>Answer and talk reads your briefing and alternates listening and spoken replies. Say “end briefing” to stop. Other questions require chat review unless you enable AI follow-ups.</Text>
         <Button tone="danger" title="Dismiss"  onPress={() => setInvitation(null)} />
       </View></View>
     </Modal>
     {talking && <Modal visible animationType="fade" onRequestClose={stopVoice}><ScrollView contentContainerStyle={[styles.content, { flexGrow: 1, justifyContent: 'center' }]}><View style={styles.card}>
-      <Text style={styles.heading}>Voice briefing · {voiceState.phase === 'speaking' ? 'Speaking' : voiceState.phase === 'listening' ? 'Listening' : voiceState.phase === 'starting' || voiceState.phase === 'permission' ? 'Preparing microphone' : 'Ready'}</Text>
-      <Notice text={voiceState.error} />
-      <Text>Ask “repeat”, “read my emails”, “what is my schedule” or “read my jobs”. Other questions can be reviewed in chat.</Text>
-      {voiceState.phase === 'idle' ? <>
+      <Text style={styles.heading}>Voice briefing · {conversationState.phase === 'processing' ? 'Thinking' : voiceState.phase === 'speaking' ? 'Speaking' : voiceState.phase === 'listening' ? 'Listening' : voiceState.phase === 'starting' || voiceState.phase === 'permission' ? 'Preparing microphone' : conversationState.phase === 'between' ? 'Preparing next turn' : 'Ready'}</Text>
+      <Notice text={voiceState.error || conversationState.notice} />
+      <Text>Ask about emails, schedule or saved jobs. Say “end briefing” to stop. No background microphone or automatic actions.</Text>
+      {answer ? <Text selectable>{answer}</Text> : null}
+      {conversationState.phase === 'inactive' && voiceState.phase === 'idle' ? <>
         <Button title="Repeat briefing" onPress={() => startVoice(talking)} />
-        <Button title="Ask a voice question" onPress={askVoice} />
+        <Button title="Continue voice conversation" onPress={askVoice} />
+        <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
+          if (aiEnabled) { aiRef.current = false; setAiEnabled(false); } else enableAI();
+        }} />
         <TextInput accessibilityLabel="Follow-up question" placeholder="Or type a follow-up question" value={question} maxLength={4000} onChangeText={setQuestion} />
         <Button title="Ask Buddy" disabled={!question.trim() || busy} onPress={() => {
           const topic = briefingTopic(question);
-          if (topic) { setQuestion(''); void voice.speak(briefingNarration(talking, topic)); }
-          else { const draft = question.trim(); stopVoice(); void action(() => openChat(draft)); }
+          if (isBriefingStop(question)) stopVoice();
+          else if (topic) { setQuestion(''); void voice.speak(briefingNarration(talking, topic), 'briefing'); }
+          else reviewChat(question.trim());
         }} />
+        {aiId.current && <Button title="Open AI follow-up chat" onPress={() => reviewChat('')} />}
       </> : <>
         {voiceState.phase === 'listening' && <Button title="Finish question" onPress={() => voice.stopDictation()} />}
-        <Button title="Stop voice" onPress={() => void voice.cancel()} />
+        {conversationState.phase === 'speaking' && <Button title="Skip to question" onPress={() => void conversation.interrupt()} />}
+        <Button title="Pause voice" onPress={() => {
+          generation.current++;
+          if (conversation.snapshot().phase !== 'inactive') conversation.end('Voice paused.');
+          else void voice.cancelBriefing();
+        }} />
       </>}
       <Button tone="danger" title="End briefing" onPress={stopVoice} />
     </View></ScrollView></Modal>}

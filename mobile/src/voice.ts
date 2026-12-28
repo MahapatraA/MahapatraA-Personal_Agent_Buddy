@@ -159,7 +159,7 @@ export class VoiceController {
     s.timer = setTimeout(() => void this.cancel('Dictation timed out. Try again.'), 5000);
     try { this.device.stop(); } catch { void this.cancel('Could not finish dictation. Try again.'); }
   }
-  async speak(text: string, purpose: 'reply' | 'caller' | 'conversation' = 'reply', complete?: (outcome: VoiceOutcome) => void) {
+  async speak(text: string, purpose: 'reply' | 'caller' | 'conversation' | 'briefing' = 'reply', complete?: (outcome: VoiceOutcome) => void) {
     if (this.session || !text.trim()) { complete?.({ cancelled: false, error: 'Voice is busy or the reply is empty.' }); return; }
     const s: Session = { purpose, kind: 'playback', cancelled: false, started: true, transcript: '', complete };
     this.session = s; this.update('speaking');
@@ -179,6 +179,9 @@ export class VoiceController {
   }
   async cancelConversation() {
     if (this.session?.purpose === 'conversation' || this.session?.purpose === 'conversation-network') await this.cancel();
+  }
+  async cancelBriefing() {
+    if (this.session?.purpose === 'briefing') await this.cancel();
   }
   async cancelCallControl() {
     if (this.session?.kind === 'dictation' && this.session.purpose === 'call-control') await this.cancel();

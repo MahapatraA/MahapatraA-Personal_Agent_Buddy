@@ -43,6 +43,29 @@ describe('foreground voice conversation', () => {
     expect(conversationalNarration('# Results\n**One** match\n[Apply](https://example.org/job)\nhttps://example.org/job\n```js\nconst x = 1;\n```')).toBe('Results\nOne match\nApply\nLinks or code are available in the chat.');
     expect(conversationalNarration('Hello')).toBe('Hello');
   });
+  it('starts with narration, then alternates multiple follow-ups without overlapping capture', async () => {
+    const f = fixture();
+    expect(f.conversation.start(false, 'Your briefing')).toBe(true);
+    expect(f.voice.snapshot().phase).toBe('speaking');
+    expect(f.device.start).not.toHaveBeenCalled();
+    await next(f);
+    await utter(f, 'first question');
+    await next(f);
+    await utter(f, 'second question');
+    expect(f.send.mock.calls).toEqual([['first question', false], ['second question', false]]);
+    expect(f.voice.snapshot().phase).toBe('speaking');
+    f.conversation.end();
+    await vi.advanceTimersByTimeAsync(VOICE_TURN_GAP_MS);
+    expect(f.device.start).toHaveBeenCalledTimes(2);
+  });
+  it('does not start capture after losing foreground during initial narration', async () => {
+    const f = fixture();
+    expect(f.conversation.start(false, 'Your briefing')).toBe(true);
+    f.foreground(false);
+    await next(f);
+    expect(f.device.start).not.toHaveBeenCalled();
+    expect(f.conversation.snapshot().phase).toBe('inactive');
+  });
   it('requires explicit start, final transcript, and serializes recognition, request and speech', async () => {
     const f = fixture();
     expect(f.device.start).not.toHaveBeenCalled();
