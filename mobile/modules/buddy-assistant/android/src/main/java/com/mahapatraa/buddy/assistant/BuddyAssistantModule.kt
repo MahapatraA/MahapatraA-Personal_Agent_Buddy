@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.role.RoleManager
+import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
@@ -31,28 +32,19 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("ensureNotificationChannels") {
       val context = requireNotNull(appContext.reactContext)
       val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
-      if (Build.VERSION.SDK_INT >= 26) {
-        manager.createNotificationChannel(NotificationChannel("buddy_updates", "Buddy updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-          lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        })
-        manager.createNotificationChannel(NotificationChannel("buddy_briefings", "Scheduled briefings", NotificationManager.IMPORTANCE_HIGH).apply {
-          description = "Alerts for explicitly scheduled briefings"
-          enableVibration(true)
-          lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-        })
-      }
+      ensureChannels(manager)
       manager.areNotificationsEnabled()
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("notificationChannelsStatus") {
       val context = requireNotNull(appContext.reactContext)
       val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
-      val updates = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_updates")?.importance else null
-      val briefings = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_briefings")?.importance else null
+      val updates = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_updates") else null
+      val briefings = if (Build.VERSION.SDK_INT >= 26) manager.getNotificationChannel("buddy_briefings") else null
       mapOf(
         "systemEnabled" to manager.areNotificationsEnabled(),
-        "updates" to (updates?.let { if (it == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it < NotificationManager.IMPORTANCE_DEFAULT) "silent" else "enabled" } ?: "unknown"),
-        "briefings" to (briefings?.let { if (it == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it < NotificationManager.IMPORTANCE_DEFAULT) "silent" else "enabled" } ?: "unknown")
+        "updates" to (updates?.let { if (it.importance == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it.importance < NotificationManager.IMPORTANCE_DEFAULT || it.sound == null) "silent" else "enabled" } ?: "unknown"),
+        "briefings" to (briefings?.let { if (it.importance == NotificationManager.IMPORTANCE_NONE) "blocked" else if (it.importance < NotificationManager.IMPORTANCE_DEFAULT || it.sound == null) "silent" else "enabled" } ?: "unknown")
       )
     }.runOnQueue(Queues.MAIN)
 
@@ -61,6 +53,7 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("postForegroundNotification") { briefing: Boolean ->
       val context = requireNotNull(appContext.reactContext)
       val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+      ensureChannels(manager)
       if (!manager.areNotificationsEnabled()) return@AsyncFunction false
       val channel = if (briefing) "buddy_briefings" else "buddy_updates"
       if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE)
@@ -74,7 +67,7 @@ class BuddyAssistantModule : Module() {
         .setContentText(if (briefing) "Open Buddy to answer and listen." else "You have a new Buddy update.")
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setAutoCancel(true)
-        .setOnlyAlertOnce(true)
+        .setOnlyAlertOnce(false)
       if (pending != null) builder.setContentIntent(pending)
       if (Build.VERSION.SDK_INT < 26) {
         @Suppress("DEPRECATION")
@@ -82,6 +75,13 @@ class BuddyAssistantModule : Module() {
       }
       manager.notify(if (briefing) 3802 else 3803, builder.build())
       true
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("postLocalNotificationTest") { briefing: Boolean ->
+      postDiagnostic(requireNotNull(appContext.reactContext), briefing, true)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("postPushTestNotification") {
+      postDiagnostic(requireNotNull(appContext.reactContext), false, false)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("briefingAlarmStatus") { owner: String ->
@@ -158,4 +158,41 @@ class BuddyAssistantModule : Module() {
       charging.stop(token, "manual")
     }.runOnQueue(Queues.MAIN)
   }
+}
+
+
+private fun ensureChannels(manager: NotificationManager) {
+      if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(NotificationChannel("buddy_updates", "Buddy updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        })
+        manager.createNotificationChannel(NotificationChannel("buddy_briefings", "Scheduled briefings", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "Alerts for explicitly scheduled briefings"
+          enableVibration(true)
+          lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+        })
+      }
+}
+
+private fun postDiagnostic(context: Context, briefing: Boolean, local: Boolean): Boolean {
+  val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+  ensureChannels(manager)
+  if (!manager.areNotificationsEnabled()) return false
+  val channel = if (briefing) "buddy_briefings" else "buddy_updates"
+  if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+  @Suppress("DEPRECATION")
+  val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
+  builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+    .setContentTitle(if (local) "Buddy local test" else "Buddy push test")
+    .setContentText(if (briefing) "Briefing notification channel test." else "Update notification channel test.")
+    .setVisibility(Notification.VISIBILITY_PRIVATE)
+    .setAutoCancel(true)
+  val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+  launch?.let { builder.setContentIntent(PendingIntent.getActivity(context, 3813, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)) }
+  if (Build.VERSION.SDK_INT < 26) {
+    @Suppress("DEPRECATION")
+    builder.setDefaults(Notification.DEFAULT_SOUND or Notification.DEFAULT_VIBRATE)
+  }
+  manager.notify(if (local) { if (briefing) 3811 else 3810 } else 3812, builder.build())
+  return true
 }

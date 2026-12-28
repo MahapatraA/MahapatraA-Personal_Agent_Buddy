@@ -3,6 +3,10 @@ import { fcmConfig, openToken, sealToken, tokenHash, type FcmConfig } from './co
 import { FcmClient, type NotificationKind, type DeliveryResult } from './fcm';
 import { DatabaseDeviceStore, type DeviceSession, type DeviceStore, type DeviceRecord } from './repository';
 
+export type TestFailure = 'unregistered' | 'sender_mismatch' | 'authorization_failed' | 'quota' | 'unavailable' | 'failed' | 'not_registered';
+export class NotificationTestError extends HttpError {
+  constructor(status: number, message: string, readonly diagnostic: TestFailure) { super(status, message); }
+}
 const binding = (device: DeviceSession & { installationId: string }) => 'buddy-fcm-v1:' + device.userId + ':' + device.familyId + ':' + device.installationId;
 export class NotificationService {
   private cached?: { cfg: FcmConfig; client: Pick<FcmClient, 'send'> };
@@ -30,20 +34,24 @@ export class NotificationService {
     await this.store.remove(session, installationId);
     return { registered: false };
   }
-  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig): Promise<DeliveryResult> {
+  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string): Promise<DeliveryResult> {
     let token: string;
     try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); } catch { return 'failed'; }
-    const outcome = await this.client(cfg).send(token, kind);
+    const outcome = testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind);
     if (outcome === 'unregistered') await this.store.prune(device);
     return outcome;
   }
-  async test(session: DeviceSession, installationId: string) {
+  async test(session: DeviceSession, installationId: string, testId?: string) {
     const cfg = this.config(), device = await this.store.owned(session, installationId, this.now());
-    if (!device) throw new HttpError(404, 'No active notification registration.');
-    const result = await this.deliver(device, 'test', cfg);
-    if (result === 'unregistered') throw new HttpError(409, 'Device token expired. Enable notifications again.');
-    if (result !== 'accepted') throw new HttpError(502, 'Notification could not be accepted by FCM.');
-    return { accepted: true };
+    if (!device) throw new NotificationTestError(404, 'No active notification registration.', 'not_registered');
+    const result = await this.deliver(device, 'test', cfg, testId);
+    if (result === 'unregistered') throw new NotificationTestError(409, 'Device token expired. Enable notifications again.', 'unregistered');
+    if (result === 'sender_mismatch') throw new NotificationTestError(409, 'Firebase project mismatch. The APK and backend must use the same Firebase project.', 'sender_mismatch');
+    if (result === 'authorization_failed') throw new NotificationTestError(502, 'Firebase authorization failed. Check the backend or platform messaging credentials and IAM permissions.', 'authorization_failed');
+    if (result === 'quota') throw new NotificationTestError(429, 'Firebase is rate limiting notifications. Wait before trying again.', 'quota');
+    if (result === 'unavailable') throw new NotificationTestError(503, 'Firebase messaging is temporarily unavailable. Try again later.', 'unavailable');
+    if (result !== 'accepted') throw new NotificationTestError(502, 'Notification could not be accepted by FCM.', 'failed');
+    return { accepted: true, ...(testId ? { testId } : {}) };
   }
   /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
   async sendUpdate(userId: string, kind: 'update' | 'briefing_voice' = 'update') {

@@ -666,6 +666,7 @@ export default function App() {
   useEffect(() => {
     if (!api || !user) { setPush(null); setChatPrefs(null); return; }
     const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, event => {
+      if (event?.kind === 'test') return;
       if (event?.kind !== 'briefing_voice') { if (!event?.opened) Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
       const open = () => {
         if (pushRef.current !== manager || !nav.isReady() || AppState.currentState !== 'active') return;

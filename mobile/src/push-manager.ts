@@ -4,14 +4,27 @@ export interface PushApi {
   notificationRegistration(id: string): Promise<{ registered: boolean }>;
   registerNotification(id: string, token: string, platform: PlatformName): Promise<{ registered: boolean }>;
   removeNotification(id: string): Promise<{ registered: boolean }>;
-  testNotification(id: string): Promise<{ accepted: boolean }>;
+  testNotification(id: string, testId?: string): Promise<{ accepted: boolean; testId?: string }>;
+  backgroundStatus?(): Promise<{ enabled: boolean }>;
+  backgroundHistory?(): Promise<{ items: BackgroundRun[] }>;
 }
 export interface PushStorage {
   installationId(): Promise<string>;
   owner(): Promise<string | null>;
   setOwner(owner: string | null): Promise<void>;
 }
-export type PushEvent = { kind: 'briefing_voice' | 'update'; opened: boolean };
+export type BackgroundRun = { id: string; kind: 'maintenance' | 'reminder' | 'briefing' | 'job_monitor'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; scheduledAt: string; finishedAt: string | null; errorCode: string | null };
+export type PushDisplay = 'posted' | 'blocked' | 'unavailable' | 'system_opened' | 'unknown';
+export type PushEvent = { kind: 'briefing_voice' | 'update' | 'test'; opened: boolean; testId?: string; display?: PushDisplay };
+export type PushTest = { testId: string | null; startedAt: string; acceptance: 'sending' | 'accepted' | 'unconfirmed'; correlated: boolean; receivedAt: string | null; display: PushDisplay };
+export function describeBackgroundRun(run: BackgroundRun, now = Date.now()) {
+  if (run.status === 'completed') return run.kind === 'reminder' ? 'Worker completed; FCM accepted, device delivery unconfirmed' : 'Worker completed; push may not have been requested';
+  if (run.errorCode === 'delivery_unconfirmed') return 'Worker ran; notification delivery unconfirmed';
+  if (run.status === 'queued' && now - Date.parse(run.scheduledAt) > 120000) return 'Overdue; check backend worker and Redis';
+  if (run.status === 'running' && now - Date.parse(run.scheduledAt) > 120000) return 'Running past scheduled time; check worker';
+  if (run.status === 'failed') return 'Failed; check worker and device registration';
+  return run.status;
+}
 export type PushChannels = { systemEnabled: boolean; updates: string; briefings: string };
 export interface PushNative {
   available(): boolean;
@@ -19,6 +32,8 @@ export interface PushNative {
   permission(prompt: boolean): Promise<boolean>;
   token(): Promise<string>;
   channels?(): Promise<PushChannels | null>;
+  testId?(): string;
+  localTest?(briefing: boolean): Promise<boolean>;
   stop(): Promise<void>;
   subscribe(refresh: () => void, message: (event?: PushEvent) => void): () => void;
 }
@@ -29,6 +44,18 @@ export class PushManager {
   private unsubscribe?: () => void;
   private closed = false;
   private lastReceivedAt: string | null = null;
+  private testState: PushTest | null = null;
+  private syncFlight?: Promise<void>;
+  private refreshPending = false;
+  private observers = new Set<() => void>();
+  diagnostics() { return this.testState ? { ...this.testState } : null; }
+  subscribeDiagnostics(listener: () => void) { this.observers.add(listener); return () => { this.observers.delete(listener); }; }
+  private changed() { for (const listener of this.observers) try { listener(); } catch { /* UI observer only */ } }
+  async schedulerDiagnostics() {
+    const [config, recent] = await Promise.allSettled([this.api.backgroundStatus?.() ?? Promise.reject(), this.api.backgroundHistory?.() ?? Promise.reject()]);
+    return { enabled: config.status === 'fulfilled' ? config.value.enabled : null,
+      runs: recent.status === 'fulfilled' ? recent.value.items.filter(run => run.kind === 'briefing' || run.kind === 'reminder').sort((a,b) => Date.parse(b.scheduledAt) - Date.parse(a.scheduledAt)).slice(0, 8) : null };
+  }
   receivedAt() { return this.lastReceivedAt; }
   constructor(private readonly api: PushApi, private readonly storage: PushStorage, private readonly native: PushNative,
     private readonly userId: string, private readonly message: (event?: PushEvent) => void) {}
@@ -40,18 +67,47 @@ export class PushManager {
   }
   private watch() {
     if (this.unsubscribe || this.closed) return;
-    this.unsubscribe = this.native.subscribe(() => { void this.sync().catch(() => undefined); }, event => {
-      if (!this.closed) { this.lastReceivedAt = new Date().toISOString(); this.message(event); }
+    this.unsubscribe = this.native.subscribe(() => {
+      if (this.syncFlight) {
+        if (this.refreshPending) return;
+        this.refreshPending = true;
+        void this.syncFlight.catch(() => undefined).then(() => {
+          this.refreshPending = false;
+          if (!this.closed) void this.sync().catch(() => undefined);
+        });
+      } else void this.sync().catch(() => undefined);
+    }, event => {
+      if (!this.closed) {
+        this.lastReceivedAt = new Date().toISOString();
+        if (this.testState?.testId && event?.kind === 'test' && event.testId === this.testState.testId) {
+          this.testState = { ...this.testState, receivedAt: this.lastReceivedAt, display: event.display ?? (event.opened ? 'system_opened' : 'unknown') };
+        }
+        this.changed();
+        this.message(event);
+      }
     });
   }
   async status() {
-    const enabled = (await this.api.notificationStatus()).enabled;
+    const backend = await this.api.notificationStatus().then(r => r.enabled ? 'enabled' as const : 'disabled' as const).catch(() => 'unavailable' as const);
+    const enabled = backend === 'enabled';
     const available = this.native.available();
     const optedIn = await this.storage.owner() === this.userId;
-    const registered = !this.closed && enabled && available && optedIn && (await this.api.notificationRegistration(await this.storage.installationId())).registered;
-    const channels = available && this.native.channels ? await this.native.channels().catch(() => null) : null;
-    return { enabled, available, optedIn, registered, ...(channels ? { channels } : {}) };
+    const permission = (available || this.native.platform === 'android') ? await this.native.permission(false).catch(() => null) : null;
+    const registered = !this.closed && enabled && available && optedIn && await this.api.notificationRegistration(await this.storage.installationId()).then(r => r.registered).catch(() => false);
+    const channels = this.native.channels ? await this.native.channels().catch(() => null) : null;
+    return { enabled, backend, available, optedIn, permission, registered, ...(channels ? { channels } : {}) };
   }
+  private async registerCurrent() {
+    if (this.closed) throw Error('Session closed.');
+    const id = await this.storage.installationId();
+    if (this.closed) throw Error('Session closed.');
+    const token = await this.native.token();
+    if (this.closed) throw Error('Session closed.');
+    if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
+    if (this.closed) throw Error('Session closed.');
+    return id;
+  }
+
   enable() { return this.queue(async () => {
     if (this.closed || !(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('Notifications require a configured native Firebase build and backend.');
     if (this.closed) throw Error('Session closed.');
@@ -78,28 +134,49 @@ export class PushManager {
       throw e;
     }
   }); }
-  sync() { return this.queue(async () => {
-    if (this.closed) return;
-    const owner = await this.storage.owner();
-    if (this.closed) return;
-    if (owner !== this.userId) {
-      if (owner !== null) { if (this.native.available()) await this.native.stop(); await this.storage.setOwner(null); }
-      return;
-    }
-    if (!this.native.available()) return;
-    if (!(await this.api.notificationStatus()).enabled || !await this.native.permission(false)) {
-      await this.disableWork(); return;
-    }
-    if (this.closed) return;
-    const id = await this.storage.installationId();
-    if (this.closed) return;
-    const token = await this.native.token();
-    if (this.closed) return;
-    if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
-    this.watch();
-  }); }
+  sync() {
+    // Screen focus, AppState and token-refresh callbacks can arrive together.
+    // Share the same in-flight registration instead of flooding the API.
+    if (this.syncFlight) return this.syncFlight;
+    const flight = this.queue(async () => {
+      if (this.closed) return;
+      const owner = await this.storage.owner();
+      if (this.closed) return;
+      if (owner !== this.userId) {
+        if (owner !== null) { if (this.native.available()) await this.native.stop(); await this.storage.setOwner(null); }
+        return;
+      }
+      if (!this.native.available()) return;
+      if (!await this.native.permission(false)) { await this.disableWork(); return; }
+      // Resume the receipt listener even if the network is temporarily offline.
+      this.watch();
+      if (!(await this.api.notificationStatus()).enabled) { await this.disableWork(); return; }
+      await this.registerCurrent();
+    });
+    this.syncFlight = flight;
+    void flight.finally(() => { if (this.syncFlight === flight) this.syncFlight = undefined; }).catch(() => undefined);
+    return flight;
+  }
+  repair() {
+    return this.queue(async () => {
+      if (this.closed || await this.storage.owner() !== this.userId) throw Error('Enable notifications first.');
+      if (!await this.native.permission(false)) throw Error('Notification permission is blocked. Open device settings.');
+      if (!(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('FCM is unavailable.');
+      this.watch();
+      await this.registerCurrent();
+    });
+  }
+  localTest(briefing: boolean) {
+    return this.queue(async () => {
+      if (this.closed || this.native.platform !== 'android' || !this.native.localTest) throw Error('Local test requires the updated Android build.');
+      if (!await this.native.permission(false)) throw Error('Allow notifications in device settings first.');
+      if (this.closed) throw Error('Session closed.');
+      if (!await this.native.localTest(briefing)) throw Error('Android did not accept this local alert. Check the notification channel.');
+    });
+  }
   private async disableWork() {
     this.unsubscribe?.(); this.unsubscribe = undefined;
+    this.testState = null; this.lastReceivedAt = null; this.changed();
     let ok = true;
     try { await this.storage.setOwner(null); } catch { ok = false; }
     // Stop local delivery even if the backend is offline.
@@ -110,11 +187,25 @@ export class PushManager {
   disable() { return this.queue(async () => { if (!this.closed) await this.disableWork(); }); }
   test() { return this.queue(async () => {
     if (this.closed || await this.storage.owner() !== this.userId) throw Error('Enable notifications first.');
-    const id = await this.storage.installationId();
-    if (this.closed) throw Error('Session closed.');
-    const result = await this.api.testNotification(id);
-    if (!result.accepted) throw Error('FCM did not confirm acceptance of the test.');
-    return result;
+    if (!await this.native.permission(false)) throw Error('Notification permission is blocked. Open device settings.');
+    // Refresh to the *current* SDK token before testing; do not trust a stale
+    // backend registration just because the previous FCM request was accepted.
+    this.watch();
+    const id = await this.registerCurrent();
+    const testId = this.native.testId?.() ?? null;
+    this.testState = { testId, startedAt: new Date().toISOString(), acceptance: 'sending', correlated: false, receivedAt: null, display: 'unknown' };
+    this.changed();
+    try {
+      const result = testId ? await this.api.testNotification(id, testId) : await this.api.testNotification(id);
+      if (this.closed) throw Error('Session closed.');
+      if (!result.accepted) throw Error('FCM did not confirm acceptance of the test.');
+      this.testState = { ...this.testState, acceptance: 'accepted', correlated: !!testId && result.testId === testId };
+      this.changed();
+      return result;
+    } catch (error) {
+      if (!this.closed && this.testState) { this.testState = { ...this.testState, acceptance: 'unconfirmed' }; this.changed(); }
+      throw error;
+    }
   }); }
   // Stop future operations immediately; authenticated logout revokes the server-side family.
   async signOut() {
@@ -122,7 +213,7 @@ export class PushManager {
     await this.queue(async () => { if (await this.storage.owner() === this.userId) await this.disableWork(); }).catch(() => undefined);
   }
   close() {
-    this.closed = true;
+    this.closed = true; this.testState = null; this.lastReceivedAt = null; this.observers.clear();
     this.unsubscribe?.(); this.unsubscribe = undefined;
   }
 }

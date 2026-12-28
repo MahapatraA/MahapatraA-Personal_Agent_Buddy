@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { withAbort } from '../../agents/abort';
 import type { FcmConfig } from './config';
 
-export type DeliveryResult = 'accepted' | 'unregistered' | 'failed';
+export type DeliveryResult = 'accepted' | 'unregistered' | 'sender_mismatch' | 'authorization_failed' | 'quota' | 'unavailable' | 'failed';
 export type NotificationKind = 'test' | 'update' | 'briefing_voice';
 const templates: Record<NotificationKind, { title: string; body: string }> = {
   test: { title: 'Buddy', body: 'Test notification. Your device is connected.' },
@@ -21,14 +21,16 @@ function accessProvider(cfg: FcmConfig) {
 }
 export class FcmClient {
   constructor(private readonly cfg: FcmConfig, private readonly tokenProvider = accessProvider(cfg), private readonly fetcher: typeof fetch = fetch) {}
-  async send(token: string, kind: NotificationKind): Promise<DeliveryResult> {
+  async send(token: string, kind: NotificationKind, testId?: string): Promise<DeliveryResult> {
     const signal = AbortSignal.timeout(10000);
     try {
-      const access = await withAbort(signal, this.tokenProvider);
+      let access: string;
+      try { access = await withAbort(signal, this.tokenProvider); }
+      catch { return 'authorization_failed'; }
       const response = await this.fetcher('https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(this.cfg.projectId) + '/messages:send', {
         method: 'POST', redirect: 'error', signal,
         headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: { token, notification: templates[kind], ...(kind === 'briefing_voice' ? { data: { kind: 'briefing_voice' } } : {}), android: { ttl: '300s', priority: 'HIGH', notification: { channel_id: kind === 'briefing_voice' ? 'buddy_briefings' : 'buddy_updates', sound: 'default', visibility: 'PRIVATE' } },
+        body: JSON.stringify({ message: { token, notification: templates[kind], ...(kind === 'briefing_voice' ? { data: { kind: 'briefing_voice' } } : kind === 'test' && z.uuid().safeParse(testId).success ? { data: { kind: 'test', testId } } : {}), android: { ttl: '300s', priority: 'HIGH', notification: { channel_id: kind === 'briefing_voice' ? 'buddy_briefings' : 'buddy_updates', sound: 'default', visibility: 'PRIVATE' } },
           apns: { headers: { 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300) }, payload: { aps: { sound: 'default' } } } } })
       });
       if (!response.body) return 'failed';
@@ -43,7 +45,13 @@ export class FcmClient {
       if (response.ok) return z.object({ name: z.string().min(1) }).safeParse(payload).success ? 'accepted' : 'failed';
       const error = z.object({ error: z.object({ details: z.array(z.object({ '@type': z.string(), errorCode: z.string().optional() })).optional() }) }).safeParse(payload);
       // Only the documented FCM-specific UNREGISTERED result is safe to prune.
-      return response.status === 404 && error.success && error.data.error.details?.some(d => d['@type'] === 'type.googleapis.com/google.firebase.fcm.v1.FcmError' && d.errorCode === 'UNREGISTERED') ? 'unregistered' : 'failed';
+      const hasCode = (code: string) => error.success && error.data.error.details?.some(d => d['@type'] === 'type.googleapis.com/google.firebase.fcm.v1.FcmError' && d.errorCode === code);
+      if (response.status === 404 && hasCode('UNREGISTERED')) return 'unregistered';
+      if (response.status === 403 && hasCode('SENDER_ID_MISMATCH')) return 'sender_mismatch';
+      if (response.status === 401 || response.status === 403) return 'authorization_failed';
+      if (response.status === 429) return 'quota';
+      if (response.status >= 500) return 'unavailable';
+      return 'failed';
     } catch { return 'failed'; } // No provider error text, token, or payload is logged.
   }
 }

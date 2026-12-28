@@ -391,7 +391,30 @@ export class BuddyApi {
     return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'PUT', { token, platform, consent: true });
   }
   removeNotification(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'DELETE'); }
-  testNotification(id: string) { return this.get(z.object({ accepted: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id) + '/test', 'POST', {}, 20000); }
+  async testNotification(id: string, testId?: string) {
+    const res = await this.authorized('/api/notifications/devices/' + encodeURIComponent(id) + '/test', 'POST', testId ? { testId } : {}, 20000);
+    if (!res.ok) {
+      const diagnostic = z.object({ diagnostic: z.enum(['unregistered', 'sender_mismatch', 'authorization_failed', 'quota', 'unavailable', 'failed', 'not_registered']) }).safeParse(res.value);
+      const messages = {
+        unregistered: 'FCM token expired. Repair registration and try again.', sender_mismatch: 'Firebase project mismatch: check that the APK and backend use the same project.',
+        authorization_failed: 'FCM authorization failed. Check service account IAM and platform messaging credentials.',
+        quota: 'FCM is rate limiting messages. Wait before trying again.', unavailable: 'FCM is temporarily unavailable.',
+        failed: 'FCM did not confirm acceptance. Check backend configuration and network.', not_registered: 'No active registration. Repair registration first.'
+      };
+      if (diagnostic.success) throw new ApiError(res.status, messages[diagnostic.data.diagnostic]);
+      throw statusError(res.status);
+    }
+    return validate(z.object({ accepted: z.boolean(), testId: z.uuid().optional() }), res.value);
+  }
+  backgroundStatus() { return this.get(z.object({ enabled: z.boolean() }), '/api/jobs/status'); }
+  backgroundHistory() {
+    return this.get(z.object({ items: z.array(z.object({
+      id: z.uuid(), kind: z.enum(['maintenance', 'reminder', 'briefing', 'job_monitor']),
+      status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
+      scheduledAt: z.iso.datetime({ offset: true }), finishedAt: z.iso.datetime({ offset: true }).nullable(),
+      errorCode: z.string().nullable()
+    })).max(50) }), '/api/jobs');
+  }
   async chat(input: ChatInput): Promise<ChatResult> {
     const res = await this.authorized('/api/chat', 'POST', input, 45000);
     if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);

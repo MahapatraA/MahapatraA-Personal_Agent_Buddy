@@ -4,7 +4,7 @@ import { parse } from '../controllers/conversation.controller';
 import { unauthorized } from '../errors/http-error';
 import { authenticate } from '../middleware/auth.middleware';
 import { rateLimit } from '../middleware/rate-limit.middleware';
-import { NotificationService } from '../integrations/notifications/service';
+import { NotificationService, NotificationTestError } from '../integrations/notifications/service';
 
 function session(req: Request) {
   if (!req.user?.sessionId) throw unauthorized('Refresh the session to use notifications.');
@@ -26,8 +26,13 @@ export function createNotificationRouter(service = new NotificationService()) {
     res.json(await service.remove(session(req), parse(z.uuid(), req.params.id)));
   });
   router.post('/devices/:id/test', rateLimit({ max: 3, windowMs: 60000, key: req => req.user!.id }), async (req, res) => {
-    parse(z.strictObject({}), req.body ?? {});
-    res.json(await service.test(session(req), parse(z.uuid(), req.params.id)));
+    const input = parse(z.strictObject({ testId: z.uuid().optional() }), req.body ?? {});
+    try { res.json(await service.test(session(req), parse(z.uuid(), req.params.id), input.testId)); }
+    catch (error) {
+      if (!(error instanceof NotificationTestError)) throw error;
+      // Stable codes only: no Firebase response text, token, project or account details.
+      res.status(error.status).json({ diagnostic: error.diagnostic });
+    }
   });
   return router;
 }
