@@ -24,10 +24,30 @@ class BuddyAssistantModule : Module() {
     Name("BuddyAssistant")
     Events("entryAvailable", "chargingEnded")
     OnNewIntent { sendEvent("entryAvailable", emptyMap<String, Any>()) }
-    OnActivityEntersForeground { sendEvent("entryAvailable", emptyMap<String, Any>()) }
+    OnActivityEntersForeground {
+      // The foreground conversation owns the microphone again; preserve a fresh wake invitation.
+      appContext.reactContext?.let { HandsFreeWake.stop(it, "App returned to foreground.", clearWake = false) }
+      sendEvent("entryAvailable", emptyMap<String, Any>())
+    }
     OnActivityEntersBackground { charging.stop(null, "background") }
     OnActivityDestroys { charging.stop(null, "background") }
-    OnDestroy { charging.stop(null, "background") }
+    OnDestroy {
+      charging.stop(null, "background")
+      appContext.reactContext?.let { HandsFreeWake.stop(it, "Assistant closed.") }
+    }
+
+    AsyncFunction("handsFreeWakeStatus") { owner: String ->
+      HandsFreeWake.status(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("armHandsFreeWake") { owner: String, chargingOnly: Boolean, language: String ->
+      appContext.currentActivity?.let { HandsFreeWake.arm(it, owner, chargingOnly, language) } == true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopHandsFreeWake") {
+      HandsFreeWake.stop(requireNotNull(appContext.reactContext), "Stopped by you.")
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reconcileHandsFreeWake") { owner: String? ->
+      HandsFreeWake.reconcile(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("ensureNotificationChannels") {
       val context = requireNotNull(appContext.reactContext)
@@ -127,7 +147,7 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("voiceWindowReady") { requireMainFocus: Boolean ->
       val activity = appContext.currentActivity
       activity != null && !activity.isFinishing && !activity.isDestroyed &&
-        (!requireMainFocus || activity.hasWindowFocus()) && unlocked(activity)
+        (!requireMainFocus || activity.hasWindowFocus()) && unlocked(activity) && !HandsFreeWake.microphoneBusy
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("status") {

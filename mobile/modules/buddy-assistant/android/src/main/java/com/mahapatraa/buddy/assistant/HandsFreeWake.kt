@@ -1,0 +1,327 @@
+package com.mahapatraa.buddy.assistant
+
+import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.widget.TextView
+import java.util.UUID
+
+/** Main-thread, process-local, explicitly armed lease. No transcript or audio storage. */
+internal object HandsFreeWake {
+  const val CHANNEL = "buddy_wake_listening"
+  const val DETECTED_CHANNEL = "buddy_wake_detected"
+  const val LISTENING_ID = 4191
+  const val DETECTED_ID = 4192
+  const val TOKEN = "buddyWakeToken"
+  data class Session(val token: String, val owner: String, val until: Long, val chargingOnly: Boolean, val language: String)
+  var session: Session? = null
+    private set
+  private var serviceToken: String? = null
+  val microphoneBusy: Boolean get() = session != null || serviceToken != null
+  fun serviceStarted(token: String) { serviceToken = token }
+  fun serviceDestroyed(token: String) { if (serviceToken == token) serviceToken = null }
+  private var invitation: Session? = null
+  private var invitationUntil = 0L
+  private var phase = "idle"
+  private var reason = ""
+  private val handler = Handler(Looper.getMainLooper())
+
+  fun channels(context: Context): NotificationManager {
+    val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+    manager.createNotificationChannel(NotificationChannel(CHANNEL, "Hands-free listening", NotificationManager.IMPORTANCE_LOW))
+    manager.createNotificationChannel(NotificationChannel(DETECTED_CHANNEL, "Hey Buddy detected", NotificationManager.IMPORTANCE_HIGH).apply {
+      enableVibration(true)
+      lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+    })
+    return manager
+  }
+  fun supported(context: Context): Boolean = Build.VERSION.SDK_INT >= 31 &&
+    runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+  fun microphone(context: Context) = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+  fun notifications(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 26) return false
+    val manager = channels(context)
+    return manager.areNotificationsEnabled() &&
+      manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
+      manager.getNotificationChannel(DETECTED_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+  }
+  fun status(context: Context, owner: String): Map<String, Any> {
+    val own = session?.takeIf { it.owner == owner }
+    return mapOf("supported" to supported(context), "microphone" to microphone(context), "notifications" to notifications(context),
+      "phase" to (if (session != null && own == null) "idle" else phase),
+      "reason" to (if (session != null && own == null) "" else reason),
+      "remainingSeconds" to ((own?.until?.minus(SystemClock.elapsedRealtime()) ?: 0L).coerceAtLeast(0L) / 1000L).toInt(),
+      "chargingOnly" to (own?.chargingOnly ?: false))
+  }
+  fun arm(activity: Activity, owner: String, chargingOnly: Boolean, language: String): Boolean {
+    if (owner.isBlank() || owner.length > 128 || language !in setOf("en-IN", "en-US", "en-GB") ||
+      !unlocked(activity) || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed ||
+      !supported(activity) || !microphone(activity) || !notifications(activity) ||
+      (chargingOnly && !isPlugged(activity)) || microphoneBusy) return false
+    clearInvitation(activity)
+    val current = Session(UUID.randomUUID().toString(), owner, SystemClock.elapsedRealtime() + HandsFreeWakePolicy.SESSION_MS, chargingOnly, language)
+    session = current
+    phase = "starting"; reason = ""
+    try {
+      activity.startForegroundService(Intent(activity, BuddyHandsFreeWakeService::class.java).putExtra(TOKEN, current.token))
+    } catch (_: Exception) {
+      session = null; phase = "stopped"; reason = "Android could not start microphone listening."
+      return false
+    }
+    handler.postDelayed({
+      if (session?.token == current.token && phase == "starting") stop(activity.applicationContext, "Microphone service did not start.")
+    }, 15_000L)
+    return true
+  }
+  fun update(token: String, next: String) {
+    if (session?.token == token) { phase = next; reason = "" }
+  }
+  fun stop(context: Context, message: String, clearWake: Boolean = true) {
+    if (session != null) {
+      session = null; phase = "stopped"; reason = message
+      context.stopService(Intent(context, BuddyHandsFreeWakeService::class.java))
+    }
+    if (clearWake) clearInvitation(context)
+  }
+  fun ended(token: String, message: String) {
+    if (session?.token == token) { session = null; phase = "stopped"; reason = message }
+  }
+  fun reconcile(context: Context, owner: String?) {
+    if (session?.let { it.owner != owner } == true || invitation?.let { it.owner != owner } == true) stop(context, "Account changed.")
+  }
+  fun detected(context: Context, current: Session) {
+    if (session?.token != current.token) return
+    session = null; phase = "detected"; reason = "Hey Buddy heard. Tap the notification to continue."
+    invitation = current
+    invitationUntil = SystemClock.elapsedRealtime() + HandsFreeWakePolicy.ENTRY_MS
+    val intent = Intent(context, BuddyWakeEntryActivity::class.java)
+      .setData(Uri.parse("buddy-wake://entry/" + current.token)).putExtra(TOKEN, current.token)
+    val pending = PendingIntent.getActivity(context, 4192, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+    try {
+      channels(context).notify(DETECTED_ID, Notification.Builder(context, DETECTED_CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Hey Buddy detected")
+        .setContentText("Tap and unlock to start voice chat.").setAutoCancel(true)
+        .setTimeoutAfter(HandsFreeWakePolicy.ENTRY_MS).setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setContentIntent(pending).build())
+    } catch (_: Exception) { clearInvitation(context); phase = "stopped"; reason = "Wake detected but alert could not be shown." }
+    val app = context.applicationContext
+    handler.postDelayed({ if (invitation?.token == current.token) clearInvitation(app) }, HandsFreeWakePolicy.ENTRY_MS)
+  }
+  fun validInvitation(token: String?) = token != null && invitation?.token == token && SystemClock.elapsedRealtime() < invitationUntil
+  fun consumeInvitation(context: Context, token: String?): Boolean {
+    if (!unlocked(context) || !validInvitation(token)) return false
+    clearInvitation(context); phase = "idle"; reason = ""
+    return true
+  }
+  private fun clearInvitation(context: Context) {
+    invitation = null; invitationUntil = 0L
+    context.getSystemService(NotificationManager::class.java)?.cancel(DETECTED_ID)
+    if (phase == "detected") { phase = "stopped"; reason = "Wake invitation ended." }
+  }
+}
+
+/** Android 12+ on-device recognition only. Explicit foreground start; never sticky or boot-triggered. */
+class BuddyHandsFreeWakeService : Service() {
+  private val handler = Handler(Looper.getMainLooper())
+  private var current: HandsFreeWake.Session? = null
+  private var recognizer: SpeechRecognizer? = null
+  private var generation = 0
+  private var attempts = 0
+  private var failures = 0
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var registered = false
+  private var finishing = false
+  private val power = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      if (current?.chargingOnly == true && !isPlugged(this@BuddyHandsFreeWakeService)) end("Charger disconnected.")
+    }
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val token = intent?.getStringExtra(HandsFreeWake.TOKEN)
+    if (intent?.action == "stop") {
+      if (current?.token == token && token != null) end("Stopped by you.")
+      else if (current == null) stopSelf()
+      return START_NOT_STICKY
+    }
+    val session = HandsFreeWake.session
+    if (session == null || session.token != token || Build.VERSION.SDK_INT < 31) {
+      stopSelf(); return START_NOT_STICKY
+    }
+    if (current != null) return START_NOT_STICKY
+    current = session
+    HandsFreeWake.serviceStarted(session.token)
+    try {
+      val stop = Intent(this, BuddyHandsFreeWakeService::class.java).setAction("stop").putExtra(HandsFreeWake.TOKEN, session.token)
+        .setData(Uri.parse("buddy-wake://stop/" + session.token))
+      val pending = PendingIntent.getService(this, 4191, stop, PendingIntent.FLAG_IMMUTABLE)
+      HandsFreeWake.channels(this)
+      startForeground(HandsFreeWake.LISTENING_ID, Notification.Builder(this, HandsFreeWake.CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Hey Buddy armed")
+        .setContentText("Listening on-device for the wake phrase. Tap Stop to disarm.")
+        .setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+        .addAction(Notification.Action.Builder(null, "Stop", pending).build()).build(),
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+      if (!allowed()) { end("Listening permission or device capability unavailable."); return START_NOT_STICKY }
+      wakeLock = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Buddy:WakeSession")
+      wakeLock?.acquire((session.until - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+      val filter = IntentFilter(Intent.ACTION_POWER_DISCONNECTED)
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(power, filter, Context.RECEIVER_NOT_EXPORTED)
+      else {
+        @Suppress("DEPRECATION")
+        registerReceiver(power, filter)
+      }
+      registered = true
+      handler.postDelayed({ end("Wake-word session expired.") }, (session.until - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+      attempt()
+    } catch (_: Exception) { end("Android could not start on-device listening.") }
+    return START_NOT_STICKY
+  }
+  private fun allowed(): Boolean {
+    val active = current ?: return false
+    return runCatching {
+      !finishing && HandsFreeWake.session?.token == active.token &&
+        HandsFreeWakePolicy.canListen(SystemClock.elapsedRealtime(), active.until, attempts, failures, active.chargingOnly, isPlugged(this)) &&
+        HandsFreeWake.microphone(this) && HandsFreeWake.notifications(this) && HandsFreeWake.supported(this)
+    }.getOrDefault(false)
+  }
+  private fun releaseRecognizer() {
+    generation++
+    val old = recognizer; recognizer = null
+    runCatching { old?.cancel() }; runCatching { old?.destroy() }
+  }
+  private fun attempt() {
+    if (!allowed()) { end("Session ended or speech recognition unavailable. Use manual voice."); return }
+    val active = current ?: return
+    releaseRecognizer()
+    attempts++
+    val g = generation
+    HandsFreeWake.update(active.token, "waiting")
+    try {
+      val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+      recognizer = engine
+      engine.setRecognitionListener(object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+          if (g == generation && !finishing) HandsFreeWake.update(active.token, "listening")
+        }
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onError(error: Int) {
+          if (g != generation || finishing) return
+          when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retry(false)
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> retry(true)
+            else -> end("On-device speech recognition error ($error). Check offline language and microphone settings.")
+          }
+        }
+        override fun onResults(results: Bundle?) {
+          if (g != generation || finishing) return
+          // Final top hypothesis only; never forward other speech or alternatives.
+          val match = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(HandsFreeWakePolicy::matches) == true
+          if (match && allowed()) {
+            finishing = true; releaseRecognizer()
+            HandsFreeWake.detected(this@BuddyHandsFreeWakeService, active)
+            stopSelf()
+          } else retry(false)
+        }
+      })
+      engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, active.language)
+        .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
+      handler.postDelayed({ if (g == generation && !finishing) retry(true) }, 15_000L)
+    } catch (_: Exception) { retry(true) }
+  }
+  private fun retry(failure: Boolean) {
+    if (finishing) return
+    releaseRecognizer()
+    failures = if (failure) failures + 1 else 0
+    if (!allowed()) { end("Listening ended after timeout, repeated speech errors, or permission change."); return }
+    current?.let { HandsFreeWake.update(it.token, "waiting") }
+    handler.postDelayed({ attempt() }, if (failure) 1200L else 500L)
+  }
+  private fun end(message: String) {
+    if (finishing) return
+    finishing = true
+    releaseRecognizer()
+    current?.let { HandsFreeWake.ended(it.token, message) }
+    stopSelf()
+  }
+  override fun onTaskRemoved(rootIntent: Intent?) { end("Buddy removed from recent apps."); super.onTaskRemoved(rootIntent) }
+  override fun onDestroy() {
+    finishing = true
+    handler.removeCallbacksAndMessages(null)
+    releaseRecognizer()
+    if (registered) runCatching { unregisterReceiver(power) }
+    runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
+    current?.let {
+      HandsFreeWake.ended(it.token, "Listening service stopped.")
+      HandsFreeWake.serviceDestroyed(it.token)
+    }
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    super.onDestroy()
+  }
+}
+
+/** Only a fresh, private notification invitation can create an unlock-first entry. */
+class BuddyWakeEntryActivity : Activity() {
+  private var requested = false
+  private fun token() = intent?.getStringExtra(HandsFreeWake.TOKEN)
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (!HandsFreeWake.validInvitation(token())) { finish(); return }
+    if (unlocked(this)) { finishEntry(); return }
+    setShowWhenLocked(true)
+    setContentView(TextView(this).apply {
+      text = "Unlock to talk to Buddy."
+      textSize = 20f
+      setPadding(32, 64, 32, 32)
+    })
+  }
+  override fun onPostResume() {
+    super.onPostResume()
+    if (isFinishing || requested) return
+    if (!HandsFreeWake.validInvitation(token())) { finish(); return }
+    if (unlocked(this)) { finishEntry(); return }
+    requested = true
+    val manager = getSystemService(KeyguardManager::class.java)
+    if (manager == null) { finish(); return }
+    try { manager.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+      override fun onDismissSucceeded() { if (!isFinishing && !isDestroyed) finishEntry() }
+      override fun onDismissCancelled() { finish() }
+      override fun onDismissError() { finish() }
+    }) } catch (_: Exception) { finish() }
+  }
+  private fun finishEntry() {
+    if (HandsFreeWake.consumeInvitation(this, token())) AssistantEntry.open(this) else finish()
+  }
+}

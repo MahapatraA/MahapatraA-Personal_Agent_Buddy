@@ -658,7 +658,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void briefingAlarm.clear(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.clear(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
@@ -727,6 +727,7 @@ export default function App() {
     const sync = async () => {
       try {
         if (!active || (owner && entryAccount.current !== owner)) return;
+        await assistantNative.reconcileWake(owner);
         await eventAlarm.reconcile(owner);
         await briefingAlarm.reconcile(owner);
         if (!owner || !active || entryAccount.current !== owner) return;
@@ -746,6 +747,7 @@ export default function App() {
     entryAccount.current = null;
     setReady(false);
     try {
+      await assistantNative.reconcileWake(null).catch(() => undefined);
       await eventAlarm.reconcile(null).catch(() => undefined);
       await briefingAlarm.clear(user?.id ?? null).catch(() => undefined);
       const stopping = pushRef.current?.signOut();
@@ -765,7 +767,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
-          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation }) => <HandsFreeScreen
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation }) => <HandsFreeScreen owner={user.id}
             openChats={() => navigation.navigate('Conversations')}
             startChat={async () => {
               const account = entryAccount.current;
