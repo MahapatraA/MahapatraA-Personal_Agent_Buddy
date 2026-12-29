@@ -1,6 +1,9 @@
 import { defaultCallerRules, evaluateCallerRules, validCallerLabel, validatedCallerRules, type CallerRules } from './caller-rules';
 // Native events are ephemeral device events, never chat messages or tools.
-export type CallerStatus = { available: boolean; roleHeld: boolean; contactsGranted: boolean; nativeEnabled: boolean; componentReady?: boolean; backgroundSupported?: boolean; phoneStateGranted?: boolean; backgroundEnabled?: boolean };
+export type CallerStatus = { available: boolean; roleHeld: boolean; contactsGranted: boolean; nativeEnabled: boolean; componentReady?: boolean; dialerHeld?: boolean; screeningAvailable?: boolean; backgroundSupported?: boolean; phoneStateGranted?: boolean; backgroundEnabled?: boolean };
+export function callerSourceReady(state: CallerStatus) {
+  return state.dialerHeld === true || (state.roleHeld && state.componentReady !== false);
+}
 export type CallerDevice = {
   available(): boolean;
   isForeground(): boolean;
@@ -83,7 +86,7 @@ export class CallerAnnouncementsController {
   async status() {
     const stamp = this.generation;
     const state = await this.device.status();
-    if (stamp === this.generation && this.enabled() && (!state.available || !state.roleHeld || !state.contactsGranted || !state.nativeEnabled ||
+    if (stamp === this.generation && this.enabled() && (!state.available || !callerSourceReady(state) || !state.contactsGranted || !state.nativeEnabled ||
       (this.nativeBackground && (!state.phoneStateGranted || !state.backgroundEnabled)))) await this.disable();
     return state;
   }
@@ -91,7 +94,7 @@ export class CallerAnnouncementsController {
     if (this.closed || !this.listening || !this.device.available() || !this.device.isForeground()) return false;
     const stamp = ++this.generation;
     const state = await this.device.status();
-    if (stamp !== this.generation || this.closed || !this.device.isForeground() || !state.available || state.componentReady === false || !state.roleHeld || !state.contactsGranted ||
+    if (stamp !== this.generation || this.closed || !this.device.isForeground() || !state.available || !callerSourceReady(state) || !state.contactsGranted ||
       (background && (!state.backgroundSupported || !state.phoneStateGranted || !this.device.enableBackground))) return false;
     let session: string | null;
     try { session = background ? await this.device.enableBackground!(this.rulesSnapshot()) : await this.device.setEnabled(true); }

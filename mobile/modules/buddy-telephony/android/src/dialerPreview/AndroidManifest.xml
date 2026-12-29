@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           xmlns:tools="http://schemas.android.com/tools">
-  <!-- Only merged when explicitly selecting the local debug-only preview. -->
+  <!-- Only merged when explicitly selecting the local debug preview or controlled release candidate. -->
   <uses-permission android:name="android.permission.CALL_PHONE" />
   <uses-permission android:name="android.permission.READ_PHONE_STATE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -12,6 +12,7 @@
              android:permission="android.permission.BIND_INCALL_SERVICE"
              tools:replace="android:enabled,android:exported">
       <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+      <meta-data android:name="android.telecom.IN_CALL_SERVICE_CAR_MODE_UI" android:value="false" />
       <!-- Telecom retains ringtone ownership. -->
       <intent-filter><action android:name="android.telecom.InCallService" /></intent-filter>
     </service>

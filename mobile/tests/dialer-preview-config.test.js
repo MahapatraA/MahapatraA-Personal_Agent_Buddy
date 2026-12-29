@@ -28,4 +28,10 @@ describe('dialer preview prebuild wiring', () => {
     expect(gradle).toContain('android.sourceSets.debug.manifest.srcFile(target)');
     expect(gradle).not.toContain('sourceSets.release');
   });
+  it('scopes the separate non-debuggable test candidate to an explicit true release property', () => {
+    const gradle = readFileSync(new URL('../modules/buddy-telephony/android/build.gradle', import.meta.url), 'utf8');
+    expect(gradle).toContain("providers.gradleProperty('buddyDialerCandidate').orNull == 'true'");
+    expect(gradle).toMatch(/release\s*\{\s*buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', dialerCandidate\.toString\(\)/);
+    expect(gradle).toMatch(/if \(dialerCandidate\) \{\s*sourceSets.release.manifest.srcFile 'src\/dialerPreview\/AndroidManifest.xml'/);
+  });
 });

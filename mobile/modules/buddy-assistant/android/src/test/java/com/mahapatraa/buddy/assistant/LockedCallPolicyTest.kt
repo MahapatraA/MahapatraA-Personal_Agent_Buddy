@@ -36,6 +36,28 @@ class LockedCallPolicyTest {
     assertTrue(LockedCallPolicy.cancels("cancel call"))
   }
 
+  @Test fun disambiguationRequiresExplicitChoiceAndSeparateConfirmation() {
+    val first = LockedCallPolicy.Contact("Maa", "+919876543210")
+    val second = LockedCallPolicy.Contact("Maa", "+919876543211")
+    val options = requireNotNull(LockedCallPolicy.safeOptions(listOf(second, first, second)))
+    assertEquals(listOf(first, second), options)
+    val choices = LockedCallPolicy.Choices(options, 100)
+    val selected = requireNotNull(LockedCallPolicy.select(choices, "choose number two", 50, options))
+    assertEquals(second, selected.contact)
+    assertEquals(100L, selected.expires)
+    assertFalse(LockedCallPolicy.mayConfirmOptions(selected, "choose number two", 60, true, options))
+    assertTrue(LockedCallPolicy.mayConfirmOptions(selected, "confirm call", 60, true, options))
+    assertFalse(LockedCallPolicy.mayConfirmOptions(selected, "confirm call", 100, true, options))
+    assertFalse(LockedCallPolicy.mayConfirmOptions(selected, "confirm call", 60, true, listOf(second)))
+    assertFalse(LockedCallPolicy.mayConfirmOptions(selected, "confirm call", 60, false, options))
+    assertNull(LockedCallPolicy.select(choices, "choose number three", 50, options))
+    assertNull(LockedCallPolicy.select(choices, "choose number two", 100, options))
+    assertNull(LockedCallPolicy.select(choices, "choose number two", 50, listOf(second)))
+    assertNull(LockedCallPolicy.select(choices, "choose number two then call", 50, options))
+    assertNull(LockedCallPolicy.safeOptions(listOf(first, first.copy(number = "+918765543210"))))
+    assertNull(LockedCallPolicy.safeOptions(listOf(first, second, first.copy(number = "1234567"), first.copy(number = "1234568"))))
+  }
+
   @Test fun callAndStandaloneAlarmScopesAreIndependent() {
     val call = PublicVoicePolicy.CALL
     val reminder = PublicVoicePolicy.REMINDER

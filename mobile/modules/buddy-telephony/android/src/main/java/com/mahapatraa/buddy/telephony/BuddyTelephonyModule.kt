@@ -51,9 +51,11 @@ class BuddyTelephonyModule : Module() {
     AsyncFunction("callerStatus") {
       val context = requireNotNull(appContext.reactContext)
       mapOf(
-        "available" to CallerAnnouncements.roleAvailable(context),
+        "available" to (CallerAnnouncements.roleAvailable(context) || CallerAnnouncements.dialerHeld(context)),
+        "dialerHeld" to CallerAnnouncements.dialerHeld(context),
+        "screeningAvailable" to CallerAnnouncements.roleAvailable(context),
         "componentReady" to CallerAnnouncements.componentReady(context),
-        "backgroundSupported" to CallerAnnouncements.componentReady(context),
+        "backgroundSupported" to (CallerAnnouncements.componentReady(context) || CallerAnnouncements.dialerHeld(context)),
         "phoneStateGranted" to CallerAnnouncements.phoneStateGranted(context),
         "backgroundEnabled" to CallerAnnouncements.backgroundEnabled(),
         "roleHeld" to CallerAnnouncements.roleHeld(context),

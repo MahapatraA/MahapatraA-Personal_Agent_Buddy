@@ -49,6 +49,18 @@ test('wake exported or wrong FGS type, missing alarm and enabled debug dialer fa
     manifest + '\n' + entry('activity', phone + 'BuddyDialerActivity', { exported: 'true' }),
   ]) assert.throws(() => inspectManifest(invalid));
 });
+test('phone candidate is separately verified and never passes the ordinary release check', () => {
+  const candidate = manifest.replace(entry('service', phone + 'BuddyInCallService', { enabled: 'false', exported: 'false', permission: '"android.permission.BIND_INCALL_SERVICE"' }),
+    entry('service', phone + 'BuddyInCallService', { enabled: 'true', exported: 'true', permission: '"android.permission.BIND_INCALL_SERVICE"' })) +
+    '\n' + entry('activity', phone + 'BuddyDialerActivity', { exported: 'true' }) +
+    '\n' + entry('activity', phone + 'BuddyCallActivity', { exported: 'false' }) +
+    '\n' + entry('receiver', phone + 'BuddyCallActionReceiver', { exported: 'false' });
+  assert.doesNotThrow(() => inspectManifest(candidate, { dialerCandidate: true }));
+  assert.throws(() => inspectManifest(candidate));
+  assert.throws(() => inspectManifest(manifest, { dialerCandidate: true }));
+  assert.throws(() => inspectManifest(candidate.replace('BIND_INCALL_SERVICE', 'READ_CONTACTS'), { dialerCandidate: true }));
+  assert.throws(() => inspectManifest(candidate.replace('BuddyCallActionReceiver', 'OtherReceiver'), { dialerCandidate: true }));
+});
 test('one authorized device only; reject multiple, missing and unauthorized', () => {
   assert.equal(selectDevice('List of devices attached\r\nfixture_device\tdevice\r\n'), 'fixture_device');
   for (const invalid of ['List of devices attached\n', 'fixture_device\tunauthorized\n', 'one\tdevice\ntwo\tdevice\n']) {

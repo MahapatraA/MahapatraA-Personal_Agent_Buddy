@@ -41,10 +41,12 @@ try {
       inCall?.['intent-filter']?.length || inCall?.['meta-data']?.length) throw Error('Incomplete phone interface must not expose the InCallService.');
   const gradle = readFileSync(new URL('../mobile/modules/buddy-telephony/android/build.gradle', import.meta.url), 'utf8');
   const callSource = readFileSync(new URL('../mobile/modules/buddy-telephony/android/src/main/java/com/mahapatraa/buddy/telephony/BuddyInCallService.kt', import.meta.url), 'utf8');
-  if (!/release\s*\{\s*buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', 'false'/.test(gradle) ||
+  if (!/release\s*\{\s*buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', dialerCandidate\.toString\(\)/.test(gradle) ||
       !/providers\.gradleProperty\('buddyDialerPreview'\)\.orNull == 'true'/.test(gradle) ||
       !gradle.includes("sourceSets.debug.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'") ||
-      !callSource.includes('get() = BuildConfig.BUDDY_DIALER_PREVIEW')) throw Error('Native dialer preview must be opt-in and debug-only.');
+      !/providers\.gradleProperty\('buddyDialerCandidate'\)\.orNull == 'true'/.test(gradle) ||
+      !gradle.includes("sourceSets.release.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'") ||
+      !callSource.includes('get() = BuildConfig.BUDDY_DIALER_PREVIEW')) throw Error('Native dialer preview and release candidate must be explicitly opt-in.');
   const preview = (await AndroidConfig.Manifest.readAndroidManifestAsync(fileURLToPath(new URL('../mobile/modules/buddy-telephony/android/src/dialerPreview/AndroidManifest.xml', import.meta.url)))).manifest;
   const previewApp = preview.application?.[0];
   const previewService = previewApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.telephony.BuddyInCallService');

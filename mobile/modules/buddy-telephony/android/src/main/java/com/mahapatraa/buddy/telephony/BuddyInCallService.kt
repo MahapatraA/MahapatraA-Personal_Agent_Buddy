@@ -22,7 +22,7 @@ import android.telecom.VideoProfile
 import java.util.IdentityHashMap
 import java.util.UUID
 
-// True only in explicitly opted-in debug variants, never in the release library.
+// True only in explicitly opted-in debug preview or controlled release candidate.
 internal val DIALER_UI_READY: Boolean get() = BuildConfig.BUDDY_DIALER_PREVIEW
 private const val CONTROL_WINDOW_MS = 15_000L
 
@@ -62,13 +62,17 @@ internal object IncomingCallControl {
     }
     return SystemClock.elapsedRealtime() < autoVoiceUntil
   }
-  fun setAutomaticVoice(activity: Activity, enabled: Boolean): Boolean {
+  fun remainingAutomaticMinutes(context: Context): Long =
+    if (automaticEnabled(context)) ((autoVoiceUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L) + 59_999L) / 60_000L else 0L
+
+  fun setAutomaticVoice(activity: Activity, enabled: Boolean, minutes: Int = 15): Boolean {
     if (!enabled) { autoVoiceUntil = 0L; service?.cancel(); return true }
     if (!foreground(activity) || !roleHeld(activity) || Build.VERSION.SDK_INT < 31 ||
       activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
       activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED ||
       !BuddyCallNotifications.ready(activity)) return false
-    autoVoiceUntil = SystemClock.elapsedRealtime() + 15 * 60_000L
+    val duration = DialerPolicy.incomingLeaseMillis(minutes) ?: return false
+    autoVoiceUntil = SystemClock.elapsedRealtime() + duration
     return true
   }
   fun automaticForeground(activity: Activity?): Boolean =
@@ -115,6 +119,7 @@ class BuddyInCallService : InCallService() {
   private val callbacks = IdentityHashMap<Call, Call.Callback>()
   private val attempted = IdentityHashMap<Call, Boolean>()
   private val automaticAttempted = IdentityHashMap<Call, Boolean>()
+  private val announced = IdentityHashMap<Call, Boolean>()
   private val ids = IdentityHashMap<Call, Int>()
   private val ringingRequests = IdentityHashMap<Call, Long>()
   private val listeners = linkedSetOf<() -> Unit>()
@@ -322,6 +327,19 @@ class BuddyInCallService : InCallService() {
     }
   }
 
+  @Suppress("DEPRECATION")
+  private fun announceRinging(call: Call) {
+    if (!IncomingCallControl.roleHeld(this) || call.state != Call.STATE_RINGING) return
+    val details = call.details ?: return
+    if (details.callDirection != Call.Details.DIRECTION_INCOMING ||
+      details.hasProperty(Call.Details.PROPERTY_SELF_MANAGED) || details.hasProperty(Call.Details.PROPERTY_IS_EXTERNAL_CALL) ||
+      details.hasProperty(Call.Details.PROPERTY_EMERGENCY_CALLBACK_MODE) || details.hasProperty(Call.Details.PROPERTY_NETWORK_IDENTIFIED_EMERGENCY_CALL)) return
+    if (announced.put(call, true) != null) return
+    val handle = details.handle
+    val number = if (details.handlePresentation == android.telecom.TelecomManager.PRESENTATION_ALLOWED && handle?.scheme == "tel") handle.schemeSpecificPart else null
+    CallerAnnouncements.incoming(applicationContext, number)
+  }
+
   override fun onCallAdded(call: Call) {
     super.onCallAdded(call)
     if (!DIALER_UI_READY || destroyed || IncomingCallControl.service !== this || ids.containsKey(call)) return
@@ -332,15 +350,16 @@ class BuddyInCallService : InCallService() {
       override fun onStateChanged(call: Call, state: Int) {
         if (callbacks[call] !== this || destroyed) return
         if (state != Call.STATE_ACTIVE) stopTone(call)
-        cancelIfIneligible(); observeMissed(call); changed()
+        cancelIfIneligible(); announceRinging(call); observeMissed(call); changed()
       }
       override fun onDetailsChanged(call: Call, details: Call.Details) {
         if (callbacks[call] !== this || destroyed) return
-        cancelIfIneligible(); observeMissed(call); changed()
+        cancelIfIneligible(); announceRinging(call); observeMissed(call); changed()
       }
     }
     callbacks[call] = callback
     call.registerCallback(callback, main)
+    announceRinging(call)
     observeMissed(call)
     changed()
   }
@@ -353,6 +372,7 @@ class BuddyInCallService : InCallService() {
     callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
     attempted.remove(call)
     automaticAttempted.remove(call)
+    announced.remove(call)
     ringingRequests.remove(call)
     ids.remove(call)
     super.onCallRemoved(call)
@@ -370,6 +390,7 @@ class BuddyInCallService : InCallService() {
     callbacks.clear()
     attempted.clear()
     automaticAttempted.clear()
+    announced.clear()
     ringingRequests.clear()
     ids.clear()
     if (DIALER_UI_READY && IncomingCallControl.service === this) runCatching {

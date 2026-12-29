@@ -50,6 +50,20 @@ describe('caller event privacy and consent', () => {
     f.setTime(16000); f.emit(null);
     expect(f.voice.speak).toHaveBeenLastCalledWith('Incoming call from an unidentified caller.');
   });
+  it('allows separately selected Buddy Phone with explicit announcement consent and stops on role loss', async () => {
+    const f = fixture();
+    f.updateState({ roleHeld: false, dialerHeld: true, componentReady: false });
+    f.emit();
+    expect(f.voice.speak).not.toHaveBeenCalled();
+    expect(await f.manager.enable()).toBe(true);
+    f.emit();
+    expect(f.voice.speak).toHaveBeenCalledOnce();
+    f.updateState({ dialerHeld: false });
+    await f.manager.status();
+    expect(f.manager.enabled()).toBe(false);
+    f.setTime(16000); f.emit();
+    expect(f.voice.speak).toHaveBeenCalledOnce();
+  });
   it('ignores background, queued, busy and revoked events; stops only caller playback', async () => {
     const f = fixture();
     await f.manager.enable();

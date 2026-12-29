@@ -106,7 +106,7 @@ From a clean Windows mobile checkout with the configured Android SDK, run `npm c
 - Unlock and tap “Speak answer or decline”. Test exact commands, conflicting hypotheses, microphone denial, unavailable offline model, timeout, focus/background/lock, call replacement, concurrent/held/video/conference and emergency callback fixtures. Only the sole eligible incoming audio call gets a single-use 15-second grant, with no automatic retry; manual voice requires an unlocked screen and fresh tap. M32.6 separately allows a 15-minute, process-local opt-in for one automatic wake-prefixed command on a visible locked ringing screen (developer preview only). Touch controls exist separately. Verify no raw transcript, number, audio or call data leaves the native UI or enters chat/logs. Check notification content stays generic.
 - Validate Android 10+ touch; voice requires Android 12+ with on-device recognition. Test Android 16 on a spare Samsung device only after emulator tests. Video rendering, conferences/merge, RTT, call history, OEM/carrier-specific routing, notification loss after role assignment and emergency behavior are NOT validated/complete; restore the original dialer if anything fails. Release activation requires separate owner decision and complete device acceptance. The new GitHub native CI job is a compile/JVM/manifest check, not a device call test.
 
-### M28.6 dialer reliability acceptance (debug opt-in only)
+### M28.6 dialer reliability acceptance (separately opted-in test builds only)
 
 Automated JVM/manifest checks are not live call tests. No daily-use phone role change, real emergency call, or production enablement is approved by this milestone. Use the M28.5 build/install instructions above on an isolated emulator first, then a spare Android 16 Samsung test device with a consenting second caller. Use wireless ADB on a trusted local network if USB is unavailable; do not expose debugging to the public network. Keep the original Phone app installed and record its identity before testing.
 
@@ -136,7 +136,7 @@ Record build commit, APK variant, Android version, OEM/model, carrier or emulato
   verify no microphone capture during the call and resumed wake only after
   Telecom idle plus context reset; test Stop/expiry while paused and cancellation
   before Android reports any call. No automatic retry or new lease.
-- In the debug dialer preview only, enable hands-free incoming commands from
+- In the separately opted-in test dialer only, enable hands-free incoming commands from
   the unlocked keypad for 15 minutes. Test screen-on/off, visible focused
   ringing UI, exact wake-prefixed answer/decline, unsupported recognizer,
   ambiguous alternatives, permission and role loss, call replacement and
@@ -148,7 +148,7 @@ Record build commit, APK variant, Android version, OEM/model, carrier or emulato
 
 - On the intended Android model, verify the caller-ID role is offered, and that denial or an unavailable role leaves the existing caller-ID app and Phone app intact. Test contact permission denial, revocation, duplicate labels, and exact normalized contact lookup; never select a number automatically in the unlocked contact picker.
 - Enable foreground alerts first; then separately opt into background/locked caller alerts with phone-state permission. With a consenting test caller, test foreground, locked, background, quiet hours, DND, silent mode, ringer stopped, a second call, permission/role loss and process restart. Without a compatible offline English TTS voice, a normal ringtone remains the fallback. Do not assume background announcements survive process termination. Check that disabled alerts cannot speak.
-- In an explicitly opted-in debug dialer build on a spare test phone, test incoming call voice authorization with routine Telecom detail/audio changes, recognizer startup delay and the one bounded retry. Verify stale callbacks, second calls, denied notifications, lost focus/role, expired grants and ambiguous speech cannot answer or decline. Test manual answering and rejection independently, and restore the original default Phone app after testing. Release builds retain the original Phone app.
+- In an explicitly opted-in debug or R4 release-candidate dialer build on a spare test phone, test incoming call voice authorization with routine Telecom detail/audio changes, recognizer startup delay and the one bounded retry. Verify stale callbacks, second calls, denied notifications, lost focus/role, expired grants and ambiguous speech cannot answer or decline. Test manual answering and rejection independently, and restore the original default Phone app after testing. Ordinary release builds retain the original Phone app.
 - Confirm locked calling still requires the separately authorized hands-free call mode, a unique contact and the existing call confirmation/permission gates. Test wake-word rearming after a call as described in F9. Never use an emergency number for testing.
 - Mobile regression tests and JVM policy tests cover logic only; the F10 native CI build and physical-device call tests must pass before release dialer enablement.
 
@@ -158,3 +158,6 @@ Record build commit, APK variant, Android version, OEM/model, carrier or emulato
 - Turn either switch off and restart. Sign out and sign in as the same or another user: the switches must start off. Switch backend origin and verify stored preferences are not restored. Test unavailable secure storage; enabling fails closed with a visible error.
 - A persisted Actions preference permits proposals only. Confirm each action still needs its approval, pending retries retain their original request identity/flags, and continuous voice, hands-free, caller alerts and locked-screen leases do not inherit these preferences.
 - Open Gmail/Calendar, return from the browser or Android background, and verify status refreshes without discarding an entered OAuth proof. Refresh after revoking access at Google; the app clears stale mailbox/event data and does not claim the stored connection guarantees live access. Disconnect even with OAuth config removed; local removal must succeed with a warning when Google revocation cannot be confirmed.
+
+R4 candidate procedure and additional caller/contacts/voice consent test cases: see
+[V1 device acceptance](../V1_DEVICE_ACCEPTANCE.md#r4--separately-gated-phone-candidate-not-ordinary-v1-release).

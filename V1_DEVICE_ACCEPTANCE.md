@@ -120,7 +120,7 @@ A required or selected row must PASS to satisfy the local checklist.
 | 16 | Locked voice | Exercise charger-only and battery modes, repeated question/follow-up, end voice chat, rearm, notification Stop, original duration limit and screen-off idle. Check heat/battery behavior. |
 | 17 | Locked voice | Revoke microphone or notification access, expire session, unplug during charging-only, sign out, reboot, remove from recents. Verify no unintended rearm or capture. |
 | 18 | Locked calls | Enable locked calls; save exactly one consenting fixture contact. Say "Hey Buddy, call Test Contact", then confirm call. Correct contact and original Phone app, actual call observation. |
-| 19 | Locked calls | Cancel, let confirmation expire, duplicate/ambiguous contact, unknown name, raw number and unsupported dial syntax: no call. Do not try a real emergency number. |
+| 19 | Locked calls | Cancel, let confirmation expire, duplicate/ambiguous contact, unknown name, raw number and unsupported dial syntax: no call without a valid explicit choice followed by confirmation. Do not try a real emergency number. |
 | 20 | Locked calls | Also enable Automatically rearm. During confirmed call mic is released; after Telecom busy then idle and server reset, original session resumes listening. Test another incoming fixture call. |
 | 21 | Locked calls | Stop/expiry during pause, cancelled SIM chooser, lost network during reset, second call during recovery and permission revocation: no premature rearm or redial. |
 | 22 | Caller ID | If supported and selected, choose Buddy screening role and allow contact lookup on a consenting fixture call; verify actual announcements and restore previous app as needed. |
@@ -139,7 +139,7 @@ For blocked/failed rows, preserve the row ID and a sanitized reproduction.
 Do not progress to stable release until the required/intended functionality
 is verified.
 
-Do not place real emergency calls, send real applications, or test with private messages. For incoming call **answer/reject preview**, use the separately opted-in debug build and the native dialer checklist in [mobile/UX_TESTING.md](mobile/UX_TESTING.md). Keep that feature disabled in the ordinary APK until separately physically validated.
+Do not place real emergency calls, send real applications, or test with private messages. For incoming call **answer/reject preview**, use the separately opted-in debug build or non-debuggable R4 test candidate and the native dialer checklist in [mobile/UX_TESTING.md](mobile/UX_TESTING.md). Keep that feature disabled in the ordinary APK until separately physically validated.
 
 ## 5. Local evidence and release gate
 
@@ -172,6 +172,49 @@ F10 caller acceptance supplement: exercise foreground and separately authorized
 background/locked announcements, role/permission revocation, offline TTS
 availability, quiet hours and interrupted calls on the target device. Exercise
 the native call-bound voice grant through routine Telecom updates and startup
-retry in the debug-only dialer. These tests supplement the existing caller ID,
+retry in the separately opted-in test dialer. These tests supplement the existing caller ID,
 hands-free and call-control cases; they do not change release gates or mark
 any physical-device case as passed.
+
+
+### R4 — separately gated phone candidate (not ordinary V1 release)
+
+The ordinary APK still excludes the replacement phone components. For the owner's
+**spare physical test phone**, with the same app/backend configuration, build:
+```powershell
+cd D:\b\mobile\android
+.\gradlew.bat :app:assembleRelease -PbuddyDialerCandidate=true --console=plain
+cd D:\b
+node scripts/verify-android-device.mjs --apk mobile/android/app/build/outputs/apk/release/app-release.apk --dialer-candidate --apk-only
+```
+This is a non-debuggable test APK, not approval to distribute or replace the daily
+Phone app. Use an existing compatible test signing identity; archive the APK
+separately. Do not record it with the ordinary release acceptance script. Before
+replacing it with an ordinary APK, restore the original Phone role through Android
+settings. Ordinary builds must omit both candidate and preview flags. CI verifies
+both variants independently, including the actual candidate APK manifest and
+signature; only physical testing verifies real calls.
+
+- Save two or three consenting fixture numbers under one exact name, with distinct
+  last-four digits. Ask to call the name while locked; choose a number, then confirm.
+  Verify expiry, cancellation, changed contacts, identical suffixes, no choice,
+  malformed or mixed commands and missing contact/phone permissions never dial.
+- First test screening with the original Phone app. If Android doesn't offer the
+  screening role, don't force it; the ordinary Phone app remains usable. On the
+  candidate, explicitly choose Buddy as Phone but retain the existing screening
+  app. Verify caller announcements only after separate session consent, duplicate
+  callback suppression, private names/numbers, quiet hours, unknown calls, lock,
+  and role/permission revocation. No guarantee for OEM callback delivery.
+- During the candidate's ringing screen, opt in to 15 min, 1 hour or 8 hours of
+  incoming voice commands on the unlocked settings screen. Verify actual focus
+  after confirmation, deny/revoke permissions, locked answer/decline, negative
+  or conflicting speech, call waiting, manual controls, expiry and cancellation.
+  The grant is process-local; no microphone outside an eligible visible ringing
+  screen, no call audio recording, no cloud recognition. Verify R3 paused wake
+  resumes only after observed busy-to-idle and a successful session reset.
+- Run the full native phone checklist on both test devices/carriers before any
+  production enablement. Video, conferences, RTT, call history, OEM/carrier
+  behavior and emergency handling remain unvalidated/incomplete. Use simulators
+  for emergency cases, never a real emergency call. If any safety gate fails,
+  restore the original Phone app. Do not mark ordinary replacement dialing or
+  physical-device gate fulfilled based on CI or this candidate alone.

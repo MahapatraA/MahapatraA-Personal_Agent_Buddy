@@ -145,7 +145,7 @@ scope, stop the session and arm again without it.
 - This mode is not speaker authentication: anyone nearby can request and
   confirm a call. Carrier charges may apply; enable only in a trusted setting.
   Use the system Phone app for emergencies. Incoming answer/reject remains
-  limited to the separately enabled debug-only default-dialer preview until
+  limited to the separately enabled debug preview or non-debuggable R4 dialer test candidate until
   it passes physical-device acceptance. Do not change the default Phone app
   just to use outgoing locked calls.
 
@@ -190,7 +190,7 @@ scope, stop the session and arm again without it.
   transition, a second call during recovery, SIM chooser cancellation, unknown
   call state, lease expiry, charger loss, Stop, and reset network failure. Verify
   no assistant microphone capture while paused. Test automatic ringing voice
-  only in debug preview with a consenting caller (including ambiguous commands).
+  only in a separately opted-in test candidate with a consenting caller (including ambiguous commands).
 - With a consenting test contact and Android Phone app unchanged, verify
   permission denial, wake while locked, exact name, confirmation, cancellation,
   expiry, changed contacts, multiple numbers, no match, and a successful
@@ -258,3 +258,9 @@ Network is needed for the authorized request; once registered, the alarm rings
 without backend or network access where Android permits. Generic lock-screen
 alerts omit the alarm title. Check actual ringing, snooze, permission denial
 and disarm on a physical phone before claiming release readiness.
+
+R4 adds local multi-number selection with explicit numbered choice followed by
+confirmation, all bound to the original lookup and deadline; ambiguous last-four
+digits or changed contacts require unlocked selection. See V1_DEVICE_ACCEPTANCE.md
+for the separate dialer test build, longer bounded incoming voice consent, and
+physical verification. Ordinary release still uses the original Phone app.

@@ -28,7 +28,11 @@ def check_variant(root, variant, preview=False):
     call_ui = next((e for e in app.findall("activity") if attr(e, "name") == PREFIX + "BuddyCallActivity"), None)
     actions = next((e for e in app.findall("receiver") if attr(e, "name") == PREFIX + "BuddyCallActionReceiver"), None)
     if preview:
-        assert attr(dialer, "exported") == "true", "No debug dialer"
+        assert attr(dialer, "exported") == "true", "No opted-in dialer"
+        assert any(attr(m, "name") == "android.telecom.IN_CALL_SERVICE_UI" and attr(m, "value") == "true" for m in service.findall("meta-data")), "Missing in-call UI metadata"
+        assert any(attr(a, "name") == "android.telecom.InCallService" for f in service.findall("intent-filter") for a in f.findall("action")), "Missing in-call intent filter"
+        dial_filters = [f for f in dialer.findall("intent-filter") if any(attr(a, "name") == "android.intent.action.DIAL" for a in f.findall("action")) and any(attr(c, "name") == "android.intent.category.DEFAULT" for c in f.findall("category"))]
+        assert any(not f.findall("data") for f in dial_filters) and any(attr(d, "scheme") == "tel" for f in dial_filters for d in f.findall("data")), "Missing ACTION_DIAL qualification"
         assert attr(call_ui, "exported") == "false", "In-call UI must be private"
         assert attr(actions, "exported") == "false", "Call notification receiver must be private"
         missing = {"android.permission." + p for p in PREVIEW_REQUIRED} - permissions
@@ -53,8 +57,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=pathlib.Path)
     parser.add_argument("--default-debug", action="store_true", help="Verify regular debug without the preview opt-in")
+    parser.add_argument("--release-candidate", action="store_true", help="Verify explicitly opted-in non-debuggable phone candidate")
     args = parser.parse_args()
-    if args.default_debug:
+    if args.release_candidate and args.default_debug:
+        parser.error("Choose one manifest verification mode")
+    if args.release_candidate:
+        check_variant(args.root, "release", preview=True)
+        print("Merged opted-in release dialer candidate manifest verified.")
+    elif args.default_debug:
         check_variant(args.root, "debug", preview=False)
         print("Merged default debug dialer manifest verified.")
     else:
