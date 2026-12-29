@@ -4,7 +4,7 @@ import { calendarDayPattern } from '../integrations/calendar/date-time';
 import { normalizeEventSpeech } from '../integrations/calendar/event-speech';
 import { normalizeEventRequest, parseEventRequest, type EventInput } from '../integrations/calendar/event';
 
-export interface LockedTools { web: boolean; calendar: boolean; timezone: string }
+export interface LockedTools { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }
 export const noLockedTools: LockedTools = { web: false, calendar: false, timezone: 'UTC' };
 export const validLockedTools = (tools: LockedTools) => validTimezone(tools.timezone);
 export const cleanCommand = (text: string) => text.trim().replace(/^(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[.!?]+$/, '').trim();
@@ -32,4 +32,5 @@ export function eventPreview(event: EventInput): string {
   return 'Create ' + event.title + ' on ' + fmt.format(new Date(event.start)) + ' in ' + event.timezone + ', for ' + duration +
     ' minutes, with a Calendar reminder and Buddy alarm ' + event.reminderMinutes + ' minutes before, at ' + fmt.format(new Date(Date.parse(event.start) - event.reminderMinutes * 60000)) + '? Say confirm event, or cancel event.';
 }
-export interface LockedReply { reply: string; confirmationRequired?: true; alarm?: { eventId: string; start: number; at: number } }
+export const reminderConfirmation = (text: string) => /^(?:confirm(?: the)? (?:alarm|reminder))$/i.test(cleanCommand(text));
+export interface LockedReply { reply: string; confirmationRequired?: true; reminderConfirmationRequired?: true; standaloneAlarm?: { id: string; title: string; at: number }; alarm?: { eventId: string; start: number; at: number } }

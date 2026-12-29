@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createAIProvider } from '../ai/provider.factory';
 import type { AIMessage, AIProvider } from '../ai/types';
 import { HttpError, unauthorized } from '../errors/http-error';
@@ -6,11 +6,12 @@ import { isActiveSession } from '../services/session.service';
 import type { Transaction } from '../db/client';
 import { hasActiveRefreshFamily } from '../repositories/refresh-token.repository';
 import { draftDayStillCurrent, orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
+import { stepReminderDraft, resolveReminderTime, type ReminderDraft } from '../agents/reminder-draft';
 import { CalendarService } from '../integrations/calendar/service';
 import { WebSearchService } from '../integrations/web-search/service';
 import { classifyWebCommand, freshnessCandidate } from '../integrations/web-search/command';
 import { classifyFreshness } from '../integrations/web-search/freshness';
-import { eventCancellation, eventConfirmation, eventPreview, isEventRequest, noLockedTools, pendingVoiceEvent, validLockedTools, type LockedTools, type LockedReply, type PendingVoiceEvent } from './locked-tools';
+import { eventCancellation, eventConfirmation, reminderConfirmation, eventPreview, isEventRequest, noLockedTools, pendingVoiceEvent, validLockedTools, type LockedTools, type LockedReply, type PendingVoiceEvent } from './locked-tools';
 
 const MAX_SESSIONS = 1000;
 const MAX_TURNS = 12;
@@ -27,7 +28,7 @@ export function validVoiceLease(options: VoiceLeaseOptions): boolean {
     : options.minutes === 15;
 }
 interface Lease {
-  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
+  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
 export function requiresUnlock(text: string): boolean {
@@ -55,7 +56,7 @@ export class LockedVoiceService {
     lease.abort?.abort();
     lease.history = [];
     lease.pending = undefined;
-    lease.draft = undefined;
+    lease.draft = undefined; lease.reminderDraft = undefined; lease.pendingReminder = undefined;
   }
   private sweep() {
     for (const [key, lease] of this.leases) if (lease.expires <= this.now()) this.remove(key);
@@ -72,7 +73,7 @@ export class LockedVoiceService {
     const key = hash(token);
     const timer = setTimeout(() => this.remove(key), ttl);
     timer.unref();
-    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, calendarAttempts: 0, webAttempts: 0, timer });
+    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, reminderAttempts: 0, calendarAttempts: 0, webAttempts: 0, timer });
     return { token, expiresInSeconds: ttl / 1000 };
   }
   revoke(token: string) {
@@ -92,6 +93,7 @@ export class LockedVoiceService {
       lease.history = [];
       lease.pending = undefined;
       lease.draft = undefined;
+      lease.reminderDraft = undefined; lease.pendingReminder = undefined;
       lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
@@ -120,7 +122,10 @@ export class LockedVoiceService {
       lease.abort = controller;
       // Native-only interruptions (e.g. contact picker, denied private command
       // or recognition failure) can revoke context but never grant a tool.
-      if (discardDraft) { lease.draft = undefined; lease.pending = undefined; }
+      if (discardDraft) { lease.draft = undefined; lease.pending = undefined; lease.reminderDraft = undefined; lease.pendingReminder = undefined; }
+      const pendingReminder = lease.pendingReminder;
+      const previousReminder = lease.reminderDraft;
+      lease.pendingReminder = undefined; lease.reminderDraft = undefined;
       const pending = lease.pending;
       const previousDraft = lease.draft;
       lease.draft = undefined;
@@ -144,6 +149,36 @@ export class LockedVoiceService {
       }
       if (eventCancellation(question) && (pending || previousDraft)) return { reply: 'Event cancelled. Nothing was scheduled.' };
       const draftActive = previousDraft && previousDraft.expires > this.now() ? previousDraft : undefined;
+      // Standalone alarms are separately authorized, never Calendar writes.
+      if (reminderConfirmation(question)) {
+        if (!lease.tools.reminders || !pendingReminder || pendingReminder.expires <= this.now() ||
+            pendingReminder.at < this.now() + 5000 || lease.reminderAttempts >= 3)
+          return { reply: 'No active alarm confirmation. Ask me to set the alarm again.' };
+        lease.reminderAttempts++;
+        await check();
+        return { reply: 'Alarm confirmed.', standaloneAlarm: { id: pendingReminder.id, title: pendingReminder.title, at: pendingReminder.at } };
+      }
+      if (pendingReminder && eventCancellation(question)) return { reply: 'Alarm cancelled. Nothing was scheduled.' };
+      const activeReminder = previousReminder && previousReminder.expires > this.now() ? previousReminder : undefined;
+      const reminder = !draftActive || activeReminder ? stepReminderDraft(question, activeReminder?.fields, this.now()) : null;
+      if (reminder) {
+        if (!lease.tools.reminders) return { reply: unlockReply };
+        if (lease.reminderAttempts >= 3) return { reply: 'The locked alarm limit is reached. Unlock Buddy for more alarms.' };
+        if (reminder.kind === 'cancel') return { reply: reminder.reply };
+        if (reminder.kind === 'collect') {
+          lease.reminderDraft = { fields: reminder.draft, expires: Math.min(activeReminder?.expires ?? this.now() + 120_000, lease.expires) };
+          return { reply: reminder.reply };
+        }
+        const at = resolveReminderTime(reminder.when, new Date(this.now()), lease.tools.timezone, reminder.dayEnteredAt);
+        if (!at) return { reply: 'Choose an exact future alarm time within 30 days. Nothing was scheduled.' };
+        lease.pendingReminder = { id: randomUUID(), title: reminder.title, at: Date.parse(at), expires: Math.min(this.now() + 90_000, lease.expires) };
+        const time = new Intl.DateTimeFormat('en-GB', { timeZone: lease.tools.timezone, dateStyle: 'full', timeStyle: 'short' }).format(new Date(at));
+        return { reply: 'Set alarm for ' + reminder.title + ' on ' + time + ' in ' + lease.tools.timezone + '? Say confirm alarm or cancel alarm.', reminderConfirmationRequired: true };
+      }
+      if (previousReminder && !activeReminder && /^(?:in |at |today|tomorrow|[0-9]|am$|pm$)/i.test(question.trim()))
+        return { reply: 'The alarm draft expired. Please repeat the alarm request. Nothing was scheduled.' };
+      if (pendingReminder && /^(?:cancel (?:the )?(?:alarm|reminder)|no)$/i.test(question.trim()))
+        return { reply: 'Alarm cancelled. Nothing was scheduled.' };
       const step = stepEventDraft(question, draftActive?.fields, this.now());
       if (step || isEventRequest(question)) {
         if (!lease.tools.calendar) return { reply: unlockReply };

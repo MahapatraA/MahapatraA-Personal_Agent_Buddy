@@ -80,7 +80,7 @@ internal object HandsFreeWake {
   fun status(context: Context, owner: String): Map<String, Any> {
     val own = session?.takeIf { it.owner == owner }
     val power = context.getSystemService(PowerManager::class.java)
-    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "lockedCallsSupported" to (supported(context) && LockedCall.supported(context)), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
+    return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "lockedRemindersSupported" to supported(context), "lockedCallsSupported" to (supported(context) && LockedCall.supported(context)), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
       "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
@@ -203,6 +203,7 @@ class BuddyHandsFreeWakeService : Service() {
   private var generation = 0
   private var attempts = 0
   private var failures = 0
+  private var voiceRecoveries = 0
   private var wakeLock: PowerManager.WakeLock? = null
   private var registered = false
   private var finishing = false
@@ -455,11 +456,13 @@ class BuddyHandsFreeWakeService : Service() {
         autoRearm = active.autoRearm,
         allowed = { allowed() }, phase = { HandsFreeWake.update(active.token, it) },
         ended = { reason, rearm ->
-          if (PublicVoicePolicy.canRearm(active.autoRearm, allowed(), rearm)) {
+          val recovery = reason.startsWith("Recovery: ")
+          voiceRecoveries = if (recovery) voiceRecoveries + 1 else 0
+          if (PublicVoicePolicy.canRearm(active.autoRearm, allowed(), rearm) && voiceRecoveries <= 3) {
             publicConversation = null
             HandsFreeWake.update(active.token, "waiting")
             showListeningState(active, false)
-            scheduleAttempt(750L)
+            scheduleAttempt(if (recovery) HandsFreeWakePolicy.retryDelay(voiceRecoveries) else 750L)
           } else if (callPause == null) end(reason)
         }, callRequested = { pauseForCall(LockedCall.state(this) == true) })
       publicConversation = conversation

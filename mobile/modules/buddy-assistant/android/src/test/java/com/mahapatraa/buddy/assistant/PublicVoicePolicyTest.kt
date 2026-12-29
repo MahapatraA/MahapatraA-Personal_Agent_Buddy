@@ -54,6 +54,21 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.mayScheduleAlarm(PublicVoicePolicy.CALENDAR, false, true))
   }
 
+  @Test fun standaloneAlarmScopeIsIndependentAndRequiresExactConfirmation() {
+    assertTrue(PublicVoicePolicy.reminderUtterance("Hey Buddy, remind me to study in 20 minutes"))
+    assertTrue(PublicVoicePolicy.reminderUtterance("Set an alarm for 10 am"))
+    assertTrue(PublicVoicePolicy.confirmsReminder("confirm alarm."))
+    assertFalse(PublicVoicePolicy.confirmsReminder("yes"))
+    assertFalse(PublicVoicePolicy.confirmsReminder("confirm event"))
+    assertFalse(PublicVoicePolicy.reminderUtterance("Read my email"))
+    assertTrue(PublicVoicePolicy.mayScheduleStandalone(8, true, true))
+    assertTrue(PublicVoicePolicy.mayScheduleStandalone(15, true, true))
+    assertFalse(PublicVoicePolicy.mayScheduleStandalone(2, true, true))
+    assertFalse(PublicVoicePolicy.mayScheduleStandalone(8, false, true))
+    assertFalse(PublicVoicePolicy.mayScheduleStandalone(8, true, false))
+    assertFalse(PublicVoicePolicy.validScopes(16))
+  }
+
   @Test fun exactStopAndPrivateCommandGate() {
     assertTrue(PublicVoicePolicy.stop("End voice chat."))
     assertTrue(PublicVoicePolicy.stop("Stop listening"))

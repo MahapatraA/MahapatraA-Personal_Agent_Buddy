@@ -5,7 +5,7 @@ import { agentToolContexts, agentRuns, approvals, conversations, messages, users
 import { conflict, HttpError } from '../errors/http-error';
 
 import { CONTEXT_TTL_MS, CONTEXT_TURNS, planWithContext } from '../agents/context';
-import { restrictBriefingActionPlan, planMarker, type RequestPlan } from '../agents/planner';
+import { restrictBriefingActionPlan, restrictUnifiedBriefingPlan, planMarker, type RequestPlan } from '../agents/planner';
 import type { LocalCommandKind } from '../agents/commands';
 import { DEFAULT_TITLE, conversationTitle } from '../utils/conversation-title';
 
@@ -82,7 +82,7 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -116,7 +116,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
     const resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
-    const plan = briefingActionOnly && resolved ? restrictBriefingActionPlan(resolved) : resolved;
+    const plan = resolved && briefingActionOnly ? restrictBriefingActionPlan(resolved) : resolved && briefingUnified ? restrictUnifiedBriefingPlan(resolved) : resolved;
     if (plan) localCommand = planMarker(plan);
     const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });

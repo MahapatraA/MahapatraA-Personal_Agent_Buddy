@@ -68,6 +68,7 @@ internal class PublicVoiceSession(
   private var misses = 0
   private var captureFailures = 0
   private var confirmationPending = false
+  private var reminderConfirmationPending = false
   private var discardDraftOnNextRequest = false
   private var pendingCall: LockedCallPolicy.Pending? = null
   private var tts: TextToSpeech? = null
@@ -108,6 +109,7 @@ internal class PublicVoiceSession(
   private fun watch() {
     if (closed) return
     if (!allowed()) { finish("Public voice permission or session ended."); return }
+    if (model?.stalled(SystemClock.elapsedRealtime()) == true) retryCapture(generation, fallback = true)
     main.postDelayed({ watch() }, 1000L)
   }
   private fun releaseMic() {
@@ -155,11 +157,12 @@ internal class PublicVoiceSession(
     // call or event approval across an interrupted capture.
     pendingCall = null
     confirmationPending = false
+    reminderConfirmationPending = false
     discardDraftOnNextRequest = true
     if (fallback && HandsFreeWake.platformSupported(context)) useModel = false
     releaseMic()
     if (++captureFailures >= 3) {
-      endConversation("Offline command recognition repeatedly interrupted."); return
+      endConversation("Offline command recognition repeatedly interrupted.", recovery = true); return
     }
     val retry = generation
     phase("voice-starting")
@@ -239,6 +242,8 @@ internal class PublicVoiceSession(
     val question = transcript?.trim().orEmpty()
     val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
     confirmationPending = false
+    val confirmedReminder = reminderConfirmationPending && PublicVoicePolicy.confirmsReminder(question)
+    reminderConfirmationPending = false
     // If this utterance is handled locally, the next request must invalidate
     // any backend event draft/preview. Forwarded turns consume the flag.
     val discardDraft = discardDraftOnNextRequest
@@ -268,11 +273,15 @@ internal class PublicVoiceSession(
       speak("No active event confirmation. Ask me to schedule the event again.", ::listen)
       return
     }
-    if (confirmed && !EventAlarm.voiceReady(context, owner)) {
-      speak("Buddy alarm permissions or storage are unavailable. Unlock Buddy to schedule this event.", ::listen)
+    val reminderAllowed = PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.REMINDER)
+    if (PublicVoicePolicy.confirmsReminder(question) && (!reminderAllowed || !confirmedReminder)) {
+      speak("No active alarm confirmation. Ask me to set the alarm again.", ::listen); return
+    }
+    if ((confirmed || confirmedReminder) && !EventAlarm.voiceReady(context, owner)) {
+      speak("Buddy alarm permissions or storage are unavailable. Unlock Buddy to schedule the alarm or event.", ::listen)
       return
     }
-    if (PublicVoicePolicy.requiresUnlock(question) && !(calendarAllowed && PublicVoicePolicy.calendarUtterance(question))) {
+    if (PublicVoicePolicy.requiresUnlock(question) && !(calendarAllowed && PublicVoicePolicy.calendarUtterance(question)) && !(reminderAllowed && PublicVoicePolicy.reminderUtterance(question))) {
       speak("Please unlock Buddy to use personal information or perform an action.", ::listen)
       return
     }
@@ -283,10 +292,21 @@ internal class PublicVoiceSession(
       val reply = runCatching { ask(question, discardDraft) }.getOrNull()
       main.post {
         if (!live(request)) return@post
-        if (reply == null) speak(if (confirmed) "Calendar creation could not be confirmed. Check Google Calendar before trying again." else "I couldn't reach Buddy. Please try again after opening the app.", { finish("Voice service unavailable.") })
+        if (reply == null) {
+          // Never automatically repeat a confirmed action: the remote write may have succeeded.
+          if (confirmed || confirmedReminder) speak(if (confirmed) "Calendar creation could not be confirmed. Check Google Calendar before trying again." else "No Buddy alarm was registered. Ask again when connected.", { finish("Voice action response unavailable.") })
+          else endConversation("Voice service unavailable.", recovery = true)
+        }
         else {
           confirmationPending = calendarAllowed && reply.confirmationRequired
-          val spoken = if (reply.alarm != null) {
+          reminderConfirmationPending = reminderAllowed && reply.reminderConfirmationRequired
+          val spoken = if (reply.standaloneAlarm != null) {
+            val alarm = reply.standaloneAlarm
+            if (PublicVoicePolicy.mayScheduleStandalone(grant.scopes, confirmedReminder, live(request)) &&
+              runCatching { EventAlarm.addStandaloneFromVoice(context, owner, wakeToken, alarm.id, alarm.title, alarm.at) }.isSuccess)
+              "Buddy alarm scheduled."
+            else "Buddy alarm was not set. Unlock Buddy to check permissions and try again."
+          } else if (reply.alarm != null) {
             val alarm = reply.alarm
             if (PublicVoicePolicy.mayScheduleAlarm(grant.scopes, confirmed, live(request)) &&
               runCatching { EventAlarm.addFromVoice(context, owner, wakeToken, alarm.eventId, alarm.start, alarm.at) }.isSuccess)
@@ -342,7 +362,8 @@ internal class PublicVoiceSession(
     main.postDelayed({ if (live(request)) finish("Contact lookup timed out. No call requested.") }, 8_000L)
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
-  private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?)
+  private data class StandaloneResult(val id: String, val title: String, val at: Long)
+  private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?, val reminderConfirmationRequired: Boolean, val standaloneAlarm: StandaloneResult?)
   private fun ask(question: String, discardDraft: Boolean): VoiceReply {
     val conn = URL(grant.origin + "/api/locked-voice/answer").openConnection() as HttpsURLConnection
     try {
@@ -382,14 +403,21 @@ internal class PublicVoiceSession(
         check(id.matches(Regex("[a-zA-Z0-9_-]{1,1024}")))
         AlarmResult(id, start, at)
       }
-      return VoiceReply(text, result.optBoolean("confirmationRequired", false), alarm)
+      val standalone = result.optJSONObject("standaloneAlarm")?.let {
+        val id = it.getString("id")
+        val title = it.getString("title")
+        check(id.matches(Regex("[0-9a-f-]{36}")) && title.isNotBlank() && title.length <= 100)
+        StandaloneResult(id, title, it.getLong("at"))
+      }
+      check(alarm == null || standalone == null)
+      return VoiceReply(text, result.optBoolean("confirmationRequired", false), alarm, result.optBoolean("reminderConfirmationRequired", false), standalone)
     } finally {
       synchronized(transportLock) { if (connection === conn) connection = null }
       conn.disconnect()
     }
   }
-  private fun endConversation(reason: String) {
-    if (!autoRearm) { speak("Goodbye.", { finish(reason) }); return }
+  private fun endConversation(reason: String, recovery: Boolean = false) {
+    if (!autoRearm) { if (recovery) finish(reason) else speak("Goodbye.", { finish(reason) }); return }
     if (closed || !allowed()) { finish(reason); return }
     releaseMic()
     val request = ++generation
@@ -401,12 +429,13 @@ internal class PublicVoiceSession(
       main.post {
         if (!live(request)) return@post
         if (!reset) { finish("Could not rearm: voice lease expired, limit reached, or network unavailable."); return@post }
-        speak("Say Hey Buddy when you need me again.", {
+        val rearm = {
           if (allowed()) {
             close(revoke = false)
-            ended(reason, true)
+            ended(if (recovery) "Recovery: " + reason else reason, true)
           } else finish(reason)
-        })
+        }
+        if (recovery) rearm() else speak("Say Hey Buddy when you need me again.", rearm)
       }
     }, "BuddyPublicVoiceReset").start()
     main.postDelayed({ if (live(request)) finish("Could not rearm: voice reset timed out.") }, 15_000L)

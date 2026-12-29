@@ -125,6 +125,15 @@ export function restrictBriefingActionPlan(plan: RequestPlan): RequestPlan {
   return { kind: 'clarify', content: 'In briefing action mode, ask to create a Calendar event or a Buddy alarm. State the title, date and time, and for Calendar the reminder offset. Nothing was scheduled.' };
 }
 
+/** Unified briefing: ordinary chat (and explicit public web search) are optional.
+ * Only deterministic, scoped Calendar and standalone alarm proposals may write.
+ * Other local tools, private data reads and batches are not enabled by this scope. */
+export function restrictUnifiedBriefingPlan(plan: RequestPlan): RequestPlan {
+  if (plan.kind === 'chat' || plan.kind === 'clarify' ||
+      plan.kind === 'single' && plan.command.kind === 'web') return plan;
+  return restrictBriefingActionPlan(plan);
+}
+
 export function planMarker(plan: RequestPlan): LocalCommandKind | null {
   return plan.kind === 'chat' ? null : plan.kind === 'single' ? plan.command.kind : 'agent';
 }

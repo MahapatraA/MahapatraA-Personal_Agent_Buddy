@@ -49,4 +49,28 @@ describe('R2 briefing action and standalone reminder authorization', () => {
     expect(await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId,a.userId))).toEqual([]);
     expect(provider).not.toHaveBeenCalled();
   });
+  it('combines general AI and deterministic alarm proposals without exposing action tools to the model', async () => {
+    const a = await account();
+    const generate = vi.fn().mockResolvedValue({content:'A general answer.',toolCalls:[]});
+    const app = createApp(new ChatService(() => ({generate})));
+    const chat = (message: string, allowActions=true, useMemory=false) => request(app).post('/api/chat').set('Authorization',a.auth).send({
+      conversationId:a.conversationId,requestId:randomUUID(),message,allowActions,useMemory,deviceTimezone:'Asia/Kolkata',briefingUnified:true
+    });
+    expect((await chat('What is the Taj Mahal?')).body.message.content).toBe('A general answer.');
+    expect(generate).toHaveBeenCalledOnce();
+    expect(JSON.stringify(generate.mock.calls[0])).not.toContain('memory_store');
+    expect(JSON.stringify(generate.mock.calls[0])).not.toContain('schedule_reminder');
+    expect((await chat('Set an alarm in 30 minutes',false)).body.message.content).toContain('Enable action');
+    const action = await chat('Set an alarm in 30 minutes');
+    expect(action.status).toBe(200);
+    expect(action.body.message.content).toContain('No alarm was scheduled');
+    expect(generate).toHaveBeenCalledOnce();
+    const list = await request(app).get('/api/approvals').set('Authorization',a.auth);
+    expect(list.body.items).toHaveLength(1);
+    expect(list.body.items[0]).toMatchObject({status:'pending',runId:action.body.run.id});
+    const other = await chat('Summarise my emails');
+    expect(other.body.message.content).toContain('Nothing was scheduled');
+    expect(generate).toHaveBeenCalledOnce();
+  });
+
 });

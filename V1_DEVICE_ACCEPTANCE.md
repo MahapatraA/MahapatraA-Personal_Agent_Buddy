@@ -72,7 +72,7 @@ Open the ignored local record:
 notepad .tmp\buddy-device-acceptance.json
 ```
 
-The script leaves all 28 functional rows at `NOT_RUN`. Do not set a row to
+The script leaves all 32 functional rows at `NOT_RUN`. Do not set a row to
 PASS merely because CI, a server response, or the APK preflight succeeded.
 Record the test phone model and One UI version privately, along with the
 backend/worker commit and fixture setup; device serials are not needed.
@@ -130,6 +130,10 @@ A required or selected row must PASS to satisfy the local checklist.
 | 26 | Required | Verify same signing identity and safe upgrade, inspect release/privacy configuration and release blockers. Not a stable distribution approval. |
 | 27 | Locked voice + Calendar | Say "Hey Buddy, schedule test interview tomorrow at 10 AM remind me 15 minutes before" while locked. Confirm event, real Google write and local alarm; separate cancel/denial test causes no write. |
 | 28 | Locked voice + Web | Ask a fresh public lookup with wake prefix while locked; grounded response or honest evidence failure; disabled scope cannot search. |
+| 29 | Locked voice | With Calendar disconnected, enable locked standalone alarms. Lock and say “Hey Buddy, remind me to study in 2 minutes”, confirm alarm, then disconnect network. Observe ringing, snooze, dismiss. Repeat with cancellation, stale confirmation and denied exact-alarm permission; no alarm. |
+| 30 | Gmail | Fixture mailbox has more than 25 messages over more than a year. Explicit historical range and all-date queries show consolidated counts; any limit/unavailable page is marked partial and continuation totals are labeled. Reconnect different fixture account and verify old continuation is refused. |
+| 31 | Briefing | Answer an alarm; enable AI and action proposals and optionally saved-memory recall. Alternate local briefing topics, general questions and Calendar/standalone alarms. Check exact approval, resumed conversation with selected recognizer, memory off fallback and no private briefing text in model requests. |
+| 32 | Locked voice | Interrupt capture/release or disconnect network during an ordinary question. Bounded recovery only after context reset succeeds, no repeated confirmed actions, no deadline extension; denied permissions and Stop disarm. |
 
 For blocked/failed rows, preserve the row ID and a sanitized reproduction.
 Do not progress to stable release until the required/intended functionality

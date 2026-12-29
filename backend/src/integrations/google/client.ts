@@ -41,12 +41,18 @@ export class GoogleClient extends GoogleOAuthClient {
     const header = (name: string) => (result.payload?.headers?.find(h => h.name.toLowerCase() === name)?.value ?? '').slice(0, 500);
     return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload) };
   }
-  async search(access: string, query: string, pageToken?: string, signal?: AbortSignal) {
-    const params = new URLSearchParams({ maxResults: '5', q: query });
+  async search(access: string, query: string, pageToken?: string, signal?: AbortSignal, pageSize = 5) {
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 25) throw new Error('Invalid Gmail page size');
+    const params = new URLSearchParams({ maxResults: String(pageSize), q: query });
     if (pageToken) params.set('pageToken', pageToken);
-    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(5).optional(), nextPageToken: z.string().max(2048).optional() }),
+    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(pageSize).optional(), nextPageToken: z.string().max(2048).optional() }),
       await this.gmail('/messages?' + params, access, signal));
-    const items = await Promise.all((result.messages ?? []).map(m => this.read(access, m.id, signal, true)));
+    const items: Mail[] = [];
+    const ids = result.messages ?? [];
+    for (let i = 0; i < ids.length; i += 5) {
+      signal?.throwIfAborted();
+      items.push(...await Promise.all(ids.slice(i, i + 5).map(m => this.read(access, m.id, signal, true))));
+    }
     return { items, nextPageToken: result.nextPageToken ?? null };
   }
 }

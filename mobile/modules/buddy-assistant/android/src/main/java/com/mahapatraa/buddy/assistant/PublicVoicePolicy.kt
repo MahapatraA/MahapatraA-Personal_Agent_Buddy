@@ -29,10 +29,17 @@ internal object PublicVoicePolicy {
   const val WEB = 1
   const val CALENDAR = 2
   const val CALL = 4
-  fun validScopes(scopes: Int) = scopes in 0..7
+  const val REMINDER = 8
+  fun validScopes(scopes: Int) = scopes in 0..15
   fun hasScope(scopes: Int, scope: Int) = validScopes(scopes) && (scopes and scope) != 0
   private fun cleanCommand(text: String) = text.trim().replace(Regex("^(?:hey[ ,]+)?buddy[,: ]+", RegexOption.IGNORE_CASE), "").replace(Regex("[.!?]+$"), "").trim()
   fun confirmsEvent(text: String) = Regex("^(?:confirm(?: the)? event|yes confirm(?: the)? event)$", RegexOption.IGNORE_CASE).matches(cleanCommand(text))
+  fun confirmsReminder(text: String) = Regex("^confirm(?: the)? (?:alarm|reminder)$", RegexOption.IGNORE_CASE).matches(cleanCommand(text))
+  fun reminderUtterance(text: String): Boolean {
+    val clean = cleanCommand(text)
+    return confirmsReminder(text) || Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:remind me (?:to |in |at |today|tomorrow|on |next |[0-9])|(?:set|create|schedule) (?:an? )?(?:buddy |device |ringing )?(?:alarm|reminder)\\b|cancel(?: the)? (?:alarm|reminder)$)", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+  }
+  fun mayScheduleStandalone(scopes: Int, confirmed: Boolean, live: Boolean) = hasScope(scopes, REMINDER) && confirmed && live
   fun calendarUtterance(text: String): Boolean {
     val clean = cleanCommand(text)
     val event = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:(?:schedule|create|add|book)\\b|i (?:have|want to (?:do|schedule|attend))\\b|my\\b)", RegexOption.IGNORE_CASE)
