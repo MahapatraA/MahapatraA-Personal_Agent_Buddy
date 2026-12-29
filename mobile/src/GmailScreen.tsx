@@ -4,9 +4,10 @@ import { Button, Text, TextInput, Notice, Busy, PageScroll } from './ui';
 import { palette } from './ux';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { briefingAlarm } from './briefing-alarm';
 import { ApiError, type BuddyApi, type GmailStatus, type Mail, type EmailPreview, type EmailIntelligence } from './api';
 
-export default function GmailScreen({ api }: { api: BuddyApi }) {
+export default function GmailScreen({ api, owner, isCurrentOwner }: { api: BuddyApi; owner: string; isCurrentOwner: () => boolean }) {
   const [status, setStatus] = useState<GmailStatus | null>(null);
   const [intendedEmail, setIntendedEmail] = useState('');
   const [proof, setProof] = useState('');
@@ -54,9 +55,15 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
   }, [api]));
   const disconnect = () => Alert.alert('Disconnect Google?', 'Buddy will remove its stored Gmail token and request Google revocation when available. Future Gmail briefings are disabled.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void perform(async () => {
-      const result = await api.googleDisconnect(); setStatus(null); clearMailbox(); setProof('');
+      if (!isCurrentOwner() || !focused.current || AppState.currentState !== 'active') return;
+      const finish = briefingAlarm.beginUpdate();
+      let result;
+      try { result = await api.googleDisconnect(); setStatus(null); clearMailbox(); setProof(''); }
+      finally { finish(); }
+      const alarmSynced = await briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), isCurrentOwner).then(() => true, () => false);
       await refresh();
-      if (!result.revoked) setError('Disconnected locally. Revoke access in your Google Account settings.');
+      const warnings = [!result.revoked && 'Disconnected locally. Revoke access in your Google Account settings.', !alarmSynced && 'Could not refresh device briefing alarms. Open Daily briefing and refresh when online.'].filter(Boolean);
+      if (warnings.length) setError(warnings.join(' '));
     }) }
   ]);
   const search = (more = false) => perform(async () => {

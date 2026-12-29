@@ -59,6 +59,7 @@ export const eventAlarm = {
   async clearCalendar(owner: string) {
     const module = native();
     if (module?.clearCalendarAlarms) await module.clearCalendarAlarms(owner);
+    else if (module?.addStandaloneAlarm) throw Error('Calendar-only removal requires an updated APK. Standalone alarms were preserved.');
     else await module?.clearEventAlarms(owner);
   },
   async cancel(owner: string, id: string) {

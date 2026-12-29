@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { defaultPreferences, PreferencesController, type PreferenceStorage } from '../src/preferences';
+import { defaultPreferences, PreferencesController, mayRetryWithPreferences, type ChatPreferences, type PreferenceStorage } from '../src/preferences';
 
 function fixture(initial: string | null = null) {
   let value = initial;
@@ -78,5 +78,23 @@ describe('account-scoped device preferences', () => {
     const closing = prefs.close();
     resolve(JSON.stringify({v: 1, owner: 'a', origin: 'https://buddy.example', useMemory: true, allowActions: true, voiceLanguage: 'en-IN'}));
     await Promise.all([restoring, closing]); expect(prefs.snapshot().prefs).toEqual(defaultPreferences()); expect(prefs.snapshot().owner).toBeNull();
+  });
+});
+
+describe('retry consent and validated settings', () => {
+  it('never retries a frozen payload with withdrawn consent or while consent is saving', () => {
+    expect(mayRetryWithPreferences({ useMemory: true }, defaultPreferences(), false)).toBe(false);
+    expect(mayRetryWithPreferences({ allowActions: true }, defaultPreferences(), false)).toBe(false);
+    const enabled = { ...defaultPreferences(), useMemory: true, allowActions: true };
+    expect(mayRetryWithPreferences({ useMemory: true, allowActions: true }, enabled, true)).toBe(false);
+    expect(mayRetryWithPreferences({ useMemory: true, allowActions: true }, enabled, false)).toBe(true);
+    expect(mayRetryWithPreferences({}, defaultPreferences(), false)).toBe(true);
+  });
+  it('does not persist unknown fields or malformed runtime values as grants', async () => {
+    const { make, value } = fixture(); const controller = make();
+    await controller.open('a', false);
+    await controller.change('a', { useMemory: 'true', allowActions: 1, voiceLanguage: 'unknown', microphone: true } as unknown as Partial<ChatPreferences>);
+    expect(controller.snapshot().prefs).toEqual(defaultPreferences());
+    expect(JSON.parse(value()!)).not.toHaveProperty('microphone');
   });
 });

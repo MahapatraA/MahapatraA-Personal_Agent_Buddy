@@ -8,6 +8,7 @@ import { ApiError, type BuddyApi, type CalendarStatus, type CalendarEvent, type 
 import * as Crypto from 'expo-crypto';
 import { deviceTimezone, validScheduleTimezone, wallTimeLabel } from './schedule-display';
 import { standaloneAlarmTime } from './event-alarm-policy';
+import { briefingAlarm } from './briefing-alarm';
 import { alarmTimes, eventAlarm, type EventAlarmStatus } from './event-alarm';
 
 function localDay(offset = 0) {
@@ -76,10 +77,16 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
   }, [api, owner]));
   const disconnect = () => Alert.alert('Disconnect Calendar?', 'This removes the stored Calendar token, cancels Buddy Calendar alarms on this device (standalone reminders stay scheduled) and disables Calendar in future briefings. Existing briefing history can be deleted separately.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void action(async () => {
-      const result = await api.calendarDisconnect(); setStatus(null); clearEvents(); setProof('');
+      if (!isCurrentOwner() || !focused.current || AppState.currentState !== 'active') return;
+      const finish = briefingAlarm.beginUpdate();
+      let result;
+      try { result = await api.calendarDisconnect(); setStatus(null); clearEvents(); setProof(''); }
+      finally { finish(); }
       const cleared = await eventAlarm.clearCalendar(owner).then(() => true, () => false);
+      const alarmSynced = await briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), isCurrentOwner).then(() => true, () => false);
       await refresh();
-      if (!cleared) setNotice('Calendar disconnected. Local alarm removal could not be confirmed; check Buddy alarm settings.');
+      const warnings = [!cleared && 'Calendar disconnected. Local alarm removal could not be confirmed; check Buddy alarm settings.', !alarmSynced && 'Could not refresh device briefing alarms. Open Daily briefing and refresh when online.'].filter(Boolean);
+      if (warnings.length) setNotice(warnings.join(' '));
       if (!result.revoked) setError('Disconnected locally. Revoke access in Google Account settings.');
     }) }
   ]);

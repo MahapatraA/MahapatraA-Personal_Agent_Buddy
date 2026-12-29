@@ -13,6 +13,13 @@ class BriefingAlarmPolicyTest {
     assertEquals(BriefingOccurrence(ms("2026-12-28T02:30:00Z"), "2026-12-28", "08:00"),
       nextBriefingOccurrence(slots, "Asia/Kolkata", ms("2026-12-27T16:27:00Z")))
   }
+  @Test fun caseInsensitiveIanaIdentifiersMatchServer() {
+    val now = ms("2026-12-27T16:26:00Z")
+    assertEquals(nextBriefingOccurrence(listOf("21:57"), "Asia/Kolkata", now),
+      nextBriefingOccurrence(listOf("21:57"), "asia/kolkata", now))
+    assertEquals(nextBriefingOccurrence(listOf("21:57"), "UTC", now),
+      nextBriefingOccurrence(listOf("21:57"), "utc", now))
+  }
   @Test fun gapCoalescesAndOverlapOnlyFirst() {
     assertEquals(BriefingOccurrence(ms("2026-03-08T07:00:00Z"), "2026-03-08", "02:15"),
       nextBriefingOccurrence(listOf("02:45", "02:15", "03:00"), "America/New_York", ms("2026-03-08T06:00:00Z")))

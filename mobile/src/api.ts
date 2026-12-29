@@ -162,7 +162,8 @@ export class BuddyApi {
   private logoutFlight: Promise<boolean> | null = null;
   private epoch = 0;
   constructor(private readonly base: string, private readonly store: TokenStore,
-    private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch) {}
+    private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch,
+    private readonly beforeSignIn?: () => Promise<void>) {}
 
   private async raw(path: string, method = 'GET', body?: unknown, access?: string | null, timeout = 15000) {
     const controller = new AbortController();
@@ -203,6 +204,12 @@ export class BuddyApi {
   }
   async signIn(email: string, password: string, register = false): Promise<Account> {
     return this.open(async () => {
+      // Clear old account consent before a new refresh token can be persisted.
+      // Otherwise process death between sign-in and opening preferences can
+      // restore an earlier session's grants for the same account.
+      try { if (this.beforeSignIn) await this.beforeSignIn(); }
+      catch { throw new ApiError(0, 'Could not clear previous device preferences. Try signing in again.'); }
+      if (this.closing) throw new ApiError(401, 'Sign-in cancelled.');
       const result = await this.raw(register ? '/api/auth/register' : '/api/auth/login', 'POST', { email, password });
       if (!result.ok) throw statusError(result.status);
       const session = validate(sessionSchema, result.value);
