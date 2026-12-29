@@ -1,7 +1,8 @@
+import { BriefingRepository } from '../briefings/repository';
 import type {BriefingReference} from '../briefings/reference';
 import type { GmailResultContext } from '../agents/tool-context';
 import { CommandRouter } from '../agents/commands';
-import { planRequest, planMarker, executeBatch } from '../agents/planner';
+import { planRequest, planMarker, executeBatch, restrictUnifiedBriefingPlan } from '../agents/planner';
 import { resolveSemanticIntent } from '../agents/semantic-intent';
 import { classifyFreshness } from '../integrations/web-search/freshness';
 import { WebSearchService } from '../integrations/web-search/service';
@@ -69,6 +70,19 @@ export class ChatService {
           () => emit({ kind: 'step', runId, step: 1 }),
           usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
         if (web) plan = { kind: 'single', command: web };
+      }
+      if (input.briefingUnified) {
+        const restricted = restrictUnifiedBriefingPlan(plan);
+        if (restricted !== plan) plan = restricted;
+        if (plan.kind === 'single') {
+          const c = plan.command;
+          const privateRead = c.kind === 'gmail' || c.kind === 'briefing' || c.kind === 'calendar' && !c.eventRequest && !c.draftTitle;
+          if (privateRead) {
+            const settings = await new BriefingRepository(() => db).freshSettings(input.userId);
+            if (!settings || c.kind === 'gmail' && !settings.includeGmail || c.kind === 'calendar' && !settings.includeCalendar)
+              plan = { kind: 'clarify', content: 'This private source is not authorized for this briefing. Enable it in Briefings first. Nothing was scheduled or accessed.' };
+          }
+        }
       }
       const command = plan.kind === 'single' ? plan.command : null;
       if (plan.kind === 'clarify' || plan.kind === 'batch') {

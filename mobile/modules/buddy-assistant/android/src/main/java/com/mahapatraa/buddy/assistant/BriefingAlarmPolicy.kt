@@ -45,3 +45,10 @@ internal fun briefingDisposition(at: Long, now: Long, handledAt: Long): Briefing
   currentBriefing(at, now) -> BriefingDisposition.DUE
   else -> BriefingDisposition.EXPIRED
 }
+
+/** One short snooze cannot extend invitation authority or collide with a new slot. */
+internal fun briefingSnoozeAt(originalAt: Long, now: Long, lease: Long, nextAt: Long, used: Boolean): Long? {
+  val due = now + 60_000L
+  return due.takeIf { !used && currentBriefing(originalAt, now) &&
+    it < originalAt + BRIEFING_INVITATION_MS && it < lease && (nextAt <= 0 || it < nextAt) }
+}

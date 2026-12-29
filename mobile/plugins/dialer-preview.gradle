@@ -30,3 +30,34 @@ if (providers.gradleProperty('buddyDialerPreview').orNull == 'true') {
   transformer.transform(new javax.xml.transform.dom.DOMSource(manifest), new javax.xml.transform.stream.StreamResult(target))
   android.sourceSets.debug.manifest.srcFile(target)
 }
+
+// The separately opted-in controlled phone candidate may read call history
+// only while it holds the dialer role. Ordinary release stays blocked.
+if (providers.gradleProperty('buddyDialerCandidate').orNull == 'true') {
+  def source = android.sourceSets.release.manifest.srcFile
+  def target = new File(layout.buildDirectory.get().asFile, 'generated/buddyDialerCandidate/AndroidManifest.xml')
+  def androidNs = 'http://schemas.android.com/apk/res/android'
+  def toolsNs = 'http://schemas.android.com/tools'
+  def parser = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+  parser.setNamespaceAware(true)
+  parser.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+  def builder = parser.newDocumentBuilder()
+  def manifest = source.isFile() ? builder.parse(source) : builder.newDocument()
+  def root = manifest.documentElement
+  if (root == null) { root = manifest.createElement('manifest'); manifest.appendChild(root) }
+  root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:android', androidNs)
+  root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:tools', toolsNs)
+  def name = 'android.permission.READ_CALL_LOG'
+  def existing = (0..<root.childNodes.length).collect { root.childNodes.item(it) }.findAll {
+    it.nodeType == org.w3c.dom.Node.ELEMENT_NODE && it.nodeName == 'uses-permission' && it.getAttributeNS(androidNs, 'name') == name
+  }
+  existing.each { root.removeChild(it) }
+  def permission = manifest.createElement('uses-permission')
+  permission.setAttributeNS(androidNs, 'android:name', name)
+  permission.setAttributeNS(toolsNs, 'tools:node', 'replace')
+  root.insertBefore(permission, root.getElementsByTagName('application').item(0))
+  target.parentFile.mkdirs()
+  javax.xml.transform.TransformerFactory.newInstance().newTransformer().transform(
+    new javax.xml.transform.dom.DOMSource(manifest), new javax.xml.transform.stream.StreamResult(target))
+  android.sourceSets.release.manifest.srcFile(target)
+}

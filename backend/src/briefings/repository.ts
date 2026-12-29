@@ -1,8 +1,8 @@
 import type { GmailDigest } from '../integrations/gmail-digest/digest';
 import { randomUUID } from 'node:crypto';
-import { and, count, desc, eq, gt, lte, or, inArray, asc, like, notLike } from 'drizzle-orm';
+import { and, count, desc, eq, gt, lte, or, inArray, asc, like, notLike, isNotNull } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
-import { backgroundJobs, gmailBriefingCheckpoints, gmailBriefingReviewed, briefingPreferences, dailyBriefings, discoveredJobs, googleConnections, calendarConnections, users, type BriefingEmail, type BriefingJob } from '../db/schema';
+import { agentRuns, approvals, backgroundJobs, gmailBriefingCheckpoints, gmailBriefingReviewed, briefingPreferences, dailyBriefings, discoveredJobs, googleConnections, calendarConnections, users, type BriefingEmail, type BriefingJob } from '../db/schema';
 import type { CalendarEvent } from '../integrations/calendar/client';
 import type { BackgroundJob } from '../jobs/repository';
 import type { IncrementalBatch } from '../integrations/gmail-digest/incremental';
@@ -40,6 +40,9 @@ export class BriefingRepository {
       if (input.voiceCall && !input.push) throw new HttpError(400, 'Voice briefing invitations require push notifications.');
       const next = input.enabled ? nextOccurrence(times, input.timezone, now) : null;
       const values = { ...input, time: times[0]!, times, voiceCall: !!input.voiceCall && input.push, nextSlot: next?.slot ?? null, includeJobs: !!input.includeJobs, includeReminders: !!input.includeReminders, includeGmail, includeGmailDigest: includeGmail && !!input.includeGmailDigest, includeExtendedGmailDigest: input.enabled && includeGmail && !!input.includeGmailDigest && !!input.includeExtendedGmailDigest, incrementalGmailBatch: input.enabled && includeGmail && input.includeGmailDigest ? input.incrementalGmailBatch ?? null : null, includeCalendar, revision: randomUUID(), nextRunAt: next?.at ?? null };
+      const [preceding]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      if(preceding?.enabled && (!values.enabled || preceding.includeGmail&&!values.includeGmail || preceding.includeGmailDigest&&!values.includeGmailDigest || preceding.includeCalendar&&!values.includeCalendar))
+        await cancelBriefingProposals(tx,userId,now);
       if (!values.incrementalGmailBatch) {
         await tx.delete(gmailBriefingReviewed).where(eq(gmailBriefingReviewed.userId, userId));
         await tx.delete(gmailBriefingCheckpoints).where(eq(gmailBriefingCheckpoints.userId, userId));
@@ -177,16 +180,26 @@ export class BriefingRepository {
       await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: new Date() }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
       await tx.delete(gmailBriefingReviewed).where(eq(gmailBriefingReviewed.userId,userId));
       await tx.delete(gmailBriefingCheckpoints).where(eq(gmailBriefingCheckpoints.userId,userId));
+      await cancelBriefingProposals(tx,userId,new Date());
       await tx.delete(dailyBriefings).where(eq(dailyBriefings.userId, userId));
     });
   }
   async prune(now: Date) { await this.database().delete(dailyBriefings).where(lte(dailyBriefings.generatedAt, new Date(now.getTime() - 30 * 86400000))); }
 }
 
+// Fail closed for pending briefing proposals when private-source consent changes.
+ // Scope to owner and briefing-marked runs; ordinary chat proposals are untouched.
+export async function cancelBriefingProposals(tx:Transaction,userId:string,now:Date){
+  await tx.update(approvals).set({status:'cancelled',payload:null,decidedAt:now,errorCode:'briefing_authorization_changed'})
+    .where(and(eq(approvals.userId,userId),eq(approvals.status,'pending'),
+      inArray(approvals.runId,tx.select({id:agentRuns.id}).from(agentRuns).where(isNotNull(agentRuns.briefingReferenceHash)))));
+}
+
 /** Call while holding the user lock during OAuth disconnect. Invalidate an in-flight snapshot. */
 export async function disableBriefingSource(tx: Transaction, userId: string, source: 'gmail' | 'calendar', now = new Date()) {
   const [row] = await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId, userId)).for('update');
   if (!row || !(source === 'gmail' ? row.includeGmail : row.includeCalendar)) return;
+  await cancelBriefingProposals(tx,userId,now);
   const includeGmail = source === 'gmail' ? false : row.includeGmail;
   const includeCalendar = source === 'calendar' ? false : row.includeCalendar;
   const enabled = row.enabled && (includeGmail || includeCalendar || row.includeJobs || row.includeReminders);

@@ -11,6 +11,7 @@ type FollowupPort = {
   chat: (input: ChatInput) => Promise<ChatResult>;
   requestId: () => string;
   timezone: () => string;
+  recovering?: boolean;
 };
 
 /** Local briefing text never enters the chat request. Only separately consented
@@ -36,7 +37,7 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
     const result = await port.chat({ conversationId: id, requestId: port.requestId(), message: text,
       useMemory: aiEnabled && memory, allowActions: actionMode, deviceTimezone: port.timezone(), ...(reference ? {briefingReference: reference} : {}), ...(aiEnabled ? { briefingUnified: true } : actionMode ? { briefingActionOnly: true } : {}) });
     if (!port.current()) return { kind: 'stale' };
-    if (result.run.status !== 'completed' || result.replayed || !result.message?.content) return { kind: 'unavailable' };
+    if (result.run.status !== 'completed' || (result.replayed && !port.recovering) || !result.message?.content) return { kind: 'unavailable' };
     return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id } : { kind: 'ai', text: result.message.content };
   } catch { return { kind: port.current() ? 'unavailable' : 'stale' }; }
 }

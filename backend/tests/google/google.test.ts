@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app';
+import { GoogleGrantRevoked } from '../../src/integrations/google/oauth-client';
+import { ExpiredInboxCursor } from '../../src/integrations/gmail-digest/incremental';
 import { GoogleClient } from '../../src/integrations/google/client';
 import { decrypt, encrypt, GMAIL_SCOPE, googleConfig, hash, secret } from '../../src/integrations/google/config';
 import { GoogleService } from '../../src/integrations/google/service';
@@ -131,4 +133,16 @@ describe('Google OAuth and read-only Gmail', () => {
     expect(read).toHaveBeenCalledWith(ctx.userId, 'm1', expect.any(AbortSignal));
     expect(registry.list().every(tool => tool.risk === 'read')).toBe(true);
   });
+});
+
+it('retries a safe GET once, identifies expired list tokens and never retries revoked refresh',async()=>{
+  let count=0;
+  const client=new GoogleClient(cfg,fetchWith(()=>++count===1?response({},503):response({messages:[{id:'m1'}]})));
+  expect(await client.listIds('access','is:unread',2)).toEqual({ids:['m1'],next:null});
+  expect(count).toBe(2);
+  const invalidPage=new GoogleClient(cfg,fetchWith(()=>response({},400)));
+  await expect(invalidPage.listIds('access','is:unread',2,'expired')).rejects.toBeInstanceOf(ExpiredInboxCursor);
+  const fetcher=fetchWith(()=>response({error:'invalid_grant'},400));
+  await expect(new GoogleClient(cfg,fetcher).refresh('revoked')).rejects.toBeInstanceOf(GoogleGrantRevoked);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

@@ -15,13 +15,14 @@ const requireThat = (condition, message) => { if (!condition) throw new Error(me
 const forbiddenPermissions = ['ANSWER_PHONE_CALLS', 'READ_CALL_LOG', 'WRITE_CALL_LOG', 'USE_EXACT_ALARM'];
 const requiredPermissions = ['CALL_PHONE', 'READ_PHONE_STATE', 'READ_CONTACTS', 'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT'];
 
-export function inspectBadging(raw, expectedVersion) {
+export function inspectBadging(raw, expectedVersion, { dialerCandidate = false } = {}) {
   const pkg = raw.match(/^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m);
   requireThat(pkg?.[1] === PACKAGE && pkg[3] === expectedVersion && Number(pkg[2]) > 0, 'APK package/version does not match Buddy release metadata.');
   requireThat(!/^application-debuggable\b/m.test(raw), 'APK is debuggable; expected a release build.');
   requireThat(/^launchable-activity: name='[^']+'/m.test(raw), 'APK has no launchable activity.');
   const permissions = new Set([...raw.matchAll(/^uses-permission(?:-sdk-\d+)?: name='([^']+)'/gm)].map(m => m[1]));
-  for (const permission of forbiddenPermissions) requireThat(!permissions.has('android.permission.' + permission), 'APK exposes a forbidden release permission: ' + permission);
+  for (const permission of forbiddenPermissions) if (!(dialerCandidate && permission === 'READ_CALL_LOG')) requireThat(!permissions.has('android.permission.' + permission), 'APK exposes a forbidden release permission: ' + permission);
+  if (dialerCandidate) requireThat(permissions.has('android.permission.READ_CALL_LOG'), 'Candidate missing gated call history permission.');
   for (const permission of requiredPermissions) requireThat(permissions.has('android.permission.' + permission), 'APK is missing a required Buddy permission: ' + permission);
   return { version: pkg[3], versionCode: pkg[2] };
 }
@@ -144,7 +145,7 @@ async function main(argv) {
   const tools = findTools(options);
   const expected = JSON.parse(readFileSync(new URL('../mobile/app.json', import.meta.url), 'utf8')).expo.version;
   command(tools.java, ['-jar', tools.signer, 'verify', '--verbose', apk], 'APK signature verification');
-  const meta = inspectBadging(command(tools.aapt, ['dump', 'badging', apk], 'APK badging'), expected);
+  const meta = inspectBadging(command(tools.aapt, ['dump', 'badging', apk], 'APK badging'), expected, { dialerCandidate: !!options['--dialer-candidate'] });
   inspectManifest(command(tools.aapt, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], 'APK manifest'), { dialerCandidate: !!options['--dialer-candidate'] });
   if (options['--dialer-candidate']) console.log('Controlled phone candidate only; not ordinary V1 release evidence.');
   const digest = await sha256(apk);

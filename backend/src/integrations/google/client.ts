@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { HttpError } from '../../errors/http-error';
 import { GMAIL_SCOPE, type GoogleConfig } from './config';
 
-import { GoogleOAuthClient } from './oauth-client';
+import { GoogleOAuthClient, GoogleRequestError } from './oauth-client';
+import { ExpiredInboxCursor } from '../gmail-digest/incremental';
 
 const messageId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const headerSchema = z.object({ name: z.string(), value: z.string() });
@@ -45,8 +46,13 @@ export class GoogleClient extends GoogleOAuthClient {
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 25) throw new Error('Invalid Gmail page size');
     const params = new URLSearchParams({ maxResults: String(pageSize), q: query, fields: 'messages(id),nextPageToken' });
     if (pageToken) params.set('pageToken', pageToken);
-    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(pageSize).optional(), nextPageToken: z.string().max(2048).optional() }),
-      await this.gmail('/messages?' + params, access, signal));
+    let raw: unknown;
+    try { raw = await this.gmail('/messages?' + params, access, signal); }
+    catch (error) {
+      if (pageToken && error instanceof GoogleRequestError && error.providerStatus === 400) throw new ExpiredInboxCursor('Gmail page expired');
+      throw error;
+    }
+    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(pageSize).optional(), nextPageToken: z.string().max(2048).optional() }), raw);
     return { ids: (result.messages ?? []).map(m => m.id), next: result.nextPageToken ?? null };
   }
   async search(access: string, query: string, pageToken?: string, signal?: AbortSignal, pageSize = 5) {

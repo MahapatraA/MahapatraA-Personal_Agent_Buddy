@@ -117,7 +117,7 @@ describe('Calendar read-only integration', () => {
       nextAttemptAt: from, attempts: 1, maxAttempts: 1, leaseExpiresAt: new Date(from.getTime()+120000), errorCode: null, createdAt: from, finishedAt: null };
     expect(await new BriefingService(repo, gmail, notify, () => from, calendar).run(job)).toBe('completed');
     expect(gmail.search).not.toHaveBeenCalled();
-    expect(calendar.list.mock.calls[0].slice(0,3)).toEqual([userId, from, to]);
+    expect(calendar.list.mock.calls[0].slice(0,3)).toEqual([userId, from, new Date(+from+7*86400000)]);
     expect(store.mock.calls[0][2]).toEqual({ sourceStatus: 'not_requested', emails: [], truncated: false, calendarStatus: 'available', events: [event], calendarTruncated: true });
   });
   it('preserves Calendar data when Gmail fails and aborts when consent changes mid-run', async () => {

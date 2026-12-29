@@ -123,7 +123,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; briefingReference?: {day:string;slot:string;index:number} };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; briefingReference?: {day:string;slot:string;index:number;kind?:'email'|'event'} };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }

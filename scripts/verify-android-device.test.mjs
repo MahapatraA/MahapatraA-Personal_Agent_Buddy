@@ -83,3 +83,11 @@ test('matching bytes pass and same-size changed APK fails', async t => {
   writeFileSync(installed, 'fixture-b');
   await assert.rejects(assertInstalledMatches(installed, digest), /Installed APK differs/);
 });
+
+test('call log permission is permitted only for the explicitly verified phone candidate',()=>{
+  const log=badging+"\nuses-permission: name='android.permission.READ_CALL_LOG'";
+  assert.throws(()=>inspectBadging(log,'1.0.0'));
+  assert.throws(()=>inspectBadging(badging,'1.0.0',{dialerCandidate:true}));
+  assert.doesNotThrow(()=>inspectBadging(log,'1.0.0',{dialerCandidate:true}));
+  assert.throws(()=>inspectBadging(log+"\nuses-permission: name='android.permission.WRITE_CALL_LOG'",'1.0.0',{dialerCandidate:true}));
+});

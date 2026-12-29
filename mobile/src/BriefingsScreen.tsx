@@ -23,6 +23,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const [saved, setSaved] = useState<BriefingSettings | null>(null);
   const [localCalls, setLocalCalls] = useState(false);
   const selected = useRef<BriefingSelection | undefined>(undefined);
+  const pendingTurn=useRef<{key:string;id:string}|undefined>(undefined);
   const collecting = useRef(false);
   const [waitingAlarm, setWaitingAlarm] = useState(false);
   const alarmConsumed = useRef<string | undefined>(undefined);
@@ -68,7 +69,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const times = settings.times ?? [settings.time];
   const validTimes = times.length >= 1 && times.length <= 6 && new Set(times).size === times.length && times.every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
   const stopVoice = () => {
-    generation.current++; selected.current=undefined; clearTimeout(alarmPoll.current);
+    generation.current++; selected.current=undefined; pendingTurn.current=undefined; clearTimeout(alarmPoll.current);
     if (alarm) alarmConsumed.current = alarm.id;
     if (invite) consumedInvite.current = invite;
     talkingRef.current = null; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false;
@@ -151,7 +152,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         item={...item,local}; selected.current=undefined;
       } finally {collecting.current=false;}
     }
-    if (talkingRef.current !== item) { aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
+    if (talkingRef.current !== item) { pendingTurn.current=undefined; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
     talkingRef.current = item;
     setInvitation(null); setTalking(item); setQuestion('');
     if (interactive) { systemSpeech.current = false; conversation.start(false, briefingNarration(item)); }
@@ -178,9 +179,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     const actionModeForTurn = actionRef.current, aiForTurn = aiRef.current, memoryForTurn = memoryRef.current;
     const current = () => foreground() && stamp === generation.current && talkingRef.current === item &&
       actionRef.current === actionModeForTurn && aiRef.current === aiForTurn && memoryRef.current === memoryForTurn && (!voiced || conversation.snapshot().phase === 'processing');
-    const local = contextualRead(item,text);
+    const local = contextualRead(item,text,Date.now(),selected.current);
     if(local) {
-      selected.current=local.selection;
+      if(local.selection)selected.current=local.selection;
       setAnswer(local.text);setQuestion('');
       return local.text;
     }
@@ -190,12 +191,14 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!group?.number)return 'Select a missed caller with an available number first. No call placed.';
       if(!actionModeForTurn)return 'Enable briefing action proposals before requesting a callback. No call placed.';
       const number=group.number;
+      let confirmed=false;
       const stillCurrent=()=>foreground()&&stamp===generation.current&&talkingRef.current===item&&actionRef.current;
       if(voiced)conversation.end('Review the callback confirmation.');
       Alert.alert('Open Phone for callback?',group.name+' · '+number+'\nPhone will ask you to place the call.',[
         {text:'Cancel',style:'cancel'},
         {text:'Open Phone',onPress:()=>void (async()=>{
-          if(!stillCurrent()||!await missedCallDevice.granted()||!stillCurrent())return;
+          if(confirmed||!stillCurrent()||!await missedCallDevice.granted()||!stillCurrent()||confirmed)return;
+          confirmed=true;
           try {await telephony.openDialer(number);}catch{if(stillCurrent())setError('Callback unavailable. No call placed.');}
         })()}
       ]);
@@ -207,12 +210,16 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         const next=await api.generateBriefing(Crypto.randomUUID());
         if(!current())return null;
         const fresh:Briefing={...next,local:item.local};
-        talkingRef.current=fresh;setTalking(fresh);selected.current=undefined;
+        talkingRef.current=fresh;setTalking(fresh);selected.current=undefined;pendingTurn.current=undefined;
         return briefingNarration(fresh,'gmail')+' '+(fresh.incrementalReview?fresh.incrementalReview.newReviewed+' newly reviewed, '+fresh.incrementalReview.previouslyReviewed+' previously reviewed in this batch.':'');
       }catch{return current()?'The next unread batch was unavailable. Try again later.':null;}
     }
-    let reference: {day:string;slot:string;index:number}|undefined;
-    if(/^(?:remind me \d{1,3} minutes? before|schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?[?.!]?$/i.test(text.trim())){
+    let reference: {day:string;slot:string;index:number;kind?:'email'|'event'}|undefined;
+    if (/^remind me \d{1,3} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)[?.!]?$/i.test(text.trim()) && selected.current?.kind==='event') {
+      if(!actionModeForTurn)return 'Enable action proposals to request a Calendar event reminder.';
+      reference={day:item.localDate,slot:item.slot??'legacy',index:selected.current.index,kind:'event'};
+    }
+    if(!reference&&/^(?:remind me \d{1,3} minutes? before|schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?[?.!]?$/i.test(text.trim())){
       if(!actionModeForTurn)return 'Enable action proposals to request an interview action.';
       const kind=/assessment/i.test(text)?'assessment':'interview';
       const matches=item.gmailDigest?.highlights.map((h,index)=>({h,index})).filter(({h})=>h.actions?.some(a=>a.kind===kind))??[];
@@ -220,13 +227,19 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!choice)return 'Select the exact interview or assessment email first.';
       reference={day:item.localDate,slot:item.slot??'legacy',index:choice.index};
     }
+    // A lost response must not create a second action. Retry the same UUID
+    // only within the same explicit session, utterance, selection and consent.
+    const retryKey=JSON.stringify([stamp,text,reference??null,actionModeForTurn,aiForTurn,memoryForTurn,deviceTimezone()]);
+    const recovering=pendingTurn.current?.key===retryKey;
+    const requestId=recovering?pendingTurn.current!.id:Crypto.randomUUID();
     const reply = await briefingFollowup(item, text, aiForTurn, {
       current, conversationId: () => aiId.current,
       create: () => api.createConversation('Briefing follow-up'),
       remember: id => { aiId.current = id; }, chat: input => api.chat(input),
-      requestId: () => Crypto.randomUUID(), timezone: deviceTimezone
+      requestId: () => {pendingTurn.current={key:retryKey,id:requestId};return requestId;}, timezone: deviceTimezone,recovering
     }, actionModeForTurn, memoryForTurn,reference);
     if (!current() || reply.kind === 'stale') return null;
+    if(reply.kind!=='unavailable')pendingTurn.current=undefined;
     if (reply.kind === 'stop') { stopVoice(); return null; }
     if (reply.kind === 'local') { setQuestion(''); return reply.text; }
     if (reply.kind === 'ai') { setAnswer(reply.text); setQuestion(''); return reply.text; }
@@ -259,8 +272,11 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     if (reply.kind === 'draft') {
       setQuestion(reply.text);
       if (voiced) conversation.end('Review this question in chat, or enable optional AI follow-ups.');
-    } else if (voiced) conversation.end('Check the saved conversation before retrying this question.');
-    else setAnswer('Check the saved conversation before retrying this question.');
+    } else {
+      const message='The response could not be confirmed. Repeat the same question to safely retry, or check Approvals before requesting a different action.';
+      setAnswer(message);
+      if(voiced)return message;
+    }
     return null;
   };
   sendRef.current = text => followup(text, true);
@@ -355,7 +371,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     <View style={styles.row}><Text>Include pending reminders and device alarms</Text><Switch accessibilityLabel="Include reminders and alarms" value={!!settings.includeReminders} disabled={busy} onValueChange={includeReminders=>setSettings(s=>({...s,includeReminders}))}/></View>
     <View style={styles.row}><Text>Include local missed calls</Text><Switch accessibilityLabel="Include local missed calls" value={localCalls} disabled={busy} onValueChange={enabled=>{
       if(!enabled){void action(async()=>{await configureLocalCalls(owner,preferenceOrigin(),false,foreground);setLocalCalls(false);stopVoice();});return;}
-      Alert.alert('Include device missed calls?','Read missed calls from the past 24 hours only on this unlocked phone. Names and numbers stay local. Available only in the explicitly opted-in debug dialer preview with Android role and permission.',[{text:'Cancel',style:'cancel'},{text:'Authorize',onPress:()=>void action(async()=>{
+      Alert.alert('Include device missed calls?','Read missed calls from the past 24 hours only on this unlocked phone. Names and numbers stay local. Available only in the explicitly opted-in dialer preview or controlled candidate with Android role and permission.',[{text:'Cancel',style:'cancel'},{text:'Authorize',onPress:()=>void action(async()=>{
         const allowed=await configureLocalCalls(owner,preferenceOrigin(),true,foreground);if(foreground()){setLocalCalls(allowed);if(!allowed)setError('Missed call access unavailable or denied.');}
       })}]);
     }}/></View>

@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { googleConnections, googleOAuthAttempts, users } from '../../src/db/schema';
+import { GoogleGrantRevoked } from '../../src/integrations/google/oauth-client';
 import { GoogleService } from '../../src/integrations/google/service';
 import { GoogleClient } from '../../src/integrations/google/client';
 import { GMAIL_SCOPE } from '../../src/integrations/google/config';
@@ -107,5 +108,24 @@ describe('Google persistence', () => {
     await expect(service.complete(a, proof)).rejects.toThrow();
     await expect(service.complete(a, proof)).rejects.toThrow();
     expect(exchange).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('revoked grant processing',()=>{
+  afterEach(async()=>{if(ids.length)await getDatabase().delete(users).where(inArray(users.id,ids.splice(0)));});
+  afterAll(closeDatabase);
+  it('erases only the revoked account and does not retry its invalid refresh credential',async()=>{
+    const a=await account(), b=await account(), {service,client,read}=make();
+    for(const owner of [a,b]){
+      const state=new URL((await service.start(owner,'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+      await service.complete(owner,await service.callback(state,'code'));
+    }
+    vi.mocked(client.refresh).mockRejectedValueOnce(new GoogleGrantRevoked());
+    await expect(service.read(a,'m1')).rejects.toThrow('revoked');
+    expect(await service.status(a)).toMatchObject({connected:false});
+    expect(await service.status(b)).toMatchObject({connected:true});
+    await expect(service.read(a,'m1')).rejects.toThrow();
+    expect(client.refresh).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
   });
 });

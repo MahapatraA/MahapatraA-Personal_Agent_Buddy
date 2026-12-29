@@ -24,6 +24,10 @@ export class CalendarService {
     private readonly clientFactory: (cfg: GoogleConfig, writeAccess?: boolean) => CalendarClient = (cfg, writeAccess) => new CalendarClient(cfg, fetch, writeAccess),
     private readonly enabled: () => boolean = () => calendarConfig() !== null,
     private readonly writesEnabled: () => boolean = calendarWritesEnabled) {}
+  async currentConnection(userId:string) {
+    const [row]=await this.database().select({id:calendarConnections.connectionId}).from(calendarConnections).where(eq(calendarConnections.userId,userId));
+    return row?.id??null;
+  }
   async status(userId: string): Promise<{ configured: boolean; connected: boolean; writeAvailable?: boolean; writeAccess?: boolean }> {
     if (!this.enabled()) return { configured: false, connected: false };
     const [connection] = await this.database().select({ id: calendarConnections.userId, writeAccess: calendarConnections.writeAccess }).from(calendarConnections).where(eq(calendarConnections.userId, userId));

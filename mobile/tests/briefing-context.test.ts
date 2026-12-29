@@ -23,3 +23,26 @@ describe('local missed calls and briefing context',()=>{
     expect(localSourceNarration(item)).toContain('Missed-call history unavailable');
   });
 });
+
+it('keeps typed references for cross-turn reads and links an alarm to a matching Calendar ID',async()=>{
+  const {priorityTimeline}=await import('../src/briefing-context');
+  const start='2031-01-02T08:00:00Z',now=Date.parse(start)-30*60000;
+  const item={sourceStatus:'available',calendarStatus:'available',events:[{id:'e',title:'Interview',start,end:'2031-01-02T09:00:00Z',allDay:false}],emails:[],local:{calls:{status:'available',groups:[],truncated:false},alarmStatus:'available',alarms:[{id:'a',eventId:'e',label:'Interview',at:Date.parse(start)-15*60000}]}} as unknown as Briefing;
+  const chosen=contextualRead(item,'What is my next meeting?',now)?.selection;
+  expect(chosen).toEqual({kind:'event',index:0});
+  expect(contextualRead(item,'Tell me more about it',now,chosen)?.text).toContain('Interview');
+  const timeline=priorityTimeline(item,now);
+  expect(timeline).toHaveLength(1);expect(timeline[0]?.sources).toEqual(['Calendar',expect.stringContaining('device alarm')]);
+  expect(timeline[0]?.rank).toBe(0);
+});
+
+it('groups only unique timed email-event matches with distinguishing title tokens',async()=>{
+ const {priorityTimeline}=await import('../src/briefing-context');
+ const start='2031-01-03T09:00:00+05:30',now=Date.parse(start)-3600000;
+ const event={id:'1',title:'Acme Interview',start,end:'2031-01-03T10:00:00+05:30',allDay:false};
+ const highlight={subject:'Acme Interview invitation',actionCue:true,actions:[{kind:'interview',timing:'on 2031-01-03 at 09:00 AM'}]};
+ const item={events:[event],gmailDigest:{highlights:[highlight]}} as unknown as Briefing;
+ expect(priorityTimeline(item,now)).toHaveLength(1);
+ expect(priorityTimeline(item,now)[0]?.sources.join(' ')).toContain('possibly related email');
+ expect(priorityTimeline({...item,events:[event,{...event,id:'2',title:'Acme Interview round 2'}]},now)).toHaveLength(3);
+});

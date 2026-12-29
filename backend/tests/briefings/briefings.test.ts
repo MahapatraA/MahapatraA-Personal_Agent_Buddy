@@ -160,3 +160,15 @@ describe('briefing scheduling', () => {
     expect(configure).toHaveBeenLastCalledWith(userId,multi);
   });
 });
+
+it('retains distinct Calendar pages and labels a later provider failure partial',async()=>{
+  const repo=new BriefingRepository();
+  vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:false,includeGmailDigest:false,includeCalendar:true});
+  const store=vi.spyOn(repo,'store').mockResolvedValue(true);
+  const first={id:'e1',title:'Meeting',start:'2031-01-02T09:00:00Z',end:'2031-01-02T10:00:00Z',allDay:false};
+  const second={...first,id:'e2',title:'Interview',start:'2031-01-03T09:00:00Z',end:'2031-01-03T10:00:00Z'};
+  const calendar={list:vi.fn().mockResolvedValueOnce({items:[first],nextPageToken:'next'}).mockResolvedValueOnce({items:[first,second],nextPageToken:'more'}).mockRejectedValueOnce(Error('unavailable'))};
+  expect(await new BriefingService(repo,{search:vi.fn()},{sendUpdate:vi.fn()},()=>now,calendar).run(job)).toBe('completed');
+  expect(store.mock.calls[0][2]).toMatchObject({calendarStatus:'available',events:[first,second],calendarTruncated:true});
+  expect(calendar.list).toHaveBeenCalledTimes(3);
+});

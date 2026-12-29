@@ -1,4 +1,4 @@
-import { localSourceNarration } from './briefing-context';
+import { localSourceNarration, priorityTimeline } from './briefing-context';
 import type { Briefing } from './api';
 
 export type BriefingVoiceTopic = 'all' | 'gmail' | 'calendar' | 'jobs';
@@ -16,7 +16,12 @@ export function isBriefingStop(text: string) {
 const clean = (text: string, max = 180) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0,max);
 export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {
   const sections: string[] = [];
-  if (topic === 'all') sections.push('Here is your briefing.',localSourceNarration(item));
+  if (topic === 'all') {
+    sections.push('Here is your briefing.');
+    const priorities=priorityTimeline(item).filter(x=>x.rank<=1).slice(0,3);
+    if(priorities.length)sections.push('Items needing attention first: '+priorities.map(x=>clean(x.title)+' ('+x.sources.join(', ')+')').join('. ')+'.');
+    sections.push(localSourceNarration(item));
+  }
   if (topic === 'all' || topic === 'gmail') {
     if (item.sourceStatus === 'not_requested') sections.push('Gmail was not selected.');
     else if (item.sourceStatus === 'unavailable') sections.push('Gmail was unavailable.');

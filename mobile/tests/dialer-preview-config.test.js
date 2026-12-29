@@ -13,7 +13,7 @@ describe('dialer preview prebuild wiring', () => {
     expect(result).toContain("apply from: new File(rootProject.projectDir, '../plugins/dialer-preview.gradle')");
     expect(installPreviewGradle(result)).toBe(result);
   });
-  it('allows outgoing call permissions but keeps incoming and log blocks and explicitly scopes the overlay to debug', () => {
+  it('allows outgoing call permissions but keeps incoming and log blocks and explicitly scopes overlays to preview and candidate', () => {
     const app = require('../app.json').expo;
     expect(app.plugins).toContain('./plugins/with-dialer-preview');
     expect(app.android.blockedPermissions).toEqual(expect.arrayContaining([
@@ -26,7 +26,8 @@ describe('dialer preview prebuild wiring', () => {
     expect(gradle).toContain("providers.gradleProperty('buddyDialerPreview').orNull == 'true'");
     expect(gradle).toContain("permission.setAttributeNS(toolsNs, 'tools:node', 'replace')");
     expect(gradle).toContain('android.sourceSets.debug.manifest.srcFile(target)');
-    expect(gradle).not.toContain('sourceSets.release');
+    expect(gradle).toContain("providers.gradleProperty('buddyDialerCandidate').orNull == 'true'");
+    expect(gradle).toContain('android.sourceSets.release.manifest.srcFile(target)');
   });
   it('scopes the separate non-debuggable test candidate to an explicit true release property', () => {
     const gradle = readFileSync(new URL('../modules/buddy-telephony/android/build.gradle', import.meta.url), 'utf8');

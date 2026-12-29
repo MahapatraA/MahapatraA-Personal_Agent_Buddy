@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, count, desc, eq, lte, ne } from 'drizzle-orm';
+import { and, count, desc, eq, lte, ne, gt, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
 import { approvals, agentRuns, conversations, users, calendarConnections } from '../db/schema';
 import { HttpError } from '../errors/http-error';
@@ -28,7 +28,7 @@ async function expire(tx: Database | Transaction, now: Date, userId?: string) {
     .where(and(eq(approvals.status, 'pending'), lte(approvals.expiresAt, now), userId ? eq(approvals.userId, userId) : undefined));
 }
 async function runFor(tx: Transaction, userId: string, runId: string) {
-  const [run] = await tx.select({ status: agentRuns.status, allowActions: agentRuns.allowActions, leaseExpiresAt: agentRuns.leaseExpiresAt })
+  const [run] = await tx.select({ status: agentRuns.status, allowActions: agentRuns.allowActions, leaseExpiresAt: agentRuns.leaseExpiresAt, briefingReferenceHash:agentRuns.briefingReferenceHash })
     .from(agentRuns).innerJoin(conversations, eq(agentRuns.conversationId, conversations.id))
     .where(and(eq(agentRuns.id, runId), eq(conversations.userId, userId))).for('update', { of: agentRuns });
   return run;
@@ -70,6 +70,17 @@ export class ApprovalRepository {
       if (existing) {
         if (existing.fingerprint !== actionFingerprint(existing.id, userId, runId, action)) throw conflict();
         return existing.id;
+      }
+      // Scoped briefing proposals must not create a second exact future action
+      // across request IDs. Recompute the existing salted fingerprint without
+      // retaining the cleared private payload or changing the approval schema.
+      if (run.briefingReferenceHash && (action.kind==='calendar_create'||action.kind==='schedule_reminder')) {
+        const recent=await tx.select({id:approvals.id,runId:approvals.runId,fingerprint:approvals.fingerprint})
+          .from(approvals).where(and(eq(approvals.userId,userId),eq(approvals.kind,action.kind),
+            inArray(approvals.status,['pending','executed','failed']),gt(approvals.createdAt,new Date(+now-31*86400000))))
+          .orderBy(desc(approvals.createdAt)).limit(501);
+        if(recent.length>500||recent.some(row=>row.fingerprint===actionFingerprint(row.id,userId,row.runId,action)))
+          throw new HttpError(409,'An identical action may already exist. Check Approvals before proposing it again.');
       }
       const [pending] = await tx.select({ n: count() }).from(approvals).where(and(eq(approvals.userId, userId), eq(approvals.status, 'pending')));
       const [perRun] = await tx.select({ n: count() }).from(approvals).where(eq(approvals.runId, runId));

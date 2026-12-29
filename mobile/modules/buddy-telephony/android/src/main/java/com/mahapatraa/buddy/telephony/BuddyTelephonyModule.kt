@@ -109,12 +109,12 @@ class BuddyTelephonyModule : Module() {
 
     AsyncFunction("missedCallCapability") {
       val activity = appContext.currentActivity
-      BuildConfig.DEBUG && IncomingCallControl.roleHeld(activity) && IncomingCallControl.foreground(activity)
+      BuildConfig.BUDDY_DIALER_PREVIEW && IncomingCallControl.roleHeld(activity) && IncomingCallControl.foreground(activity)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("readMissedCalls") { from: Double, to: Double ->
       val activity = requireNotNull(appContext.currentActivity)
-      fun authorized() = MissedCallPolicy.allowed(BuildConfig.DEBUG, IncomingCallControl.roleHeld(activity),
+      fun authorized() = MissedCallPolicy.allowed(BuildConfig.BUDDY_DIALER_PREVIEW, IncomingCallControl.roleHeld(activity),
         IncomingCallControl.foreground(activity),
         activity.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
       require(from.isFinite() && to.isFinite() && from > 0 && to > from && to - from <= 7 * 86400000.0)

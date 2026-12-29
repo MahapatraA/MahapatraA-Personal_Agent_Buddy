@@ -25,7 +25,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -101,7 +101,7 @@ type Dependencies = {
   applications: Pick<ApplicationRepository, 'list'>;
   notifications: Pick<NotificationService, 'status'>;
   gmail: Pick<GoogleService, 'status'> & Partial<Pick<GoogleService, 'currentBinding'>>;
-  calendar: Pick<CalendarService, 'status' | 'list'>;
+  calendar: Pick<CalendarService, 'status' | 'list'> & Partial<Pick<CalendarService,'currentConnection'>>;
   jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
   monitoring: Pick<MonitoringRepository, 'settings'>;
   jobsEnabled: () => boolean;
@@ -156,6 +156,8 @@ export class CommandRouter {
             if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
             if (command.sourceBinding && await gmail.currentBinding?.(userId) !== command.sourceBinding)
               return 'The original Gmail connection changed. Start with a fresh inbox digest. No alarm was scheduled.';
+            if(command.calendarSourceBinding && await calendar.currentConnection?.(userId)!==command.calendarSourceBinding)
+              return 'The original Calendar connection changed. No alarm was scheduled.';
             const zone = await commandZone();
             if (command.deviceAlarm) {
               const { title, when, dayEnteredAt } = command.deviceAlarm;

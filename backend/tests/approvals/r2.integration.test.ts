@@ -7,7 +7,9 @@ import { ChatService } from '../../src/services/chat.service';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { backgroundJobs, users, refreshTokens } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
-import { createConversation } from '../../src/repositories/conversation.repository';
+import { cancelBriefingProposals } from '../../src/briefings/repository';
+import { ApprovalRepository } from '../../src/approvals/repository';
+import { beginRun, finishRun, createConversation } from '../../src/repositories/conversation.repository';
 
 const ids: string[] = [];
 async function account() {
@@ -71,6 +73,24 @@ describe('R2 briefing action and standalone reminder authorization', () => {
     const other = await chat('Summarise my emails');
     expect(other.body.message.content).toContain('Nothing was scheduled');
     expect(generate).toHaveBeenCalledOnce();
+  });
+  it('blocks exact duplicate scoped future alarms across distinct request IDs',async()=>{
+    const a=await account(),db=getDatabase(),repo=new ApprovalRepository();
+    const payload={scheduledAt:new Date(Date.now()+3600000).toISOString(),deviceAlarm:{title:'Interview'}};
+    const first=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm',false,true,null,false,true);
+    const id=await repo.propose(a.userId,first.run.id,'one','schedule_reminder',payload);
+    await finishRun(db,a.userId,a.conversationId,first.run.id,{status:'completed',content:'review'}, {providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0});
+    const row=await repo.get(a.userId,id);
+    expect((await repo.decide(a.userId,id,row.fingerprint,'approve',undefined,true)).status).toBe('executed');
+    const second=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true,null,false,true);
+    await expect(repo.propose(a.userId,second.run.id,'one','schedule_reminder',payload)).rejects.toThrow('identical action');
+    const pending=await repo.propose(a.userId,second.run.id,'two','schedule_reminder',{...payload,deviceAlarm:{title:'Different event'}});
+    const other=await account();
+    const otherRun=await beginRun(db,other.userId,other.conversationId,randomUUID(),'Set alarm',false,true,null,false,true);
+    const otherPending=await repo.propose(other.userId,otherRun.run.id,'one','schedule_reminder',payload);
+    await db.transaction(tx=>cancelBriefingProposals(tx,a.userId,new Date()));
+    expect((await repo.get(a.userId,pending)).status).toBe('cancelled');
+    expect((await repo.get(other.userId,otherPending)).status).toBe('pending');
   });
 
 });

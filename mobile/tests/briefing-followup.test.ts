@@ -80,3 +80,9 @@ it('answers email-detail questions against the accepted snapshot without sending
   expect(await briefingFollowup(snapshot,'Read remaining email highlights',true,f)).toMatchObject({kind:'local',text:expect.stringContaining('Other messages may match')});
   expect(f.chat).not.toHaveBeenCalled(); expect(f.create).not.toHaveBeenCalled();
 });
+
+it('recovers a completed replay only for an explicitly retained request UUID',async()=>{
+  const f=fixture();
+  f.chat.mockResolvedValueOnce({...result,replayed:true});
+  expect(await briefingFollowup(item,'Question',true,{...f,recovering:true})).toEqual({kind:'ai',text:'Hello'});
+});

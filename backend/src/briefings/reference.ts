@@ -3,7 +3,7 @@ import { resolveReminderTime } from '../agents/reminder-draft';
 import { gmailResultContext } from '../agents/tool-context';
 import type { GmailDigest } from '../integrations/gmail-digest/digest';
 import type { RequestPlan } from '../agents/planner';
-export const briefingReferenceSchema=z.strictObject({day:z.iso.date(),slot:z.string().regex(/^(?:legacy|[0-2]\d:[0-5]\d|manual-[0-9a-f-]{36})$/),index:z.number().int().min(0).max(9)});
+export const briefingReferenceSchema=z.strictObject({day:z.iso.date(),slot:z.string().regex(/^(?:legacy|[0-2]\d:[0-5]\d|manual-[0-9a-f-]{36})$/),index:z.number().int().min(0).max(9),kind:z.enum(['email','event']).optional()});
 export type BriefingReference=z.infer<typeof briefingReferenceSchema>;
 const clarify=(content:string):RequestPlan=>({kind:'clarify',content:content+' Nothing was scheduled.'});
 // Only a server-owned digest and same live binding may supply event cues.
@@ -28,4 +28,19 @@ export function planBriefingReference(message:string,digest:GmailDigest,bindingI
   if(/^(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?$/.test(q))
     return {kind:'single',command:{kind:'calendar',sourceBinding:bindingId,eventRequest:'Schedule '+title+' '+cue.date+' at '+cue.time+' for 30 minutes remind me 15 minutes before'}};
   return clarify('Use a specific Calendar proposal or relative interview reminder request.');
+}
+
+/** Use only the timestamp of the exact saved timed Calendar event. No title
+ * or description may become executable grammar. */
+export function planEventReference(message:string,event: {start:string;allDay:boolean},zone:string,now:Date,binding?:string):RequestPlan{
+  const q=message.trim().toLowerCase().replace(/[.!?]+$/,'');
+  const match=/^remind me (\d{1,3}) (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)$/.exec(q);
+  if(!match||event.allDay)return clarify('Choose a timed Calendar event and an explicit reminder offset.');
+  const minutes=Number(match[1]),start=Date.parse(event.start),at=new Date(start-minutes*60000);
+  if(!Number.isFinite(start)||minutes<1||+at-+now<5000||+at-+now>30*86400000)return clarify('The selected event reminder is outside the supported future window.');
+  // Pass a fixed title and absolute local wall time through the existing approval parser.
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(at).map(p=>[p.type,p.value]));
+  const when=parts.year+'-'+parts.month+'-'+parts.day+' at '+parts.hour+':'+parts.minute;
+  if(Date.parse(resolveReminderTime(when,now,zone)??'')!==Math.floor(+at/60000)*60000)return clarify('The event time cannot be safely resolved in this timezone. State the exact reminder time.');
+  return {kind:'single',command:{kind:'reminder',request:message,...(binding?{calendarSourceBinding:binding}:{}),deviceAlarm:{title:'Calendar event',when}}};
 }

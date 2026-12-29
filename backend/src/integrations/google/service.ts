@@ -2,13 +2,14 @@ import { oldestUnreadBatch, type IncrementalCursor } from '../gmail-digest/incre
 import { randomUUID } from 'node:crypto';
 import { exactSender } from '../gmail-digest/filters';
 import { scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
-import { disableBriefingSource } from '../../briefings/repository';
+import { disableBriefingSource, cancelBriefingProposals } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, googleConnections, googleOAuthAttempts, users } from '../../db/schema';
+import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, gmailBriefingCheckpoints, gmailBriefingReviewed, googleConnections, googleOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
 import { GoogleClient } from './client';
+import { GoogleGrantRevoked } from './oauth-client';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Google connection attempt. Start again.');
@@ -76,6 +77,8 @@ export class GoogleService {
         if (email.toLowerCase() !== attempt.intendedEmail)
           throw new HttpError(409, 'The Google account does not match your explicitly selected secondary address. Start again.');
         const bindingId = randomUUID();
+        // Source consent is bound to the previous account, never inherited.
+        await disableBriefingSource(tx,userId,'gmail');
         await tx.insert(googleConnections).values({ userId, bindingId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh:' + bindingId)), email });
         return { connected: true, email };
       } catch (e) {
@@ -112,10 +115,25 @@ export class GoogleService {
       const [connection] = await tx.select().from(googleConnections).where(eq(googleConnections.userId, userId));
       if (!connection?.bindingId || (expectedBinding && connection.bindingId !== expectedBinding))
         throw new HttpError(409, 'Connect the intended secondary Gmail account again. No messages were accessed.');
-      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh:' + connection.bindingId)), signal);
+      let pair;
+      try { pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh:' + connection.bindingId)), signal); }
+      catch (error) {
+        if (!(error instanceof GoogleGrantRevoked)) throw error;
+        // Erase the invalid credential and its binding-scoped processing state.
+        // Keep saved source preference for truthful unavailable status; explicit
+        // new secondary-account OAuth is required before any further access.
+        await tx.delete(emailAnalysisRequests).where(and(eq(emailAnalysisRequests.userId,userId),isNull(emailAnalysisRequests.consentedAt)));
+        await tx.delete(agentToolContexts).where(inArray(agentToolContexts.runId,tx.select({id:agentRuns.id}).from(agentRuns).innerJoin(conversations,eq(conversations.id,agentRuns.conversationId)).where(eq(conversations.userId,userId))));
+        await tx.delete(gmailBriefingReviewed).where(eq(gmailBriefingReviewed.userId,userId));
+        await tx.delete(gmailBriefingCheckpoints).where(eq(gmailBriefingCheckpoints.userId,userId));
+        await cancelBriefingProposals(tx,userId,new Date());
+        await tx.delete(googleConnections).where(eq(googleConnections.userId,userId));
+        return null;
+      }
       if (pair.refresh) await tx.update(googleConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh:' + connection.bindingId)) }).where(eq(googleConnections.userId, userId));
       return { access: pair.access, bindingId: connection.bindingId };
     });
+    if (!token) throw new GoogleGrantRevoked();
     return { client, token: token.access, bindingId: token.bindingId };
   }
   async scanInbox(userId: string, window: InboxWindow, parent?: AbortSignal, beforePage?: () => Promise<boolean>) {
@@ -136,6 +154,8 @@ export class GoogleService {
   async incrementalUnread(userId: string, now: Date, limit: number, binding: string, checkpoint: IncrementalCursor | undefined,
     known: (ids: string[]) => Promise<Set<string>>, parent: AbortSignal, beforePage: () => Promise<boolean>) {
     const signal = AbortSignal.any([parent, AbortSignal.timeout(25_000)]);
+    if (!await beforePage()) throw new HttpError(409,'Gmail authorization changed.');
+    signal.throwIfAborted();
     const { client, token, bindingId } = await this.access(userId, signal, binding);
     const guard = async () => {
       signal.throwIfAborted();
