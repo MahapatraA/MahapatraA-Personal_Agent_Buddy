@@ -27,13 +27,16 @@ export function queryIntent(question:string,latest?:QueryKind):QueryKind|undefin
       /\b(?:calendar|agenda|events|meetings|appointments)\b/.test(q)&&!/\b(?:next|again|highlight)\b/.test(q))return 'event';
   return undefined;
 }
-export function latestOrdinal(question:string,latest?:QueryKind):BriefingSelection|undefined{
-  if(!latest)return undefined;
-  const match=/^(?:read|show|select|tell me (?:more )?about) (?:the )?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|10|[1-9])(?: one| item)?[?.!]?$/i.exec(question.trim());
+export function bareOrdinalIndex(question:string):number|undefined{
+  const match=/^(?:(?:read|show|select|tell me (?:more )?about) )?(?:the )?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|10|[1-9])(?: one| item)?[?.!]?$/i.exec(question.trim());
   if(!match)return undefined;
   const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
   const index=/^\d/.test(match[1]!)?Number(match[1])-1:words.indexOf(match[1]!.toLowerCase());
-  return {kind:latest,index};
+  return index;
+}
+export function latestOrdinal(question:string,latest?:BriefingSelection['kind']):BriefingSelection|undefined{
+  const index=bareOrdinalIndex(question);
+  return latest&&index!==undefined?{kind:latest,index}:undefined;
 }
 
 export function isQueryPage(question:string){return /^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results|events?|meetings?|calendar results)[?.!]?$/i.test(question.trim());}

@@ -73,9 +73,12 @@ export function naturalReadIntent(text: string): LocalCommand | null {
   const inboxQuestion = /^(?:tell me )?(?:what(?:'s| is) new (?:in|with) my (?:gmail|inbox|emails?)|(?:what|which) (?:new )?(?:emails?|mails?) (?:have I (?:got|received)|did I (?:get|receive)|I (?:got|received)))(?: (today|in the last 24 hours))?$/i.exec(text);
   if (inboxQuestion) return { kind: 'gmail', scope: inboxQuestion[1]?.toLowerCase() === 'today' ? 'today' : 'recent' };
   const historic=parseHistorySuffix(text);
-  if(historic&&/^(?:show(?: me)?|list|check|read(?: me)?) (?:my )?(?:calendar|schedule|agenda|meetings|appointments|events)$/i.test(historic.rest))
+  const calendarRead=/^(?:show(?: me)?|list|check|read(?: me)?) (?:my )?(?:calendar(?: events)?|schedule|agenda|meetings|appointments|events)$/i;
+  const past=/(?: (?:for )?yesterday| (?:in |over )?(?:the )?last (?:7|seven) days)$/i.exec(text);
+  if(past&&calendarRead.test(text.slice(0,past.index)))return /yesterday/i.test(past[0])?{kind:'calendar',window:'yesterday'}:{kind:'calendar',calendarHistory:{days:7}};
+  if(historic&&calendarRead.test(historic.rest))
     return {kind:'calendar',calendarHistory:historic.history};
-  const calendar = /^(?:(?:what(?:'s| is) (?:on|in) my (?:calendar|schedule|agenda)|what (?:meetings|appointments|events) (?:do I have|are scheduled)|(?:do I have|have I got) any (?:meetings|appointments|events)|(?:check|show(?: me)?|list|read(?: me)?) (?:my )?(?:calendar|schedule|agenda|meetings|appointments|events))(?: (?:for )?(today|tomorrow|this week))?|(?:what(?:'s| is) my (?:calendar|schedule|agenda)(?: like)?) (today|tomorrow))$/i.exec(text);
+  const calendar = /^(?:(?:what(?:'s| is) (?:on|in) my (?:calendar|schedule|agenda)|what (?:meetings|appointments|events) (?:do I have|are scheduled)|(?:do I have|have I got) any (?:meetings|appointments|events)|(?:check|show(?: me)?|list|read(?: me)?) (?:my )?(?:calendar(?: events)?|schedule|agenda|meetings|appointments|events))(?: (?:for )?(today|tomorrow|this week))?|(?:what(?:'s| is) my (?:calendar|schedule|agenda)(?: like)?) (today|tomorrow))$/i.exec(text);
   if (calendar) {
     const day = (calendar[1] ?? calendar[2])?.toLowerCase();
     // "this week" is not necessarily the next seven days.

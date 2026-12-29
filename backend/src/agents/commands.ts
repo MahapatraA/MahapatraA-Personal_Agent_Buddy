@@ -25,7 +25,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow' | 'yesterday'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -269,8 +269,8 @@ export class CommandRouter {
               const zone = await commandZone();
               const today = localDayStart(zone, current);
               const tomorrow = nextRun('00:00', zone, current);
-              from = command.window === 'today' ? today : tomorrow;
-              to = command.window === 'today' ? tomorrow : nextRun('00:00', zone, tomorrow);
+              from = command.window === 'yesterday'?localDayStart(zone,new Date(+today-1)):command.window === 'today' ? today : tomorrow;
+              to = command.window === 'yesterday'?today:command.window === 'today' ? tomorrow : nextRun('00:00', zone, tomorrow);
               label = 'Calendar events for ' + command.window + ' (' + localDate(zone, from) + ', ' + zone + '):';
             }
             signal.throwIfAborted();

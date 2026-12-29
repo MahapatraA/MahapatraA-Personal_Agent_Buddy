@@ -44,7 +44,7 @@ const stop=new Set('the a an my me i you it him her them this that those these p
 export type SelectionHistory=Partial<Record<Kind,number>>;
 /** Match labels entirely on-device. Only ordinal descriptors, never labels,
  * phone numbers, times, IDs, email snippets or event text cross the AI boundary. */
-export function semanticContext(item:Briefing,question:string,selected?:BriefingSelection,history:SelectionHistory={}){
+export function semanticContext(item:Briefing,question:string,selected?:BriefingSelection,history:SelectionHistory={},queryContext?:{conversationId:string;email?:string;event?:string}){
   const query=new Set(words(question).filter(x=>x.length>=3&&!stop.has(x)));
   const sources=kinds.flatMap(kind=>{
     const entries=rows(item,kind).slice(0,100);
@@ -55,13 +55,13 @@ export function semanticContext(item:Briefing,question:string,selected?:Briefing
     const previous=history[kind];
     return [{kind,count:entries.length,matches,...(previous!==undefined&&previous<entries.length?{previous}:{})}];
   });
-  return {snapshot:snapshotKey(item),question,consent:true as const,sources,
+  return {snapshot:snapshotKey(item),question,consent:true as const,sources,...(queryContext?{queryContext}:{}),
     ...(selected&&sources.some(s=>s.kind===selected.kind&&selected.index<s.count)?{selected}:{})};
 }
 export type SemanticContext=ReturnType<typeof semanticContext>;
 const ambiguous='Which item do you mean? Say its source and number or a distinguishing name. Nothing was scheduled or called.';
 const clarification={kind:'reply' as const,text:ambiguous};
-export type ResolvedFollowup={kind:'reply';text:string;selection?:BriefingSelection}|{kind:'command';text:string;selection?:BriefingSelection}|{kind:'other'};
+export type ResolvedFollowup={kind:'reply';text:string;selection?:BriefingSelection;focus?:Kind}|{kind:'command';text:string;selection?:BriefingSelection}|{kind:'other'};
 /** Convert the model's closed meaning to local reads or the already validated
  * command grammar. This function cannot execute an action or select an unseen ID. */
 export function resolveBriefingMeaning(item:Briefing,input:SemanticContext,result:SemanticReply,now=Date.now()):ResolvedFollowup{
@@ -73,7 +73,7 @@ export function resolveBriefingMeaning(item:Briefing,input:SemanticContext,resul
   if(result.intent==='priorities')return {kind:'command',text:'What needs my attention'};
   if(result.intent==='list'){
     const entries=rows(item,result.kind);
-    return {kind:'reply',text:entries.length?entries.slice(0,10).map((_,index)=>(index+1)+'. '+readSelection(item,{kind:result.kind,index}).text).join('. ')+(entries.length>10?' More items remain in the saved briefing.':''):'No items returned for that source; it may be unavailable.'};
+    return {kind:'reply',focus:result.kind,text:entries.length?entries.slice(0,10).map((_,index)=>(index+1)+'. '+readSelection(item,{kind:result.kind,index}).text).join('. ')+(entries.length>10?' More items remain in the saved briefing.':''):'No items returned for that source; it may be unavailable.'};
   }
   if(!('target' in result))return clarification;
   const t=result.target, source=input.sources.find(s=>s.kind===t.kind);

@@ -13,7 +13,7 @@ import { contextualRead, readSelection, type BriefingSelection } from './briefin
 import { authorizedSnapshot, resolveBriefingMeaning, semanticContext, snapshotKey, type SelectionHistory } from './briefing-semantic';
 import { missedCallDevice, telephony, dialerPreview } from './native-telephony';
 import { preferenceOrigin } from './session';
-import { applyQueryResult,queryIntent,isQueryPage,latestOrdinal,type QueryKind,type QuerySources } from './briefing-query-context';
+import { applyQueryResult,queryIntent,isQueryPage,bareOrdinalIndex,latestOrdinal,type QueryKind,type QuerySources } from './briefing-query-context';
 import { briefingFollowup } from './briefing-followup';
 import { briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 import { briefingAlarm, noAlarm, matchAlarmBriefing, type AlarmInvitation } from './briefing-alarm';
@@ -28,8 +28,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const selectionHistory=useRef<SelectionHistory>({});
   const querySources=useRef<QuerySources>({});
   const latestQuery=useRef<QueryKind|undefined>(undefined);
-  const resetQueries=()=>{querySources.current={};latestQuery.current=undefined;};
-  const select=(choice:BriefingSelection)=>{selected.current=choice;selectionHistory.current[choice.kind]=choice.index;};
+  const ordinalFocus=useRef<BriefingSelection['kind']|undefined>(undefined);
+  const resetQueries=()=>{querySources.current={};latestQuery.current=undefined;ordinalFocus.current=undefined;};
+  const select=(choice:BriefingSelection)=>{selected.current=choice;ordinalFocus.current=choice.kind;selectionHistory.current[choice.kind]=choice.index;};
   const pendingTurn=useRef<{key:string;id:string;page?:{kind:QueryKind;text:string;runId:string}}|undefined>(undefined);
   const collecting = useRef(false);
   const [waitingAlarm, setWaitingAlarm] = useState(false);
@@ -200,7 +201,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         item.local?.calls.status==='available'?Promise.all([localCallsEnabled(owner,preferenceOrigin()),missedCallDevice.granted()]).then(v=>v.every(Boolean)).catch(()=>false):Promise.resolve(true)]);
       if(!current())return null;
       item=authorizedSnapshot(item,access,callsAllowed);
-      const permitted=(kind:BriefingSelection['kind'])=>kind==='email'?access.gmail:kind==='event'?access.calendar:kind==='call'?callsAllowed:access.reminders;
+      // A fresh query has its own authorization proof; defer its selection check
+      // until the fresh result is revalidated below, even if the old snapshot is stale.
+      const permitted=(kind:BriefingSelection['kind'])=>kind==='email'?('email' in querySources.current||access.gmail):kind==='event'?('event' in querySources.current||access.calendar):kind==='call'?callsAllowed:access.reminders;
       if(selected.current&&!permitted(selected.current.kind))selected.current=undefined;
       for(const kind of Object.keys(selectionHistory.current) as BriefingSelection['kind'][])if(!permitted(kind))delete selectionHistory.current[kind];
       // Never fall back to a saved snapshot when a newer search expired,
@@ -211,7 +214,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         const result=runId&&conversationId&&aiForTurn?await api.freshQueryResult(conversationId,runId).catch(()=>null):null;
         if(!current())return null;
         item=applyQueryResult(item,kind,result?.kind===kind?result:null);
-        if(!result||result.kind!==kind){if(selected.current?.kind===kind)selected.current=undefined;delete selectionHistory.current[kind];}
+        if(!result||result.kind!==kind){querySources.current[kind]=null;if(selected.current?.kind===kind)selected.current=undefined;delete selectionHistory.current[kind];}
       }
       setTalking(item);
     }catch{
@@ -219,13 +222,13 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       return null;
     }
     const originalText=text;
-    const queryKind=aiForTurn?queryIntent(text,latestQuery.current):undefined;
+    const queryKind=aiForTurn?queryIntent(text,ordinalFocus.current===latestQuery.current?latestQuery.current:undefined):undefined;
     const retryPage=pendingTurn.current?.page;
     const pageRunId=queryKind&&isQueryPage(text)?querySources.current[queryKind]??(retryPage?.kind===queryKind&&retryPage.text===text?retryPage.runId:undefined):undefined;
     if(queryKind&&isQueryPage(text)&&!pageRunId)return 'Run a fresh query for that source before requesting another page.';
     // A failed/lost new query cannot silently reactivate an older result.
     const invalidateQuery=(kind:QueryKind,runId:string|null)=>{
-      querySources.current[kind]=runId;latestQuery.current=kind;selected.current=undefined;delete selectionHistory.current[kind];
+      querySources.current[kind]=runId;latestQuery.current=kind;ordinalFocus.current=kind;selected.current=undefined;delete selectionHistory.current[kind];
     };
     const freshReference=(kind:'email'|'event',index:number):ChatInput['briefingReference']|undefined=>{
       if(!(kind in querySources.current))return {day:item.localDate,slot:item.slot??'legacy',index,kind};
@@ -238,8 +241,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!view||view.kind!==query.kind){invalidateQuery(query.kind,null);setTalking(applyQueryResult(item,query.kind,null));return false;}
       setTalking(applyQueryResult(item,query.kind,view));return true;
     };
-    const replyLocal=async(local:{text:string;selection?:BriefingSelection})=>{
-      if(local.selection)select(local.selection);
+    const replyLocal=async(local:{text:string;selection?:BriefingSelection;focus?:BriefingSelection['kind']})=>{
+      if(local.selection)select(local.selection);else{selected.current=undefined;ordinalFocus.current=local.focus;}
       let response=local.text;
       // A direct request to read a selected email may retrieve the bounded
       // original body locally, never in general chat or semantic model context.
@@ -265,7 +268,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!current())return null;
       setAnswer(response);setQuestion('');return response;
     };
-    const ordinal=latestOrdinal(text,latestQuery.current);
+    const ordinal=latestOrdinal(text,ordinalFocus.current);
+    if(bareOrdinalIndex(text)!==undefined&&!ordinal)return 'Which source do you mean? Say the item number and source, for example second email or second Calendar event.';
     const local = queryKind?null:ordinal?readSelection(item,ordinal):contextualRead(item,text,Date.now(),selected.current);
     if(local)return replyLocal(local);
     // Keep the existing deterministic grammar fast. For unmatched personal
@@ -273,7 +277,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     // local target; generated command text is fixed grammar, not model prose.
     const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
     if(aiForTurn&&!queryKind&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
-      const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current);
+      const email=querySources.current.email??undefined,event=querySources.current.event??undefined;
+      const queryContext=aiId.current&&(email||event)?{conversationId:aiId.current,email,event}:undefined;
+      const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current,queryContext);
       const likelyReference=input.sources.some(source=>source.matches.length>0)||
         /\b(?:email|emails|interview|assessment|appointment|meeting|event|calendar|caller|call|reminder|alarm|deadline|conflict|priority|priorities|it|that|this|them|him|her|first|second|third|previous)\b/i.test(text);
       if(likelyReference){
@@ -357,7 +363,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     if (!current() || reply.kind === 'stale') return null;
     if(reply.kind!=='unavailable')pendingTurn.current=undefined;
     if (reply.kind === 'stop') { stopVoice(); return null; }
-    if (reply.kind === 'local') { setQuestion(''); return reply.text; }
+    if (reply.kind === 'local') { selected.current=undefined;ordinalFocus.current=undefined;setQuestion(''); return reply.text; }
     if (reply.kind === 'ai') {
       if(reply.query&&(!await acceptQuery(reply.query)||!current()))return current()?'The query could not be authorized as a selectable result. Repeat it before reading details.':null;
       setAnswer(reply.text); setQuestion(''); return reply.text;

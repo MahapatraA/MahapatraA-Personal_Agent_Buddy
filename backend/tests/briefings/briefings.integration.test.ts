@@ -7,8 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getDatabase, closeDatabase } from '../../src/db/client';
-import { backgroundJobs, discoveredJobs, googleConnections, refreshTokens, users } from '../../src/db/schema';
+import { backgroundJobs, discoveredJobs, googleConnections, refreshTokens, users,dailyBriefings,briefingPreferences } from '../../src/db/schema';
 import { BriefingRepository } from '../../src/briefings/repository';
+import { beginRun,createConversation,finishRun } from '../../src/repositories/conversation.repository';
+import { gmailResultContext,freshGmailContext } from '../../src/agents/tool-context';
 import { JobRepository } from '../../src/jobs/repository';
 const repo = new BriefingRepository(), jobs = new JobRepository();
 const ids: string[] = [];
@@ -66,6 +68,38 @@ describe('briefing persistence', () => {
     expect((await post('resolve',aa,input)).status).toBe(409);
     await repo.clear(a);
     expect((await post('access',aa,key)).status).toBe(409);
+  });
+  it('authorizes semantic descriptors against fresh results independently of the older snapshot and rechecks after classification',async()=>{
+    const owner=await account(),db=getDatabase(),familyId=randomUUID();
+    await db.insert(refreshTokens).values({userId:owner,familyId,tokenHash:randomUUID(),expiresAt:new Date(Date.now()+3600000)});
+    const auth='Bearer '+signAccessToken(owner,familyId);
+    const {bindingId}=await repo.incrementalState(owner);
+    await repo.configure(owner,{...config,includeGmailDigest:true},before);
+    const settings=(await repo.freshSettings(owner))!;
+    const key={day:'2031-01-02',slot:'manual-'+randomUUID()};
+    const digest={from:before.toISOString(),to:due.toISOString(),scanned:1,complete:true,bindingId,counts:{career:1,action:0,security:0,finance:0,updates:0,other:0},
+      highlights:[{category:'career' as const,subject:'Private new interview',excerpt:'Fresh excerpt',actionCue:true,messageId:'mail-1'}]};
+    await repo.storeManual(owner,{...key,revision:settings.revision},{sourceStatus:'available',emails:[],truncated:false,gmailDigest:digest,gmailBindingId:bindingId},due);
+    await db.update(dailyBriefings).set({gmailBindingId:randomUUID()}).where(eq(dailyBriefings.userId,owner));
+    const conversationId=(await createConversation(db,owner)).id;
+    const run=await beginRun(db,owner,conversationId,randomUUID(),'Show interview emails',false,false,'gmail',false,false,true);
+    const context=freshGmailContext(gmailResultContext(digest,{from:before,to:due})!,digest,settings.revision);
+    await finishRun(db,owner,conversationId,run.run.id,{status:'completed',content:'Fresh results'},{providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0},undefined,context,'email');
+    const classifier=vi.fn().mockResolvedValue({intent:'detail',target:{kind:'email',selector:'matched'}});
+    const app=express();app.use(express.json());app.use('/briefings',createBriefingsRouter(repo,()=>true,undefined,undefined,classifier));app.use(errorHandler);
+    const input={snapshot:key,question:'Tell me about the interview',consent:true,sources:[{kind:'email',count:1,matches:[0]}],queryContext:{conversationId,email:run.run.id}};
+    const post=(body:object)=>request(app).post('/briefings/resolve').set('Authorization',auth).send(body);
+    const {queryContext,...old}=input;
+    await post(old).expect(409);
+    await post({...input,sources:[{kind:'email',count:2,matches:[1]}]}).expect(409);
+    await post({...input,queryContext:{...queryContext,conversationId:randomUUID()}}).expect(409);
+    await post(input).expect(200);
+    expect(classifier).toHaveBeenCalledExactlyOnceWith(old);
+    classifier.mockImplementationOnce(async()=>{
+      await db.update(briefingPreferences).set({revision:randomUUID(),includeGmail:false}).where(eq(briefingPreferences.userId,owner));
+      return {intent:'detail',target:{kind:'email',selector:'matched'}};
+    });
+    await post(input).expect(409);
   });
   it('commits incremental processing only with the saved snapshot and fences concurrent runs and other mailboxes',async()=>{
     const user=await account(), other=await account();

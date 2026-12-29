@@ -11,6 +11,8 @@ import { validTimezone, validTime, MAX_BRIEFING_TIMES } from '../briefings/sched
 import { CalendarService } from '../integrations/calendar/service';
 import { classifyBriefingFollowup, semanticInput, snapshotKey } from '../briefings/semantic';
 import { classifyDigestMessage } from '../integrations/gmail-digest/digest';
+import { getDatabase } from '../db/client';
+import { getFreshContext } from '../briefings/fresh-context';
 import { GoogleService } from '../integrations/google/service';
 
 export function createBriefingsRouter(repository = new BriefingRepository(), enabled = () => !!jobsConfig(), google: Pick<GoogleService, 'status'> = new GoogleService(), calendar: Pick<CalendarService, 'status'> = new CalendarService(), classify = classifyBriefingFollowup, reader:Pick<GoogleService,'read'> = new GoogleService()) {
@@ -47,16 +49,36 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
     res.json(session.access);
   });
   router.post('/resolve', async (req,res) => {
-    const input=parse(semanticInput,req.body);
-    const session=await repository.sessionSnapshot(userId(req),input.snapshot);
+    const input=parse(semanticInput,req.body),owner=userId(req);
+    const session=await repository.sessionSnapshot(owner,input.snapshot);
     if(!session)throw new HttpError(409,'Briefing session no longer authorized.');
-    const allowed=(kind:string)=>kind==='email'?session.access.gmail:kind==='event'?session.access.calendar:
-      kind==='reminder'||kind==='alarm'?session.access.reminders:kind==='call';
+    const validateQueryContext=async()=>{
+      const authorized=new Set<string>();
+      if(input.queryContext)for(const kind of ['email','event'] as const){
+        const runId=input.queryContext[kind];
+        if(!runId)continue;
+        const row=await getFreshContext(getDatabase(),owner,input.queryContext.conversationId,runId);
+        const context=row?.context;
+        const count=kind==='email'&&context?.kind==='gmail'?context.fresh?.digest.highlights.length:
+          kind==='event'&&context?.kind==='calendar'?context.fresh.events.length:undefined;
+        const declared=input.sources.find(source=>source.kind===kind)?.count??0;
+        if(!row||row.pref.revision!==session.revision||count===undefined||count!==declared)
+          throw new HttpError(409,'Fresh briefing source authorization changed.');
+        authorized.add(kind);
+      }
+      return authorized;
+    };
+    const fresh=await validateQueryContext();
+    const allowed=(kind:string)=>fresh.has(kind)||(kind==='email'?session.access.gmail:kind==='event'?session.access.calendar:
+      kind==='reminder'||kind==='alarm'?session.access.reminders:kind==='call');
     if(input.sources.some(source=>!allowed(source.kind)))throw new HttpError(409,'Briefing source authorization changed.');
-    const result=await classify(input);
-    const current=await repository.sessionSnapshot(userId(req),input.snapshot);
+    // The classifier receives only the original allowlisted question and index descriptors.
+    const {queryContext:_queryContext,...classification}=input;
+    const result=await classify(classification);
+    const current=await repository.sessionSnapshot(owner,input.snapshot);
     if(!current||current.revision!==session.revision||Object.keys(session.access).some(k=>session.access[k as keyof typeof session.access]!==current.access[k as keyof typeof current.access]))
       throw new HttpError(409,'Briefing source authorization changed.');
+    await validateQueryContext();
     res.json(result);
   });
   router.post('/email', async (req,res) => {

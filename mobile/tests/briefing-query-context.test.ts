@@ -1,6 +1,6 @@
 import { expect,it } from 'vitest';
 import type { Briefing, FreshResult } from '../src/api';
-import { applyQueryResult,queryIntent,latestOrdinal,isQueryPage } from '../src/briefing-query-context';
+import { applyQueryResult,queryIntent,latestOrdinal,isQueryPage,bareOrdinalIndex } from '../src/briefing-query-context';
 import { contextualRead,readSelection,priorityTimeline } from '../src/briefing-context';
 import { entityMatch } from '../src/briefing-entity-match';
 const baseline={ localDate:'2031-01-01',generatedAt:'2031-01-01T08:00:00Z',sourceStatus:'available',calendarStatus:'available',emails:[],gmailDigest:{highlights:[{subject:'Old briefing',excerpt:'Old',actionCue:false}]},events:[{id:'old',title:'Old meeting',start:'2031-01-02T09:00:00Z',end:'2031-01-02T10:00:00Z',allDay:false}] } as unknown as Briefing;
@@ -20,6 +20,9 @@ it('recognizes fresh filter, history and page requests separately from local act
  expect(queryIntent('Show emails from recruiter@example.com yesterday')).toBe('email');
  expect(queryIntent('Show Calendar events between 2030-12-01 and 2030-12-03')).toBe('event');
  expect(queryIntent('More events')).toBe('event');
+ expect(bareOrdinalIndex('the second one')).toBe(1);
+ expect(latestOrdinal('read the second','call')).toEqual({kind:'call',index:1});
+ expect(latestOrdinal('read the second')).toBeUndefined();
  expect(isQueryPage('Show me more emails')).toBe(true);
  expect(queryIntent('Schedule that interview')).toBeUndefined();
  expect(queryIntent('What other unread emails do I have')).toBeUndefined();

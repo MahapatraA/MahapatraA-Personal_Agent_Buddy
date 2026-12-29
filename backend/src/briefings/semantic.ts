@@ -11,7 +11,8 @@ const descriptor = z.strictObject({kind:kinds,count:z.number().int().min(0).max(
 export const semanticInput = z.strictObject({
   snapshot:snapshotKey, question:z.string().trim().min(1).max(350), consent:z.literal(true),
   sources:z.array(descriptor).max(5).refine(x=>new Set(x.map(s=>s.kind)).size===x.length),
-  selected:choice.optional()
+  selected:choice.optional(),
+  queryContext:z.strictObject({conversationId:z.uuid(),email:z.uuid().optional(),event:z.uuid().optional()}).refine(q=>!!(q.email||q.event)).optional()
 }).refine(x=>!x.selected||x.sources.some(s=>s.kind===x.selected!.kind&&x.selected!.index<s.count));
 const target = z.strictObject({kind:kinds,selector:z.enum(['selected','previous','matched','number','next','only']),index:z.number().int().min(0).max(99).optional()})
   .refine(x=>x.selector==='number'?x.index!==undefined:x.index===undefined);
