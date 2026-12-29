@@ -34,8 +34,19 @@ class LockedCallPolicyTest {
     assertFalse(LockedCallPolicy.mayConfirm(pending, "Confirm call", 99, true, contact.copy(number = "123456789")))
     assertFalse(LockedCallPolicy.mayConfirm(null, "Confirm call", 99, true, contact))
     assertTrue(LockedCallPolicy.cancels("cancel call"))
-    assertTrue(PublicVoicePolicy.hasScope(4, PublicVoicePolicy.CALL))
-    assertFalse(PublicVoicePolicy.hasScope(3, PublicVoicePolicy.CALL))
-    assertFalse(PublicVoicePolicy.hasScope(12, PublicVoicePolicy.CALL))
+  }
+
+  @Test fun callAndStandaloneAlarmScopesAreIndependent() {
+    val call = PublicVoicePolicy.CALL
+    val reminder = PublicVoicePolicy.REMINDER
+    assertTrue(PublicVoicePolicy.hasScope(call, call))
+    assertFalse(PublicVoicePolicy.hasScope(PublicVoicePolicy.WEB or PublicVoicePolicy.CALENDAR, call))
+    assertFalse(PublicVoicePolicy.hasScope(reminder, call))
+    assertFalse(PublicVoicePolicy.hasScope(call, reminder))
+    assertTrue(PublicVoicePolicy.hasScope(call or reminder, call))
+    assertTrue(PublicVoicePolicy.hasScope(call or reminder, reminder))
+    // Unknown bits must still invalidate the entire grant, even with CALL set.
+    assertFalse(PublicVoicePolicy.hasScope(16 or call, call))
+    assertFalse(PublicVoicePolicy.hasScope(-1, call))
   }
 }
