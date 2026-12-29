@@ -124,7 +124,8 @@ export class CommandRouter {
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean; deviceTimezone?: string; onContext?: (context: GmailResultContext) => void }): Promise<string> {
-    const timeout = AbortSignal.timeout(15000);
+    const broadInbox = command.kind === 'gmail' && (!!command.history || !!command.allHistory || !!command.continuation?.window.aggregate);
+    const timeout = AbortSignal.timeout(broadInbox ? 39_000 : 15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
       return await withAbort(signal, async () => {
@@ -176,9 +177,9 @@ export class CommandRouter {
               if (!window) return 'No further Gmail page is available for that search. Start a fresh inbox request.';
               const summary = await digest.summarize(userId, { ...window, ...(context.focus ? { focus: context.focus } : {}) }, signal);
               signal.throwIfAborted();
-              const result = gmailResultContext(summary, window, context.focus);
+              const result = gmailResultContext(summary, window, context.focus, context.totals);
               if (result) run?.onContext?.(result);
-              return 'Next batch of the same inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
+              return (result?.totals ? 'Combined review across batches: ' + result.totals.scanned + ' messages; ' + Object.entries(result.totals.counts).filter(([, n]) => n > 0).map(([k,n]) => k + ': ' + n).join(', ') + '. ' + (result.totals.matched === undefined ? '' : result.totals.matched + ' matching messages. ') + (result.totals.actionCount ?? 0) + ' possible action requests. ' + (summary.complete ? 'Reached the final page.' : 'More pages may exist.') + ' Counts may overlap if the inbox changed during pagination. Highlights below are from this batch.\n' : '') + 'Next batch of the same inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
                 (context.focus ? formatFocusedDigest(summary, context.focus) : formatDigest(summary)) +
                 (result?.next && run?.onContext ? '\nSay “More emails” to continue this search.' : '');
             }
@@ -189,13 +190,15 @@ export class CommandRouter {
             const timezone = today || command.period === 'yesterday' || command.history ? await commandZone() : 'UTC';
             const latest = (!!command.limit || command.allHistory === true) && !today && !command.withinRecent && !command.period && !command.history;
             const historical = command.history ? historyWindow(command.history, instant, timezone) : undefined;
-            if (command.history && !historical) return 'Choose a valid past or current date range of at most 366 days. Dates use ' + timezone + '. No email was accessed.';
+            if (command.history && !historical) return 'Choose a valid past or current date range since 1970. Dates use ' + timezone + '. No email was accessed.';
             const to = historical?.to ?? (command.period === 'yesterday' ? localDayStart(timezone, instant) : instant);
             const from = historical?.from ?? (latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
               today ? localDayStart(timezone, to) : new Date(+to - (command.period === 'week' ? 7 : 1) * 86400000));
             signal.throwIfAborted();
+            const aggregate = !command.limit && (!!command.history || command.allHistory === true);
             const window = { from, to, unreadOnly: unread,
-              ...(command.limit || latest ? { limit: command.limit ?? 25, ...(latest ? { latest: true } : {}) } : {}),
+              ...(aggregate ? { aggregate: true as const } : {}),
+              ...(command.limit || latest ? { limit: command.limit ?? (aggregate ? 250 : 25), ...(latest ? { latest: true } : {}) } : {}),
               ...(command.history ? { historical: true as const } : command.period === 'week' ? { periodDays: 7 as const } : {}),
               ...(command.filters ? { filters: command.filters } : {}) };
             const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal);

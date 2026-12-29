@@ -19,10 +19,10 @@ function complete() {
 test('a freshly verified APK creates no manually passed rows', () => {
   const record = makeRecord(candidate);
   assert.equal(record.schema, SCHEMA);
-  assert.equal(Object.keys(record.results).length, 28);
+  assert.equal(Object.keys(record.results).length, 32);
   assert.ok(Object.values(record.results).every(row => row.state === 'NOT_RUN'));
   assert.equal(Object.values(record.reviewer).some(Boolean), false);
-  assert.ok(validateRecord(record, expected).length >= 29);
+  assert.ok(validateRecord(record, expected).length >= 33);
 });
 test('complete synthetic record accepted only for matching commit and APK', () => {
   const record = complete();
@@ -62,6 +62,8 @@ test('reject malformed metadata, future date, missing or extra rows, and incompl
   for (const modify of [
     r => { r.candidate.verifiedAt = '2027-01-01T00:00:00Z'; },
     r => { delete r.results['20']; },
+    r => { delete r.results['29']; },
+    r => { r.results['31'].state = 'NOT_RUN'; },
     r => { r.results.fake = { state: 'PASS', note: 'Synthetic extra.' }; },
     r => { r.reviewer.fixtureOnly = false; },
     r => { r.schema = 'unknown'; },

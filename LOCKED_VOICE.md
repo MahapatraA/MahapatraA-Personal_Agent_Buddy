@@ -39,7 +39,7 @@ F9: ready but silent recognition windows are ordinary listening, not failures.
 Transient startup/audio failures use bounded backoff and can use the Android
 on-device fallback; the prior Vosk worker must actually release its microphone
 before a new capture starts. Interrupted command capture invalidates pending
-call/event confirmation. No retry may outlive the original session or consent.
+call/event/alarm confirmation. Repeated command capture failures or an ordinary request failure may return to wake listening only after a successful scoped reset, at most three consecutive abnormal recoveries in the original lease. A failed confirmed action is not retried. No retry may outlive the original session or consent.
 No automatic restart after reboot, process death or removal from recents. Longer wake-only sessions and the existing unlock
 invitation remain available. Device OS restrictions can interrupt microphone
 recognition or playback; use manual voice/text if unavailable.
@@ -72,7 +72,7 @@ has no tool access, regardless of what a transcript requests.
 All tool switches are off unless explicitly selected while unlocked before arming.
 Anyone within microphone range can activate public voice or speak the exact
 confirmation; voice recognition is not speaker authentication. Only enable
-Calendar in an environment where this risk is acceptable. To turn off either
+Calendar in an environment where this risk is acceptable. To turn off a
 scope, stop the session and arm again without it.
 
 - **Locked web search**: the existing `WEB_SEARCH_ENABLED=true` and
@@ -240,3 +240,21 @@ scope, stop the session and arm again without it.
 - Revoke exact alarm permission before confirmation; no event should be sent.
   Revoke after confirmed creation; verify the partial success is reported.
   Stop during provider request; never schedule an alarm from a late reply.
+
+## R3 — Locked standalone alarms (independent of Calendar)
+
+Enable **Locked standalone alarms** while unlocked in Hands-free assistant.
+Grant audible exact-alarm notifications. Calendar write access, Firebase and
+its scheduler are not needed. In the authorized locked voice session, say
+“Hey Buddy, remind me to study in 20 minutes” or “Set an alarm tomorrow at
+10 AM”. Buddy collects missing time details and speaks the exact local-date
+preview; say **confirm alarm** or **cancel alarm**. A plain yes is not approval.
+The preview expires after 90 seconds (or sooner when the lease ends), and
+another utterance or recognition failure invalidates it. Up to three confirmed
+alarms per lease, within 30 days and available device capacity. The scoped
+backend performs deterministic time validation, not an AI or Calendar call;
+the native service registers the exact local alarm only after confirmation.
+Network is needed for the authorized request; once registered, the alarm rings
+without backend or network access where Android permits. Generic lock-screen
+alerts omit the alarm title. Check actual ringing, snooze, permission denial
+and disarm on a physical phone before claiming release readiness.

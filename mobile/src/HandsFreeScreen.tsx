@@ -26,6 +26,7 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
   const [autoRearm, setAutoRearm] = useState(false);
   const [lockedWeb, setLockedWeb] = useState(false);
   const [lockedCalendar, setLockedCalendar] = useState(false);
+  const [lockedReminders, setLockedReminders] = useState(false);
   const [lockedCalls, setLockedCalls] = useState(false);
   const armed = !!wake && (['starting', 'waiting', 'listening', 'detected'].includes(wake.phase) || wake.phase.startsWith('voice-'));
   const [busy, setBusy] = useState(false);
@@ -90,7 +91,7 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
     const sameFocus = () => focused.current && focus === focusGeneration.current;
     const current = () => sameFocus() && AppState.currentState === 'active';
     Alert.alert('Arm Hey Buddy?',
-    publicVoice ? `For up to ${minutes} minutes, Buddy listens locally for Hey Buddy. Say Hey Buddy by itself, or followed immediately by one command. It locally recognizes the complete utterance, discards speech without the wake prefix, and routes the command for general questions, even with the phone locked on compatible devices. Anyone nearby can trigger this mode. General questions and follow-up context are sent to your AI provider. Buddy does not retrieve Calendar data for the model or save a chat. ${lockedWeb ? "Up to 12 public web searches, including automatically recognized current questions, send your query to the configured search and AI providers. " : ""}${lockedCalendar ? "Calendar permission allows anyone nearby to request and verbally confirm up to three new events in your connected calendar, with local alarms. A voice confirmation is not biometric authentication. Event details can be collected over multiple replies (up to two minutes) and must be confirmed after the exact preview. The event name and times are sent to Buddy and Google Calendar. " : ""} ${lockedCalls ? "Locked calls permit anyone nearby to request a call to an exact saved contact and say confirm call. Buddy speaks the contact name and last four digits. Contacts and phone numbers stay on device. This is not voice authentication; normal carrier charges may apply. Wake microphone stops during calls. With Automatically rearm also enabled, it may resume after a verified call ends within the original session; otherwise it stops. " : ""}Please do not say private information. ${autoRearm ? "Say end voice chat to finish and return to wake listening. During a conversation, say stop listening, or tap notification Stop anytime to disarm completely. Each conversation supports up to 12 questions, with up to " + Math.min(120, minutes * 2) + " AI requests across the original session." : "Say end voice chat or tap Stop anytime."} Returning to Buddy, expiry, or unplugging in charging-only mode stops the session. Offline English speech playback and HTTPS are required.` :
+    publicVoice ? `For up to ${minutes} minutes, Buddy listens locally for Hey Buddy. Say Hey Buddy by itself, or followed immediately by one command. It locally recognizes the complete utterance, discards speech without the wake prefix, and routes the command for general questions, even with the phone locked on compatible devices. Anyone nearby can trigger this mode. General questions and follow-up context are sent to your AI provider. Buddy does not retrieve Calendar data for the model or save a chat. ${lockedWeb ? "Up to 12 public web searches, including automatically recognized current questions, send your query to the configured search and AI providers. " : ""}${lockedCalendar ? "Calendar permission allows anyone nearby to request and verbally confirm up to three new events in your connected calendar, with local alarms. A voice confirmation is not biometric authentication. Event details can be collected over multiple replies (up to two minutes) and must be confirmed after the exact preview. The event name and times are sent to Buddy and Google Calendar. " : ""} ${lockedReminders ? "Standalone alarm permission allows up to three explicitly confirmed device alarms within 30 days, without Calendar. Anyone nearby could confirm an alarm; alarm title and time are processed by Buddy. " : ""}${lockedCalls ? "Locked calls permit anyone nearby to request a call to an exact saved contact and say confirm call. Buddy speaks the contact name and last four digits. Contacts and phone numbers stay on device. This is not voice authentication; normal carrier charges may apply. Wake microphone stops during calls. With Automatically rearm also enabled, it may resume after a verified call ends within the original session; otherwise it stops. " : ""}Please do not say private information. ${autoRearm ? "Say end voice chat to finish and return to wake listening. During a conversation, say stop listening, or tap notification Stop anytime to disarm completely. Each conversation supports up to 12 questions, with up to " + Math.min(120, minutes * 2) + " AI requests across the original session." : "Say end voice chat or tap Stop anytime."} Returning to Buddy, expiry, or unplugging in charging-only mode stops the session. Offline English speech playback and HTTPS are required.` :
     `For up to ${minutes} minutes Buddy listens locally for the exact wake phrase, including while locked if supported. Other speech is discarded. A microphone notification stays visible. Anyone nearby can trigger it. ${wake?.extended ? 'An unanswered alert pauses listening for one minute, then listening resumes within the original time limit. ' : ''}Tap the alert and unlock. ${autoVoice ? 'By arming with direct voice enabled, you consent to automatically begin an offline voice conversation after accepting the alert and unlocking. Final transcripts are sent automatically, messages saved, and replies read aloud; the AI provider and playback engine may use network processing. Memory and action proposals start off. Say “rearm Hey Buddy” to resume listening within the original time limit, or stop anytime. ' : 'Voice chat starts only when you choose it. '}Listening ends when you accept the alert, return to Buddy, stop it, or reach the time limit. No automatic background restart. Listening uses power; charging-only mode stops when unplugged.`,
     [{ text: 'Cancel', style: 'cancel' }, { text: 'Arm listening', onPress: () => { if (!current()) return; void run(async () => {
       if (Platform.OS !== 'android') return;
@@ -123,11 +124,18 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
             setNotice('Enable exact alarms, audible Calendar alarm notifications and free an alarm slot in Calendar, or turn off locked Calendar.'); return;
           }
         }
-        const serverScopes = (lockedWeb ? 1 : 0) | (lockedCalendar ? 2 : 0);
+        if (lockedReminders) {
+          const alarms = await eventAlarm.status(owner);
+          if (!current()) return;
+          if (!alarms.supported || !alarms.exact || !alarms.notifications || !alarms.audible || alarms.items.length >= 32) {
+            setNotice('Allow exact alarms and audible alarm notifications, and free an alarm slot, or disable locked standalone alarms.'); return;
+          }
+        }
+        const serverScopes = (lockedWeb ? 1 : 0) | (lockedCalendar ? 2 : 0) | (lockedReminders ? 8 : 0);
         const scopes = serverScopes | (lockedCalls ? 4 : 0);
         const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
         if (serverScopes && !timezone) { setNotice('Device time zone unavailable. Use normal chat.'); return; }
-        const grant = await api.issueLockedVoice(minutes, chargingOnly, autoRearm, serverScopes ? { web: lockedWeb, calendar: lockedCalendar, timezone } : undefined);
+        const grant = await api.issueLockedVoice(minutes, chargingOnly, autoRearm, serverScopes ? { web: lockedWeb, calendar: lockedCalendar, reminders: lockedReminders, timezone } : undefined);
         try {
           if (!current() || !await waitForVoiceWindow(current, () => assistantNative.voiceWindowReady()) || !current()) return;
           didArm = await assistantNative.armPublicVoiceWake(owner, chargingOnly, language, grant, minutes, autoRearm, scopes);
@@ -163,7 +171,7 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
         <Button title={chargingOnly ? 'Charging only (selected)' : 'Charging only'} disabled={busy || chargingOnly} onPress={() => { setChargingOnly(true); setMinutes(15); }} />
         <Button title={!chargingOnly ? 'On battery or charger (selected)' : 'On battery or charger'} disabled={busy || !chargingOnly} onPress={() => { setChargingOnly(false); setMinutes(15); }} />
         {wake.publicVoiceSupported && <>
-          <Button title={publicVoice ? 'Locked public voice: On' : 'Locked public voice: Off'} disabled={busy} onPress={() => { setPublicVoice(value => !value); setAutoVoice(false); setAutoRearm(false); setLockedWeb(false); setLockedCalendar(false); setLockedCalls(false); setMinutes(15); }} />
+          <Button title={publicVoice ? 'Locked public voice: On' : 'Locked public voice: Off'} disabled={busy} onPress={() => { setPublicVoice(value => !value); setAutoVoice(false); setAutoRearm(false); setLockedWeb(false); setLockedCalendar(false); setLockedReminders(false); setLockedCalls(false); setMinutes(15); }} />
           <Text>Optional no-touch questions while locked. Personal tools require unlock unless separately enabled below. Anyone nearby can activate this mode.</Text>
         </>}
         {publicVoice && wake.lockedToolsSupported && <>
@@ -172,6 +180,10 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
           <Button title={lockedCalendar ? 'Locked Calendar and alarms: On' : 'Locked Calendar and alarms: Off'} disabled={busy} onPress={() => setLockedCalendar(v => !v)} />
           <Text>Allows new events and reminders only, after spoken confirmation. Anyone nearby could confirm an event. Requires Calendar write access and audible exact alarms. Email and other personal tools still require unlock.</Text>
           {lockedCalendar && <Text>Event time zone: {Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unavailable'}</Text>}
+        </>}
+        {publicVoice && wake.lockedRemindersSupported && <>
+          <Button title={lockedReminders ? 'Locked standalone alarms: On' : 'Locked standalone alarms: Off'} disabled={busy} onPress={() => setLockedReminders(v => !v)} />
+          <Text>Set a device alarm without Calendar: “Hey Buddy, remind me to study in 20 minutes”, then “confirm alarm”. Anyone nearby could confirm; requires audible exact alarms.</Text>
         </>}
         {publicVoice && wake.lockedCallsSupported && <>
           <Button title={lockedCalls ? 'Locked phone calls: On' : 'Locked phone calls: Off'} disabled={busy} onPress={() => setLockedCalls(v => !v)} />

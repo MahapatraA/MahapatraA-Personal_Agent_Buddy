@@ -5,6 +5,7 @@ import type { Mail } from '../google/client';
 
 export const MAX_DIGEST_PAGES = 5;
 export const MAX_DIGEST_MESSAGES = 25;
+export const MAX_AGGREGATE_MESSAGES = 250;
 export const MAX_DIGEST_HIGHLIGHTS = 10;
 export const digestCategories = ['career', 'action', 'security', 'finance', 'updates', 'other'] as const;
 export type DigestCategory = typeof digestCategories[number];
@@ -52,14 +53,15 @@ const focusMatches = (item: DigestHighlight, focus: GmailFocus) => {
     case 'finance': return item.category !== 'security' && (item.category === 'finance' || /\b(?:invoice|payment|transaction|bank statement|receipt|billing|salary)\b/i.test(text));
   }
 };
-export function buildDigest(scan: InboxScan, from: Date, to: Date, focus?: GmailFocus): GmailDigest {
+export function buildDigest(scan: InboxScan, from: Date, to: Date, focus?: GmailFocus, aggregate = false): GmailDigest {
   const unique = [...new Map(scan.items.map(item => [item.id, item])).values()];
-  const classified = unique.slice(0, MAX_DIGEST_MESSAGES).map(classifyDigestMessage);
+  const limit = aggregate ? MAX_AGGREGATE_MESSAGES : MAX_DIGEST_MESSAGES;
+  const classified = unique.slice(0, limit).map(classifyDigestMessage);
   const counts = Object.fromEntries(digestCategories.map(category => [category, 0])) as Record<DigestCategory, number>;
   for (const item of classified) counts[item.category]++;
   const matched = focus ? classified.filter(item => focusMatches(item, focus)) : classified;
   return { from: from.toISOString(), to: to.toISOString(), scanned: classified.length,
-    complete: scan.complete && unique.length <= MAX_DIGEST_MESSAGES, counts,
+    complete: scan.complete && unique.length <= limit, counts,
     ...(scan.next ? { next: scan.next } : {}), ...(scan.bindingId ? { bindingId: scan.bindingId } : {}),
     actionCount: classified.filter(item => item.actionCue).length, ...(focus ? { matched: matched.length } : {}),
     highlights: matched.sort((a, b) => priority(a) - priority(b)).slice(0, MAX_DIGEST_HIGHLIGHTS) };

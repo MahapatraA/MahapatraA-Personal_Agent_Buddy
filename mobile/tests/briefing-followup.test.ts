@@ -26,7 +26,7 @@ describe('briefing follow-up routing', () => {
     expect(await briefingFollowup(item, 'What is Taj Mahal?', true, f)).toEqual({kind:'ai',text:'Hello'});
     expect(await briefingFollowup(item, 'Tell me more', true, f)).toEqual({kind:'ai',text:'Hello'});
     expect(f.create).toHaveBeenCalledOnce();
-    expect(f.chat).toHaveBeenLastCalledWith({conversationId:'conversation',requestId:'request',message:'Tell me more',useMemory:false,allowActions:false,deviceTimezone:'Asia/Kolkata'});
+    expect(f.chat).toHaveBeenLastCalledWith({conversationId:'conversation',requestId:'request',message:'Tell me more',useMemory:false,allowActions:false,deviceTimezone:'Asia/Kolkata',briefingUnified:true});
     expect(JSON.stringify(f.chat.mock.calls)).not.toContain('Private subject');
   });
   it('does not send after revocation during conversation creation', async () => {
@@ -55,4 +55,13 @@ describe('R2 interactive briefing action mode', () => {
     const f=fixture();f.chat.mockImplementationOnce(async()=>{f.current.mockReturnValue(false);return result;});
     expect(await briefingFollowup(item,'Set an alarm in 30 minutes',false,f,true)).toEqual({kind:'stale'});
   });
+});
+
+it('unifies optional AI, exact proposal scope and memory without sharing the briefing', async () => {
+  const f = fixture();
+  await briefingFollowup(item,'Set an alarm in 30 minutes',false,f,true);
+  expect(await briefingFollowup(item,'What is the Taj Mahal?',true,f,true,true)).toEqual({kind:'ai',text:'Hello'});
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(f.chat).toHaveBeenLastCalledWith({conversationId:'conversation',requestId:'request',message:'What is the Taj Mahal?',useMemory:true,allowActions:true,deviceTimezone:'Asia/Kolkata',briefingUnified:true});
+  expect(JSON.stringify(f.chat.mock.calls)).not.toContain('Private subject');
 });

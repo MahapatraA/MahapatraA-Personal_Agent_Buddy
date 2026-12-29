@@ -123,7 +123,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -286,7 +286,7 @@ export class BuddyApi {
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
-  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; timezone: string }) {
+  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }) {
     if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
     const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(minutes * 60) }),
       '/api/locked-voice/lease', 'POST', tools ? { consent: true, minutes, chargingOnly, autoRearm, tools } : autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });

@@ -20,13 +20,22 @@ export type GmailResultContext = {
   window: Omit<InboxWindow, 'from' | 'to' | 'cursor' | 'expectedBinding'> & { from: string; to: string };
   focus?: GmailFocus;
   next?: InboxCursor;
+  // Aggregate counters only; never persist raw email text or identifiers here.
+  totals?: Pick<GmailDigest, 'scanned' | 'counts' | 'actionCount' | 'matched'>;
   // Only typed events evidenced in the displayed digest; no raw email text.
   events: EventCue[][];
 };
-export function gmailResultContext(digest: GmailDigest, window: InboxWindow, focus?: GmailFocus): GmailResultContext | undefined {
+export function gmailResultContext(digest: GmailDigest, window: InboxWindow, focus?: GmailFocus, preceding?: GmailResultContext['totals']): GmailResultContext | undefined {
   if (!digest.bindingId) return undefined;
   const { from, to, cursor: _cursor, expectedBinding: _binding, ...query } = window;
+  const totals = window.aggregate ? {
+    scanned: digest.scanned + (preceding?.scanned ?? 0),
+    counts: Object.fromEntries(Object.entries(digest.counts).map(([key, n]) => [key, n + (preceding?.counts[key as keyof GmailDigest['counts']] ?? 0)])) as GmailDigest['counts'],
+    actionCount: (digest.actionCount ?? 0) + (preceding?.actionCount ?? 0),
+    ...(focus ? { matched: (digest.matched ?? 0) + (preceding?.matched ?? 0) } : {})
+  } : undefined;
   return { kind: 'gmail', bindingId: digest.bindingId,
+    ...(totals ? { totals } : {}),
     window: { ...query, from: from.toISOString(), to: to.toISOString() },
     ...(focus ? { focus } : {}), ...(digest.next ? { next: digest.next } : {}),
     events: digest.highlights.map(item => item.actions?.flatMap(action =>

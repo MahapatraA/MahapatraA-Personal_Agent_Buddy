@@ -36,7 +36,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const ownerCheck = useRef(isCurrentOwner); ownerCheck.current = isCurrentOwner;
   const aiRef = useRef(false), aiId = useRef<string | undefined>(undefined);
   const [aiEnabled, setAiEnabled] = useState(false);
-  const actionRef = useRef(false), actionId = useRef<string | undefined>(undefined);
+  const actionRef = useRef(false);
+  const memoryRef = useRef(false), systemSpeech = useRef(false);
+  const [memoryEnabled, setMemoryEnabled] = useState(false);
   const [actionMode, setActionMode] = useState(false);
   const resumeAfterReview = useRef(false);
   const [proposal, setProposal] = useState<Approval | null>(null);
@@ -62,7 +64,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     generation.current++; clearTimeout(alarmPoll.current);
     if (alarm) alarmConsumed.current = alarm.id;
     if (invite) consumedInvite.current = invite;
-    talkingRef.current = null; aiRef.current = false; aiId.current = undefined; actionRef.current = false; actionId.current = undefined; setActionMode(false); setProposal(null); resumeAfterReview.current = false;
+    talkingRef.current = null; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false;
     if (conversation.snapshot().phase !== 'inactive') conversation.end();
     else void voice.cancelBriefing();
     setWaitingAlarm(false); setInvitation(null); setTalking(null); setQuestion(''); setAiEnabled(false); setAnswer('');
@@ -132,13 +134,13 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   }, [api, owner, invite, alarm?.id]));
   const startVoice = (item: Briefing, interactive = false) => {
     if (!foreground() || voice.snapshot().phase !== 'idle' || conversation.snapshot().phase !== 'inactive') return;
-    if (talkingRef.current !== item) { aiRef.current = false; aiId.current = undefined; actionRef.current = false; actionId.current = undefined; setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
+    if (talkingRef.current !== item) { aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
     talkingRef.current = item;
     setInvitation(null); setTalking(item); setQuestion('');
-    if (interactive) conversation.start(false, briefingNarration(item));
+    if (interactive) { systemSpeech.current = false; conversation.start(false, briefingNarration(item)); }
     else void voice.speak(briefingNarration(item), 'briefing');
   };
-  const askVoice = () => { if (talkingRef.current && foreground()) conversation.start(); };
+  const askVoice = () => { if (talkingRef.current && foreground()) { systemSpeech.current = false; conversation.start(); } };
   const askWithSystemSpeech = () => {
     const item = talkingRef.current;
     const stamp = generation.current;
@@ -146,8 +148,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     Alert.alert('Use system speech for this briefing?', 'Your Android speech provider may process microphone audio online. Buddy uses only your final questions in this open briefing. This does not authorize AI follow-ups, actions or background listening.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Continue', onPress: () => {
-        if (foreground() && talkingRef.current === item && stamp === generation.current)
-          conversation.start(true);
+        if (foreground() && talkingRef.current === item && stamp === generation.current) {
+          systemSpeech.current = true; conversation.start(true);
+        }
       } }
     ]);
   };
@@ -155,15 +158,15 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     const item = talkingRef.current;
     if (!item || !foreground() || (voiced && conversation.snapshot().phase !== 'processing') || proposal) return null;
     const stamp = generation.current;
-    const actionModeForTurn = actionRef.current;
+    const actionModeForTurn = actionRef.current, aiForTurn = aiRef.current, memoryForTurn = memoryRef.current;
     const current = () => foreground() && stamp === generation.current && talkingRef.current === item &&
-      actionRef.current === actionModeForTurn && (!voiced || conversation.snapshot().phase === 'processing');
-    const reply = await briefingFollowup(item, text, aiRef.current, {
-      current, conversationId: () => actionModeForTurn ? actionId.current : aiId.current,
-      create: () => api.createConversation(actionModeForTurn ? 'Briefing actions' : 'Briefing follow-up'),
-      remember: id => { if (actionModeForTurn) actionId.current = id; else aiId.current = id; }, chat: input => api.chat(input),
+      actionRef.current === actionModeForTurn && aiRef.current === aiForTurn && memoryRef.current === memoryForTurn && (!voiced || conversation.snapshot().phase === 'processing');
+    const reply = await briefingFollowup(item, text, aiForTurn, {
+      current, conversationId: () => aiId.current,
+      create: () => api.createConversation('Briefing follow-up'),
+      remember: id => { aiId.current = id; }, chat: input => api.chat(input),
       requestId: () => Crypto.randomUUID(), timezone: deviceTimezone
-    }, actionModeForTurn);
+    }, actionModeForTurn, memoryForTurn);
     if (!current() || reply.kind === 'stale') return null;
     if (reply.kind === 'stop') { stopVoice(); return null; }
     if (reply.kind === 'local') { setQuestion(''); return reply.text; }
@@ -204,11 +207,11 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   sendRef.current = text => followup(text, true);
   const enableActions = () => {
     const stamp = generation.current, item = talkingRef.current;
-    Alert.alert('Enable briefing action proposals?', 'In this open briefing, spoken or typed action requests can propose Calendar events or local Buddy alarms. No email content, briefing data or general AI tools are sent in this mode. Every action must be reviewed and approved by you on this screen. If you were talking, listening resumes after the decision. Say “end briefing” to stop.', [
+    Alert.alert('Enable briefing action proposals?', 'In this open briefing, spoken or typed action requests can propose Calendar events or local Buddy alarms. The briefing itself is not attached to AI requests. General AI questions require separate consent. Every action must be reviewed and approved by you on this screen. If you were talking, listening resumes after the decision. Say “end briefing” to stop.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Enable', onPress: () => {
         if (foreground() && stamp === generation.current && item === talkingRef.current && conversation.snapshot().phase === 'inactive') {
-          actionRef.current = true; actionId.current = undefined; setActionMode(true);
+          actionRef.current = true; setActionMode(true);
         }
       }}
     ]);
@@ -227,7 +230,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         setProposal(null); setAnswer(outcome.notice);
         const resume = resumeAfterReview.current; resumeAfterReview.current = false;
         if (voice.snapshot().phase === 'idle') {
-          if (resume) conversation.start(false, outcome.notice);
+          if (resume) conversation.start(systemSpeech.current, outcome.notice);
           else void voice.speak(outcome.notice, 'briefing');
         }
       }) }
@@ -235,7 +238,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   };
   const enableAI = () => {
     const stamp = generation.current, item = talkingRef.current;
-    Alert.alert('Enable AI follow-ups for this briefing?', 'Other spoken questions will be sent as chat messages to your configured AI provider. The briefing itself is not attached. Memory and actions remain off for general AI questions. You can pause or end the session at any time. Sent requests may finish after you stop.', [
+    Alert.alert('Enable AI follow-ups for this briefing?', 'Other spoken questions will be sent as chat messages to your configured AI provider. The briefing itself is not attached. Saved memory is off unless separately enabled. Calendar and alarm proposals require separate consent and exact review; no other AI actions are allowed. You can pause or end the session at any time. Sent requests may finish after you stop.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Enable', onPress: () => {
         if (foreground() && stamp === generation.current && item === talkingRef.current && conversation.snapshot().phase === 'inactive') {
@@ -245,7 +248,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     ]);
   };
   const reviewChat = (draft: string) => {
-    const id = actionRef.current ? actionId.current : aiId.current;
+    const id = aiId.current;
     stopVoice();
     const stamp = generation.current;
     void action(() => openChat(draft, id, () => foreground() && stamp === generation.current));
@@ -342,24 +345,35 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         <Button title="Continue voice conversation" onPress={askVoice} />
         {Platform.OS === 'android' && <Button title="Continue with system speech" onPress={askWithSystemSpeech} />}
         <Button title={actionMode ? 'Disable action proposals' : 'Enable Calendar and alarm proposals'} onPress={() => {
-          if (actionMode) { actionRef.current = false; actionId.current = undefined; setActionMode(false); } else enableActions();
+          if (actionMode) { actionRef.current = false; setActionMode(false); } else enableActions();
         }} />
-        {actionMode && <Text>Action mode: state the event or alarm and time. Buddy asks for missing details, then shows an approval. General AI questions are paused until you turn this off.</Text>}
-        {!actionMode && <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
-          if (aiEnabled) { aiRef.current = false; setAiEnabled(false); } else enableAI();
+        {actionMode && <Text>Action mode: state the event or alarm and time. Buddy asks for missing details, then shows an approval. Enable AI follow-ups as well to ask general questions in the same conversation.</Text>}
+        <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
+          if (aiEnabled) { aiRef.current = false; memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; setAiEnabled(false); } else enableAI();
+        }} />
+        {aiEnabled && <Button title={memoryEnabled ? 'Saved memory: On' : 'Saved memory: Off'} disabled={busy} onPress={() => {
+          if (memoryEnabled) { memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; return; }
+          const stamp = generation.current;
+          Alert.alert('Use saved memory for AI questions?', 'Relevant saved memories may be sent to your configured AI provider with your question. No new memories are written. Turning this off starts a fresh follow-up conversation.', [
+            { text: 'Cancel', style: 'cancel' }, { text: 'Enable', onPress: () => {
+              if (foreground() && stamp === generation.current && aiRef.current && conversation.snapshot().phase === 'inactive') {
+                memoryRef.current = true; setMemoryEnabled(true);
+              }
+            }}
+          ]);
         }} />}
         <TextInput accessibilityLabel="Follow-up question" placeholder="Or type a follow-up question" value={question} maxLength={4000} onChangeText={setQuestion} />
         <Button title="Ask Buddy" disabled={!question.trim() || busy} onPress={() => {
           const topic = briefingTopic(question);
           if (isBriefingStop(question)) stopVoice();
           else if (topic) { setQuestion(''); void voice.speak(briefingNarration(talking, topic), 'briefing'); }
-          else if (actionMode) void action(async () => {
+          else if (actionMode || aiEnabled) void action(async () => {
             const response = await followup(question.trim(), false);
             if (response && foreground() && voice.snapshot().phase === 'idle') void voice.speak(response, 'briefing');
           });
           else reviewChat(question.trim());
         }} />
-        {!actionMode && aiId.current && <Button title="Open AI follow-up chat" onPress={() => reviewChat('')} />}
+        {aiId.current && <Button title="Open AI follow-up chat" onPress={() => reviewChat('')} />}
       </> : !proposal && <>
         {voiceState.phase === 'listening' && <Button title="Finish question" onPress={() => voice.stopDictation()} />}
         {conversationState.phase === 'speaking' && <Button title="Skip to question" onPress={() => void conversation.interrupt()} />}

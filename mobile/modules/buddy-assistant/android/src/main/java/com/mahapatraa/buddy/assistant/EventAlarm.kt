@@ -172,6 +172,17 @@ internal object EventAlarm {
     require(!eventId.startsWith(STANDALONE_ALARM_PREFIX))
     addAuthorized(c, owner, eventId, start, at)
   }
+  fun addStandaloneFromVoice(c: Context, owner: String, wakeToken: String, id: String, label: String, at: Long) {
+    val session = HandsFreeWake.session
+    check(session != null && session.owner == owner && session.token == wakeToken &&
+      android.os.SystemClock.elapsedRealtime() < session.until &&
+      PublicVoicePolicy.hasScope(session.publicVoice?.scopes ?: 0, PublicVoicePolicy.REMINDER) && voiceReady(c, owner))
+    require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
+    require(validStandaloneAlarm(label, at, System.currentTimeMillis()))
+    val key = STANDALONE_ALARM_PREFIX + id
+    addAuthorized(c, owner, key, at, at, label)
+    check(entries(c).any { it.eventId == key && it.label == label && it.at == at && it.scheduled })
+  }
   private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long, label: String? = null): Map<String, Any> {
     require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
     if (prefs(c).getString("owner", null) != owner) clear(c) else restore(c)

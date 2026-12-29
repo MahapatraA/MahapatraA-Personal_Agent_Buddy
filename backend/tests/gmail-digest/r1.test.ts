@@ -38,13 +38,15 @@ describe('R1 historical, account-bound and cross-tool context', () => {
   });
   it('rejects invalid dates, injection, inverted or excessive history; uses local-day boundaries', () => {
     for (const text of ['Show my emails from 2030-02-30 to 2030-03-01', 'Show my emails from 2030-12-02 to 2030-12-01',
-      'Show my emails from last 999 days', 'Show my emails since 2030-12-01 OR in:trash', 'Show today’s emails since 2030-12-01'])
+      'Show my emails from last 99999 days', 'Show my emails since 2030-12-01 OR in:trash', 'Show today’s emails since 2030-12-01'])
       expect(planRequest(text).kind).toBe('clarify');
     const w = historyWindow({ start: '2030-12-01', end: '2030-12-31' }, now, 'Asia/Kolkata')!;
     expect(w.from.toISOString()).toBe('2030-11-30T18:30:00.000Z');
     expect(w.to.toISOString()).toBe('2030-12-31T18:30:00.000Z');
     expect(inboxQuery({ ...w, historical: true })).toContain('after:' + +w.from/1000);
     expect(historyWindow({ start: '2031-01-03' }, now, 'Asia/Kolkata')).toBeNull();
+    expect(historyWindow({ start: '2020-01-01', end: '2030-01-01' }, now, 'Asia/Kolkata')).not.toBeNull();
+    expect(planRequest('Show my emails from last 999 days')).toMatchObject({ kind: 'single', command: { history: { days: 999 } } });
     const dst = historyWindow({ start: '2030-03-10', end: '2030-03-10' }, now, 'America/New_York')!;
     expect(+dst.to - +dst.from).toBe(23 * 3600000);
   });
@@ -98,5 +100,33 @@ describe('R1 historical, account-bound and cross-tool context', () => {
       .toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('2031-01-03 at 10 am') } });
     expect(planWithContext(request, [], now).kind).toBe('clarify');
     expect(planWithContext(request, [turn(previous.content, 'gmail', { toolContext: makeResult(2) })], now)).toMatchObject({ kind: 'clarify', content: expect.stringContaining('Several') });
+  });
+});
+
+describe('R3 consolidated historical inbox scan', () => {
+  it('automatically combines multiple pages beyond 25, keeping the legacy digest bound', async () => {
+    const search = vi.fn().mockImplementation(async (_q, token) => {
+      const page = Number(token ?? 0);
+      return {items:Array.from({length:25},(_, i)=>mail(String(page*25+i))),nextPageToken:page===2?null:String(page+1)};
+    });
+    const w = {...window, historical:true as const, aggregate:true as const, from:new Date('2020-01-01')};
+    const scan = await scanInboxPages(search,w,new AbortController().signal);
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(scan.complete).toBe(true);
+    expect(buildDigest(scan,w.from,w.to,'interview',true)).toMatchObject({scanned:75,complete:true,matched:75,counts:{career:75}});
+    expect(buildDigest(scan,w.from,w.to).scanned).toBe(25);
+  });
+  it('retains cumulative counts only across continuation and flags incomplete scans', async () => {
+    const w = {...window,aggregate:true as const,limit:2};
+    const search = vi.fn().mockResolvedValue({items:[mail('1'),mail('2'),mail('3')],nextPageToken:null});
+    const signal = new AbortController().signal;
+    const scan = await scanInboxPages(search,w,signal);
+    const a = gmailResultContext(buildDigest({...scan,bindingId},from,now,'interview',true),w,'interview')!;
+    expect(a.next).toEqual({pageToken:null,skip:2});
+    const next = await scanInboxPages(search,{...w,cursor:a.next},signal);
+    const b = gmailResultContext(buildDigest({...next,bindingId},from,now,'interview',true),w,'interview',a.totals)!;
+    expect(b.totals).toMatchObject({scanned:3,matched:3,counts:{career:3}});
+    expect(next.complete).toBe(true);
+    expect(JSON.stringify(b)).not.toContain('Interview invitation');
   });
 });

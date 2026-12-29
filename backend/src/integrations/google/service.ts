@@ -118,7 +118,7 @@ export class GoogleService {
     return { client, token: token.access, bindingId: token.bindingId };
   }
   async scanInbox(userId: string, window: InboxWindow, parent?: AbortSignal, beforePage?: () => Promise<boolean>) {
-    const deadline = AbortSignal.timeout(12000);
+    const deadline = AbortSignal.timeout(window.aggregate ? 32_000 : 12000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (beforePage && !await beforePage()) throw new Error('Digest authorization invalidated');
     signal.throwIfAborted();
@@ -127,7 +127,7 @@ export class GoogleService {
       const [current] = await this.database().select({ bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
       return current?.bindingId === bindingId && (!beforePage || await beforePage());
     };
-    const result = await scanInboxPages((query, cursor, requestSignal) => client.search(token, query, cursor, requestSignal), window, signal, authorized);
+    const result = await scanInboxPages((query, cursor, requestSignal, pageSize) => client.search(token, query, cursor, requestSignal, pageSize), window, signal, authorized);
     parent?.throwIfAborted();
     if (!await authorized()) throw new HttpError(409, 'Gmail authorization changed during the request.');
     return { ...result, bindingId };

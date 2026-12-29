@@ -14,7 +14,7 @@ const connectionId = '10000000-0000-4000-8000-000000000001';
 const initial = Date.parse('2026-12-28T10:00:00Z');
 const command = 'Buddy, I have an interview tomorrow at ten am remind me before fifteen minutes';
 const zone = 'Asia/Kolkata';
-function fixture(calendar = true, web = true) {
+function fixture(calendar = true, web = true, reminders = false) {
   let now = initial;
   const previewVoice = vi.fn<CalendarService['previewVoice']>().mockImplementation(async (_owner, text, timezone, date) => parseLockedEvent(text, date, timezone, connectionId));
   const createVoice = vi.fn<CalendarService['createVoice']>().mockImplementation(async (_owner, _req, _event, auth) => {
@@ -25,7 +25,7 @@ function fixture(calendar = true, web = true) {
   const generate = vi.fn().mockResolvedValue({ content: 'Ordinary answer.', toolCalls: [] });
   const active = vi.fn().mockResolvedValue(true);
   const service = new LockedVoiceService(() => ({ generate }), active, () => now, { previewVoice, createVoice }, { answer: webAnswer });
-  const token = service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar, web, timezone: zone } }).token;
+  const token = service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar, web, reminders, timezone: zone } }).token;
   return { service, token, previewVoice, createVoice, webAnswer, generate, active,
     ask: (text: string) => service.answerResult(token, text), advance: (ms: number) => { now += ms; } };
 }
@@ -252,4 +252,39 @@ it('F5 previews natural weekday/time/reminder slots and creates an alarm only af
   const mixed = fixture();
   expect((await mixed.ask('Schedule interview next Friday at noon remind me half an hour before and send email')).confirmationRequired).toBeUndefined();
   expect(mixed.previewVoice).not.toHaveBeenCalled();
+});
+
+describe('R3 locked standalone alarms', () => {
+  it('requires its own scope and exact single-use confirmation, with no AI or Calendar call', async () => {
+    const denied = fixture(true, false);
+    expect((await denied.ask('Remind me to study in 20 minutes')).reply).toContain('unlock');
+    const f = fixture(false, false, true);
+    expect(await f.ask('Remind me to study')).toMatchObject({reply: expect.stringContaining('When should')});
+    const preview = await f.ask('In 20 minutes');
+    expect(preview).toMatchObject({ reminderConfirmationRequired: true, reply: expect.stringContaining('Asia/Kolkata') });
+    const result = await f.ask('Confirm alarm');
+    expect(result).toEqual({reply:'Alarm confirmed.',standaloneAlarm:{id:expect.any(String),title:'study',at:initial+20*60000}});
+    expect((await f.ask('Confirm reminder')).standaloneAlarm).toBeUndefined();
+    expect(f.previewVoice).not.toHaveBeenCalled(); expect(f.createVoice).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled();
+  });
+  it.each(['yes', 'cancel alarm', 'confirm event', 'reset', 'discard', 'expire'])('invalidates the preview on %s', async interruption => {
+    const f = fixture(false, false, true);
+    expect((await f.ask('Set an alarm in 30 minutes')).reminderConfirmationRequired).toBe(true);
+    if (interruption === 'expire') f.advance(90_001);
+    else if (interruption === 'reset') await f.service.resetConversation(f.token);
+    else if (interruption === 'discard') {
+      expect((await f.service.answerResult(f.token, 'confirm alarm', true)).standaloneAlarm).toBeUndefined();
+    } else await f.ask(interruption);
+    expect((await f.ask('confirm alarm')).standaloneAlarm).toBeUndefined();
+    expect(f.createVoice).not.toHaveBeenCalled();
+  });
+  it('limits and rejects out-of-window alarms', async () => {
+    const f = fixture(false, false, true);
+    expect((await f.ask('Set alarm in 1000 hours')).standaloneAlarm).toBeUndefined();
+    for (let i=0; i<3; i++) {
+      expect((await f.ask('Set an alarm in 30 minutes')).reminderConfirmationRequired).toBe(true);
+      expect((await f.ask('Confirm alarm')).standaloneAlarm).toBeDefined();
+    }
+    expect((await f.ask('Set an alarm in 30 minutes')).reply).toContain('limit');
+  });
 });

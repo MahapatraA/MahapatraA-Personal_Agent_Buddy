@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const RECORD = resolve(ROOT, '.tmp/buddy-device-acceptance.json');
-export const SCHEMA = 'buddy-m32.7-v1';
+export const SCHEMA = 'buddy-r3-v1';
 export const FEATURES = ['gmail', 'web', 'push', 'briefing', 'calendar', 'jobs', 'voice', 'lockedVoice', 'lockedCalls', 'callerId'];
 // null group = required for every release candidate.
 export const CASES = [
@@ -40,6 +40,10 @@ export const CASES = [
   ['26', null, 'Production signing identity, clean upgrade and maintainer review of privacy/configuration'],
   ['27', 'lockedVoice+calendar', 'Locked single-utterance Calendar preview and voice confirmation; actual local alarm; denial/cancel causes no write'],
   ['28', 'lockedVoice+web', 'Locked single-utterance web search, scoped sources and disabled-tool rejection'],
+  ['29', 'lockedVoice', 'Locked standalone alarms without Calendar: draft, exact confirmation, ringing after network loss, snooze/dismiss, cancel and permission denial'],
+  ['30', 'gmail', 'Historical range longer than one year and consolidated inbox scan over 25 messages, accurate partial continuation and account binding'],
+  ['31', 'briefing', 'Same answered briefing conversation: private local topics, optional AI, optional memory and reviewed Calendar/standalone alarm proposals; resume speaking after approval'],
+  ['32', 'lockedVoice', 'Repeated native mic interruption and bounded recovery within original consent; no replayed action or unexpected rearm after disarm'], 
 ];
 const sha40 = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const sha64 = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -116,7 +120,7 @@ async function main(argv) {
   try { record = JSON.parse(readFileSync(RECORD, 'utf8')); } catch { throw Error('No valid local evidence record. Run installed APK preflight with --record first.'); }
   const errors = validateRecord(record, expected);
   if (errors.length) throw Error(errors.join('\n'));
-  console.log('PASS: local M32.7 acceptance checklist matches this checkout and APK. Maintainer observations are not independently verified.');
+  console.log('PASS: local R3 acceptance checklist matches this checkout and APK. Maintainer observations are not independently verified.');
   console.log('One device only. No stable release, publication, or default-dialer activation is authorized by this check.');
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

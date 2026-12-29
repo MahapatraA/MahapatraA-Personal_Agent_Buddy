@@ -34,10 +34,10 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true);
     if (started.replayed) return started;
     let plan = started.plan ?? planRequest(input.message);
     const originalPlan = plan;
@@ -58,7 +58,7 @@ export class ChatService {
     let finish: FinishRun;
     let toolContext: GmailResultContext | undefined;
     try {
-      if (!input.briefingActionOnly) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
+      if (!input.briefingActionOnly && !input.briefingUnified) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
       // Existing local, context and explicit search decisions win. A second,
@@ -92,7 +92,7 @@ export class ChatService {
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);
-        const proposalTools = input.allowActions ? ['memory_store', ...(jobsConfig() ? ['schedule_reminder'] : [])] : [];
+        const proposalTools = input.allowActions && !input.briefingUnified && !input.briefingActionOnly ? ['memory_store', ...(jobsConfig() ? ['schedule_reminder'] : [])] : [];
         const agent = new AgentOrchestrator(this.providerFactory(), createBuiltinRegistry(), emit, (call, payload, ctx) => {
           ctx.signal.throwIfAborted();
           return approvals.propose(ctx.userId, ctx.runId, call.id, call.name, payload);
