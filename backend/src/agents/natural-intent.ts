@@ -54,7 +54,8 @@ function gmail(text: string): LocalCommand | null {
   // A count plus an explicit 24-hour/unread filter requires a narrower query
   // than the existing all-date count adapter supports. Ask instead of widening.
   if (limit && !today && (unread || /24 hours/.test(after))) return null;
-  return { kind: 'gmail', scope: today ? unread ? 'unreadToday' : 'today' : unread ? 'unread' : 'recent', ...(limit ? { limit } : {}) };
+  const allHistory = /\ball\b/.test(before) && !today && !after && !limit && !/\b(?:recent|latest|new|most recent)\b/.test(before);
+  return { kind: 'gmail', scope: today ? unread ? 'unreadToday' : 'today' : unread ? 'unread' : 'recent', ...(limit ? { limit } : {}), ...(allHistory ? { allHistory: true } : {}) };
 }
 
 export function naturalReadIntent(text: string): LocalCommand | null {
@@ -98,7 +99,7 @@ export function unsupportedReadIntent(text: string): string | null {
   // Keep general educational questions in chat; mark private/specific tool
   // requests as clarifications so they are not fed into the ordinary LLM.
   if (/\b(?:my|the|today'?s|unread|recent|latest|all)\b.*\b(?:gmail|gmails|emails?|inbox|mails?)\b|\b(?:summari[sz]e|summeri[sz]e|sum up|recap|catch me up on)\s+(?:gmail|gmails|emails?|inbox)\b/i.test(text))
-    return 'Which inbox messages should I summarize? Try today, yesterday, the last seven days, unread, the latest 1–25 emails, a sender’s full email address, a subject phrase, or emails needing a reply. I haven’t accessed your email.';
+    return 'Which inbox messages should I summarize? Try today, yesterday, a date range (YYYY-MM-DD to YYYY-MM-DD), the last 1–366 days, unread, all inbox dates, the latest 1–25 emails, a sender’s full email address, a subject phrase, or emails needing a reply. I haven’t accessed your email.';
   if (/\bmy\s+(?:calendar|schedule|agenda|meetings|appointments|events)\b|\b(?:calendar|schedule|agenda|meetings|appointments|events)\b.*\bthis week$/i.test(text))
     return 'Which calendar window would you like: today, tomorrow or the next seven days? No events were read.';
   if (/^(?:find|search|look for|show|give me|list|help me find|I(?:'m| am) looking for)\b.*\b(?:jobs?|openings?|vacancies|positions|roles)\b/i.test(text))

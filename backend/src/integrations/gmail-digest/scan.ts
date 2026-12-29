@@ -2,7 +2,8 @@ import { matchesHeaders, validFilters, type GmailFilters } from './filters';
 import type { GoogleClient } from '../google/client';
 import { MAX_DIGEST_MESSAGES, MAX_DIGEST_PAGES, type InboxScan } from './digest';
 
-export type InboxWindow = { from: Date; to: Date; unreadOnly?: boolean; limit?: number; latest?: boolean; filters?: GmailFilters; periodDays?: 7 };
+export type InboxCursor = { pageToken: string | null; skip: number };
+export type InboxWindow = { from: Date; to: Date; unreadOnly?: boolean; limit?: number; latest?: boolean; filters?: GmailFilters; periodDays?: 7; historical?: true; cursor?: InboxCursor; expectedBinding?: string };
 type SearchPage = (query: string, pageToken?: string, signal?: AbortSignal) => ReturnType<GoogleClient['search']>;
 export function inboxQuery(window: InboxWindow): string {
   const filters = window.filters ?? {};
@@ -14,7 +15,7 @@ export function inboxQuery(window: InboxWindow): string {
     if (!Number.isSafeInteger(window.limit) || window.limit! < 1 || window.limit! > MAX_DIGEST_MESSAGES || !Number.isSafeInteger(to) || to <= 0) throw new Error('Invalid latest inbox request');
     return 'in:inbox ' + (window.unreadOnly ? 'is:unread ' : '') + 'before:' + to + suffix;
   }
-  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to - from > (window.periodDays === 7 ? 7 * 24 : 26) * 3600)
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to - from > (window.historical ? 367 * 24 : window.periodDays === 7 ? 7 * 24 : 26) * 3600)
     throw new Error('Invalid inbox window');
   return 'in:inbox ' + (window.unreadOnly ? 'is:unread ' : '') + 'after:' + from + ' before:' + to + suffix;
 }
@@ -26,7 +27,11 @@ export async function scanInboxPages(search: SearchPage, window: InboxWindow, si
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DIGEST_MESSAGES) throw new Error('Invalid digest limit');
   const items = new Map<string, InboxScan['items'][number]>();
   const seen = new Set<string>();
-  let pageToken: string | undefined;
+  let pageToken = window.cursor?.pageToken ?? undefined;
+  let skip = window.cursor?.skip ?? 0;
+  if (!Number.isInteger(skip) || skip < 0 || skip > 4 || (pageToken && pageToken.length > 2048)) throw new Error('Invalid inbox continuation');
+  if (pageToken) seen.add(pageToken);
+  const partial = (cursor?: InboxCursor): InboxScan => ({ items: [...items.values()], complete: false, ...(cursor ? { next: cursor } : {}) });
   let pages = 0;
   for (let page = 0; page < MAX_DIGEST_PAGES; page++) {
     if (beforePage && !await beforePage()) throw new Error('Digest authorization invalidated');
@@ -35,21 +40,24 @@ export async function scanInboxPages(search: SearchPage, window: InboxWindow, si
       const result = await search(query, pageToken, signal);
       signal.throwIfAborted();
       pages++;
-      for (const mail of result.items) {
+      for (let index = skip; index < result.items.length; index++) {
+        const mail = result.items[index];
         if (!matchesHeaders(mail, window.filters ?? {})) continue;
         const { id, subject, snippet } = mail;
         if (items.has(id)) continue;
-        if (items.size >= limit) return { items: [...items.values()], complete: false };
+        if (items.size >= limit) return partial({ pageToken: pageToken ?? null, skip: index });
         items.set(id, { id, subject, snippet });
       }
       if (!result.nextPageToken) return { items: [...items.values()], complete: true };
-      if (seen.has(result.nextPageToken) || items.size >= limit) break;
+      if (seen.has(result.nextPageToken)) return partial(); // invalid/cyclic pagination
+      if (items.size >= limit) return partial({ pageToken: result.nextPageToken, skip: 0 });
       seen.add(result.nextPageToken);
       pageToken = result.nextPageToken;
+      skip = 0;
     } catch (error) {
       if (!pages) throw error;
-      break; // Preserve a bounded partial result; never label it as an empty full scan.
+      return partial({ pageToken: pageToken ?? null, skip }); // retry the unavailable page
     }
   }
-  return { items: [...items.values()], complete: false };
+  return partial({ pageToken: pageToken ?? null, skip });
 }

@@ -1,15 +1,16 @@
+import { randomUUID } from 'node:crypto';
+import { exactSender } from '../gmail-digest/filters';
 import { scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
 import { disableBriefingSource } from '../../briefings/repository';
-import { and, eq, gt, isNull, lte } from 'drizzle-orm';
+import { and, eq, gt, isNull, lte, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { googleConnections, googleOAuthAttempts, users } from '../../db/schema';
+import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, googleConnections, googleOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
 import { GoogleClient } from './client';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Google connection attempt. Start again.');
-const notConnected = () => new HttpError(409, 'Connect Google first.');
 const context = (userId: string, field: string) => 'buddy:google:v1:' + userId + ':' + field;
 async function lockUser(tx: Transaction, userId: string) {
   const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
@@ -23,10 +24,17 @@ export class GoogleService {
     private readonly enabled: () => boolean = () => googleConfig() !== null) {}
   async status(userId: string) {
     if (!this.enabled()) return { configured: false, connected: false, email: null };
-    const [connection] = await this.database().select({ email: googleConnections.email }).from(googleConnections).where(eq(googleConnections.userId, userId));
-    return { configured: true, connected: !!connection, email: connection?.email ?? null };
+    const [connection] = await this.database().select({ email: googleConnections.email, bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+    return { configured: true, connected: !!connection?.bindingId, email: connection?.email ?? null, ...(connection && !connection.bindingId ? { reconnectRequired: true } : {}) };
   }
-  async start(userId: string) {
+  async currentBinding(userId: string) {
+    if (!this.enabled()) return null;
+    const [connection] = await this.database().select({ bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+    return connection?.bindingId ?? null;
+  }
+  async start(userId: string, intendedEmail: string) {
+    if (!exactSender(intendedEmail)) throw new HttpError(400, 'Enter the exact secondary Google account email.');
+    intendedEmail = intendedEmail.toLowerCase();
     const cfg = this.configuration();
     const state = secret(), verifier = secret();
     await this.database().transaction(async tx => {
@@ -34,10 +42,10 @@ export class GoogleService {
       const [connected] = await tx.select({ id: googleConnections.userId }).from(googleConnections).where(eq(googleConnections.userId, userId));
       if (connected) throw new HttpError(409, 'Disconnect the existing Google account first.');
       await tx.delete(googleOAuthAttempts).where(lte(googleOAuthAttempts.expiresAt, new Date()));
-      const values = { userId, stateHash: hash(state), verifier: encrypt(cfg.key, verifier, context(userId, 'verifier')), expiresAt: expiry(), code: null, proofHash: null };
+      const values = { userId, intendedEmail, stateHash: hash(state), verifier: encrypt(cfg.key, verifier, context(userId, 'verifier')), expiresAt: expiry(), code: null, proofHash: null };
       await tx.insert(googleOAuthAttempts).values(values).onConflictDoUpdate({ target: googleOAuthAttempts.userId, set: values });
     });
-    return { authorizationUrl: this.clientFactory(cfg).authorizationUrl(state, verifier) };
+    return { authorizationUrl: this.clientFactory(cfg).authorizationUrl(state, verifier, intendedEmail) };
   }
   async callback(state: string, code: string) {
     const cfg = this.configuration(), db = this.database();
@@ -58,13 +66,16 @@ export class GoogleService {
       await lockUser(tx, userId);
       const [attempt] = await tx.delete(googleOAuthAttempts).where(and(eq(googleOAuthAttempts.userId, userId),
         eq(googleOAuthAttempts.proofHash, hash(proof)), gt(googleOAuthAttempts.expiresAt, new Date()))).returning();
-      if (!attempt?.code) return invalid();
+      if (!attempt?.code || !attempt.intendedEmail) return invalid();
       let refresh: string | undefined;
       try {
         const pair = await client.exchange(decrypt(cfg.key, attempt.code, context(userId, 'code')), decrypt(cfg.key, attempt.verifier, context(userId, 'verifier')));
         refresh = pair.refresh;
         const { emailAddress: email } = await client.profile(pair.access);
-        await tx.insert(googleConnections).values({ userId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh')), email });
+        if (email.toLowerCase() !== attempt.intendedEmail)
+          throw new HttpError(409, 'The Google account does not match your explicitly selected secondary address. Start again.');
+        const bindingId = randomUUID();
+        await tx.insert(googleConnections).values({ userId, bindingId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh:' + bindingId)), email });
         return { connected: true, email };
       } catch (e) {
         if (refresh) await client.revoke(refresh);
@@ -81,41 +92,61 @@ export class GoogleService {
       await lockUser(tx, userId);
       await tx.delete(googleOAuthAttempts).where(eq(googleOAuthAttempts.userId, userId));
       await disableBriefingSource(tx, userId, 'gmail');
+      // Pending email-analysis previews and local Gmail cursors cannot survive an
+      // account switch. Old chat history remains under its original owner.
+      await tx.delete(emailAnalysisRequests).where(and(eq(emailAnalysisRequests.userId, userId), isNull(emailAnalysisRequests.consentedAt)));
+      await tx.delete(agentToolContexts).where(inArray(agentToolContexts.runId, tx.select({ id: agentRuns.id }).from(agentRuns)
+        .innerJoin(conversations, eq(agentRuns.conversationId, conversations.id)).where(eq(conversations.userId, userId))));
       const [connection] = await tx.delete(googleConnections).where(eq(googleConnections.userId, userId)).returning();
       if (!connection) return { disconnected: true, revoked: true };
       let revoked = false;
-      try { const cfg = this.configuration(); revoked = await this.clientFactory(cfg).revoke(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh'))); } catch { /* local disconnect still succeeds even when OAuth config is missing */ }
+      try { const cfg = this.configuration(); revoked = await this.clientFactory(cfg).revoke(decrypt(cfg.key, connection.refreshToken, context(userId, connection.bindingId ? 'refresh:' + connection.bindingId : 'refresh'))); } catch { /* local disconnect still succeeds even when OAuth config is missing */ }
       return { disconnected: true, revoked };
     });
   }
-  private async access(userId: string, signal?: AbortSignal) {
+  private async access(userId: string, signal?: AbortSignal, expectedBinding?: string) {
     const cfg = this.configuration(), client = this.clientFactory(cfg);
     const token = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       const [connection] = await tx.select().from(googleConnections).where(eq(googleConnections.userId, userId));
-      if (!connection) throw notConnected();
-      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
-      if (pair.refresh) await tx.update(googleConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(googleConnections.userId, userId));
-      return pair.access;
+      if (!connection?.bindingId || (expectedBinding && connection.bindingId !== expectedBinding))
+        throw new HttpError(409, 'Connect the intended secondary Gmail account again. No messages were accessed.');
+      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh:' + connection.bindingId)), signal);
+      if (pair.refresh) await tx.update(googleConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh:' + connection.bindingId)) }).where(eq(googleConnections.userId, userId));
+      return { access: pair.access, bindingId: connection.bindingId };
     });
-    return { client, token };
+    return { client, token: token.access, bindingId: token.bindingId };
   }
   async scanInbox(userId: string, window: InboxWindow, parent?: AbortSignal, beforePage?: () => Promise<boolean>) {
     const deadline = AbortSignal.timeout(12000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (beforePage && !await beforePage()) throw new Error('Digest authorization invalidated');
     signal.throwIfAborted();
-    const { client, token } = await this.access(userId, signal);
-    const result = await scanInboxPages((query, cursor, requestSignal) => client.search(token, query, cursor, requestSignal), window, signal, beforePage);
+    const { client, token, bindingId } = await this.access(userId, signal, window.expectedBinding);
+    const authorized = async () => {
+      const [current] = await this.database().select({ bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+      return current?.bindingId === bindingId && (!beforePage || await beforePage());
+    };
+    const result = await scanInboxPages((query, cursor, requestSignal) => client.search(token, query, cursor, requestSignal), window, signal, authorized);
     parent?.throwIfAborted();
-    return result;
+    if (!await authorized()) throw new HttpError(409, 'Gmail authorization changed during the request.');
+    return { ...result, bindingId };
+  }
+  private async assertBinding(userId: string, bindingId: string) {
+    if (await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed during the request.');
   }
   async search(userId: string, query: string, pageToken?: string, signal?: AbortSignal) {
-    const { client, token } = await this.access(userId, signal);
-    return client.search(token, query, pageToken, signal);
+    const { client, token, bindingId } = await this.access(userId, signal);
+    await this.assertBinding(userId, bindingId);
+    const result = await client.search(token, query, pageToken, signal);
+    await this.assertBinding(userId, bindingId);
+    return result;
   }
   async read(userId: string, id: string, signal?: AbortSignal) {
-    const { client, token } = await this.access(userId, signal);
-    return client.read(token, id, signal);
+    const { client, token, bindingId } = await this.access(userId, signal);
+    await this.assertBinding(userId, bindingId);
+    const result = await client.read(token, id, signal);
+    await this.assertBinding(userId, bindingId);
+    return result;
   }
 }

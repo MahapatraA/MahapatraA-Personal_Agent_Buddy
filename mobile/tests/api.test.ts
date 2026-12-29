@@ -206,6 +206,23 @@ describe('Google mobile flow', () => {
       expect(() => googleAuthorizationUrl(url)).toThrow();
     }
   });
+  it('requires explicit secondary address and rejects unexpected Google scopes/account hints', async () => {
+    const base = 'https://accounts.google.com/o/oauth2/v2/auth?';
+    const url = base + new URLSearchParams({ scope: 'https://www.googleapis.com/auth/gmail.readonly', login_hint: 'secondary@example.org' });
+    let authorizationUrl = url;
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toContain('/integrations/google/start');
+      expect(JSON.parse(String(init?.body))).toEqual({ intendedEmail: 'secondary@example.org', secondaryConsent: true });
+      return json({ authorizationUrl });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.googleStart('secondary@example.org')).toBe(url);
+    authorizationUrl = url.replace('secondary', 'primary');
+    await expect(f.api.googleStart('secondary@example.org')).rejects.toThrow('Unexpected Gmail account or permissions');
+    authorizationUrl = url.replace('readonly', 'modify');
+    await expect(f.api.googleStart('secondary@example.org')).rejects.toThrow('Unexpected Gmail account or permissions');
+  });
   it('authenticates Gmail requests without placing the proof in the URL', async () => {
     const proof = 'a'.repeat(43);
     const f = fixture((path, init) => {

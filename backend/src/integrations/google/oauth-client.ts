@@ -11,10 +11,10 @@ function checked<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
 }
 export class GoogleOAuthClient {
   constructor(private readonly cfg: GoogleConfig, private readonly scope: string, private readonly fetcher: typeof fetch = fetch) {}
-  authorizationUrl(state: string, verifier: string) {
+  authorizationUrl(state: string, verifier: string, loginHint?: string) {
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({ client_id: this.cfg.clientId, redirect_uri: this.cfg.redirectUri, response_type: 'code',
-      scope: this.scope, include_granted_scopes: 'false', access_type: 'offline', prompt: 'consent select_account', state, code_challenge: hash(verifier), code_challenge_method: 'S256' }).toString();
+      scope: this.scope, include_granted_scopes: 'false', access_type: 'offline', prompt: 'consent select_account', state, code_challenge: hash(verifier), code_challenge_method: 'S256', ...(loginHint ? { login_hint: loginHint } : {}) }).toString();
     return url.toString();
   }
   protected async request(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {

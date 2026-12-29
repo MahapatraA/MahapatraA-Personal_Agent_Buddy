@@ -31,7 +31,7 @@ export class GoogleClient extends GoogleOAuthClient {
     return this.request('https://gmail.googleapis.com/gmail/v1/users/me' + path, { method: 'GET', headers: { Authorization: 'Bearer ' + access } }, signal);
   }
   async profile(access: string) {
-    return checked(z.object({ emailAddress: z.email().max(320) }), await this.gmail('/profile', access));
+    return checked(z.object({ emailAddress: z.email().max(320) }), await this.gmail('/profile?fields=emailAddress', access));
   }
   async read(access: string, id: string, signal?: AbortSignal, metadata = false): Promise<Mail> {
     const safeId = checked(messageId, id);

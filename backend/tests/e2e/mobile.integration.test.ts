@@ -83,7 +83,7 @@ describe('mobile client → actual HTTP API → PostgreSQL', () => {
 
   it('links isolated read-only Gmail and Calendar, analyzes only an approved preview, and revokes credentials', async () => {
     const a = await h.account(), b = await h.account();
-    const gmailUrl = await a.api.googleStart();
+    const gmailUrl = await a.api.googleStart('fixture-mail@example.org');
     expect(new URL(gmailUrl).searchParams.get('scope')).toBe(GMAIL_SCOPE);
     const proof = await h.browserProof(gmailUrl, 'google');
     await expect(b.api.googleComplete(proof)).rejects.toMatchObject({ status: 400 });

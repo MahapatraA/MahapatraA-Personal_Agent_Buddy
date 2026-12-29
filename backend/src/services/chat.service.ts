@@ -1,3 +1,4 @@
+import type { GmailResultContext } from '../agents/tool-context';
 import { CommandRouter } from '../agents/commands';
 import { planRequest, planMarker, executeBatch } from '../agents/planner';
 import { resolveSemanticIntent } from '../agents/semantic-intent';
@@ -55,6 +56,7 @@ export class ChatService {
       if (e.kind === 'step' || e.kind === 'tool') notify(e.kind, e);
     };
     let finish: FinishRun;
+    let toolContext: GmailResultContext | undefined;
     try {
       plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
@@ -86,7 +88,7 @@ export class ChatService {
       } else if (command) {
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
-        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
+        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), onContext: context => { toolContext = context; }, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);
@@ -108,7 +110,7 @@ export class ChatService {
     const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
-      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined);
+      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext);
       telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
         { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
       return saved;

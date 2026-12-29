@@ -12,7 +12,7 @@ const config = { enabled: true, time: '08:00', timezone: 'UTC', push: false };
 async function account() {
   const id = randomUUID(); ids.push(id);
   await getDatabase().insert(users).values({ id, email: id + '@example.org', passwordHash: 'test' });
-  await getDatabase().insert(googleConnections).values({ userId: id, email: id + '@example.org', refreshToken: 'test-only' });
+  await getDatabase().insert(googleConnections).values({ userId: id, email: id + '@example.org', bindingId: randomUUID(), refreshToken: 'test-only' });
   return id;
 }
 async function scheduled(userId: string) {

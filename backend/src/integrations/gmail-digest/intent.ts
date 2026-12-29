@@ -1,3 +1,4 @@
+import { parseHistorySuffix } from './history';
 import type { LocalCommand } from '../../agents/commands';
 import { exactSender, subjectPhrase, type GmailFocus, type GmailFilters, type GmailPeriod } from './filters';
 
@@ -25,19 +26,23 @@ const command = (focus: GmailFocus | undefined, date: string, unread = false, fi
  * filter from the model, mailbox content, a display name or an arbitrary query. */
 export function filteredGmailIntent(text: string): GmailCommand | null {
   if (text.length > 350 || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
-  const split = dateSuffix(text);
+  const historical = parseHistorySuffix(text);
+  const split = historical ? { rest: historical.rest, date: '' } : dateSuffix(text);
   const raw = split.rest, date = split.date;
+  const scoped = (...args: Parameters<typeof command>): GmailCommand => ({
+    ...command(...args), ...(historical ? { history: historical.history } : {})
+  });
   const direct = /^(?:(?:which|what) (?:of my |my )?(?:unread )?(?:emails?|messages?) (?:need|require) (?:a )?(reply|response|action|confirmation)|(?:do I have any|any|show me|list) (?:unread )?(?:emails?|messages?) (?:that |which )?(?:need|require|requiring) (?:a )?(reply|response|action|confirmation)|(?:what|which|any|are there any|show me) (?:email |inbox )?deadlines? (?:in|from) my (?:emails?|inbox|gmail))$/i.exec(raw);
   if (direct) {
     const key = (direct[1] ?? direct[2] ?? 'deadline').toLowerCase();
-    return command(key === 'deadline' ? 'deadline' : key === 'action' ? 'action' : 'reply', date, /\bunread\b/i.test(raw));
+    return scoped(key === 'deadline' ? 'deadline' : key === 'action' ? 'action' : 'reply', date, /\bunread\b/i.test(raw));
   }
   if (/^(?:anything important|any important emails?|is there anything important) in my (?:inbox|gmail|mailbox)$/i.test(raw))
-    return command('important', date);
+    return scoped('important', date);
   const question = /^(?:any|are there any|have I got any|do I have any) (?:unread )?(.+?) emails?$/i.exec(raw);
   if (question) {
     const focus = focusOf(question[1].toLowerCase());
-    return focus ? command(focus, date, /\bunread\b/i.test(raw)) : null;
+    return focus ? scoped(focus, date, /\bunread\b/i.test(raw)) : null;
   }
   const request = /^(?:summari[sz]e|summeri[sz]e|sum up|recap|give me (?:a |the )?(?:quick )?(?:summary|overview|digest|rundown) of|brief me (?:on|about)|catch me up (?:on|with)|read(?: me)?|check|show(?: me)?|find|search(?: for)?|list) +(.+)$/i.exec(raw);
   if (!request) return null;
@@ -67,13 +72,14 @@ export function filteredGmailIntent(text: string): GmailCommand | null {
   if (after) return null;
   const unread = /\bunread\b/.test(before);
   const today = /\btoday'?s?\b/.test(before);
+  const allHistory = /\ball\b/.test(before) && !today && !date && !historical && !/\b(?:recent|latest|new)\b/.test(before);
   before = before.replace(/\b(?:my|the|all|unread|recent|latest|new|today'?s?)\b/g, '').replace(/ +/g, ' ').trim();
   if (before) {
     const value = focusOf(before);
     if (!value || focus) return null;
     focus = value;
   }
-  if (today && date && date !== 'today') return null;
-  if (!focus && !Object.keys(filters).length && !periodOf(date)) return null; // legacy plain digest
-  return command(focus, today ? 'today' : date, unread, filters);
+  if (today && (historical || (date && date !== 'today'))) return null;
+  if (!focus && !Object.keys(filters).length && !periodOf(date) && !historical) return null; // legacy plain digest
+  return { ...scoped(focus, today ? 'today' : date, unread, filters), ...(allHistory ? { allHistory: true } : {}) };
 }

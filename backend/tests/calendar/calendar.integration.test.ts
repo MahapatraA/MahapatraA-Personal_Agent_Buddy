@@ -79,7 +79,7 @@ describe('Calendar OAuth and briefing persistence', () => {
     expect((await repo.settings(a)).enabled).toBe(false);
     expect(await repo.store(job, setting, { sourceStatus: 'not_requested', emails: [], truncated: false, calendarStatus: 'available', events: [], calendarTruncated: false }, due)).toBe(false);
     await connect(service, a);
-    await getDatabase().insert(googleConnections).values({ userId: a, refreshToken: 'test-gmail', email: 'gmail@example.org' });
+    await getDatabase().insert(googleConnections).values({ userId: a, refreshToken: 'test-gmail', bindingId: randomUUID(), email: 'gmail@example.org' });
     await repo.configure(a, { ...config, includeGmail: true }, before);
     await service.disconnect(a);
     expect(await repo.settings(a)).toMatchObject({ enabled: true, includeGmail: true, includeCalendar: false });

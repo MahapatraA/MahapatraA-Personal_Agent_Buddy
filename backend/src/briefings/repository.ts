@@ -26,8 +26,8 @@ export class BriefingRepository {
       if (input.enabled) {
         if (!includeGmail && !includeCalendar && !input.includeJobs) throw new HttpError(400, 'Select at least one briefing source.');
         if (includeGmail) {
-          const [connection] = await tx.select({ id: googleConnections.userId }).from(googleConnections).where(eq(googleConnections.userId, userId));
-          if (!connection) throw new HttpError(409, 'Connect Gmail first.');
+          const [connection] = await tx.select({ id: googleConnections.userId, bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
+          if (!connection?.bindingId) throw new HttpError(409, 'Connect your explicitly selected secondary Gmail first.');
         }
         if (includeCalendar) {
           const [connection] = await tx.select({ id: calendarConnections.userId }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
