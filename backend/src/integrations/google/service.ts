@@ -1,3 +1,4 @@
+import { oldestUnreadBatch, type IncrementalCursor } from '../gmail-digest/incremental';
 import { randomUUID } from 'node:crypto';
 import { exactSender } from '../gmail-digest/filters';
 import { scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
@@ -131,6 +132,33 @@ export class GoogleService {
     parent?.throwIfAborted();
     if (!await authorized()) throw new HttpError(409, 'Gmail authorization changed during the request.');
     return { ...result, bindingId };
+  }
+  async incrementalUnread(userId: string, now: Date, limit: number, binding: string, checkpoint: IncrementalCursor | undefined,
+    known: (ids: string[]) => Promise<Set<string>>, parent: AbortSignal, beforePage: () => Promise<boolean>) {
+    const signal = AbortSignal.any([parent, AbortSignal.timeout(25_000)]);
+    const { client, token, bindingId } = await this.access(userId, signal, binding);
+    const guard = async () => {
+      signal.throwIfAborted();
+      if (!await beforePage() || await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed.');
+    };
+    const batch = await oldestUnreadBatch({
+      list: async (from, to, count, pageToken) => {
+        await guard();
+        const query = 'in:inbox is:unread ' + (from ? 'after:' + (from - 1) + ' ' : '') + 'before:' + to;
+        return client.listIds(token, query, count, pageToken, signal);
+      },
+      known,
+      read: async ids => {
+        const items = [];
+        for (let i = 0; i < ids.length; i += 5) {
+          await guard();
+          items.push(...await Promise.all(ids.slice(i,i+5).map(id => client.read(token,id,signal,true))));
+        }
+        return items.sort((a,b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0));
+      }
+    }, now, limit, checkpoint);
+    await guard();
+    return { ...batch, bindingId };
   }
   private async assertBinding(userId: string, bindingId: string) {
     if (await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed during the request.');

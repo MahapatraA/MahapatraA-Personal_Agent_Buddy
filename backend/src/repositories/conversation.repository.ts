@@ -1,7 +1,9 @@
+import {createHash} from 'node:crypto';
+import {planBriefingReference,type BriefingReference} from '../briefings/reference';
 import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
 import type { GmailResultContext } from '../agents/tool-context';
-import { agentToolContexts, agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
+import { agentToolContexts, agentRuns, approvals, conversations, messages, users, dailyBriefings, googleConnections, briefingPreferences, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
 import { CONTEXT_TTL_MS, CONTEXT_TURNS, planWithContext } from '../agents/context';
@@ -82,7 +84,7 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -90,9 +92,10 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const now = new Date();
     await expireRuns(tx, id, now);
     const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
+    const referenceHash=briefingReference?createHash('sha256').update(JSON.stringify([briefingReference.day,briefingReference.slot,briefingReference.index,deviceTimezone,briefingActionOnly,briefingUnified])).digest('hex'):null;
     if (existing) {
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
-      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions) throw conflict('Request ID already used with different input.');
+      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || existing.briefingReferenceHash !== referenceHash) throw conflict('Request ID already used with different input.');
       if (existing.status === 'running') throw conflict('This request is already in progress.');
       return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
     }
@@ -115,10 +118,18 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .leftJoin(agentToolContexts, and(eq(agentToolContexts.runId, agentRuns.id), gt(agentToolContexts.expiresAt, now)))
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
-    const resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
+    let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
+    if(briefingReference){
+      const [snap]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,briefingReference.day),eq(dailyBriefings.slot,briefingReference.slot)));
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
+      resolved=allowActions&&(briefingUnified||briefingActionOnly)&&pref?.enabled&&pref.includeGmail&&pref.includeGmailDigest&&snap?.gmailDigest&&snap.gmailBindingId&&snap.gmailBindingId===connection?.bindingId&&+now-+snap.generatedAt>=0&&+now-+snap.generatedAt<30*60000
+        ?planBriefingReference(content,snap.gmailDigest,snap.gmailBindingId,briefingReference.index,deviceTimezone??pref.timezone,now)
+        :{kind:'clarify',content:'This email reference is unavailable or stale. Generate a fresh authorized briefing and select the email again. Nothing was scheduled.'};
+    }
     const plan = resolved && briefingActionOnly ? restrictBriefingActionPlan(resolved) : resolved && briefingUnified ? restrictUnifiedBriefingPlan(resolved) : resolved;
     if (plan) localCommand = planMarker(plan);
-    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
+    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, briefingReferenceHash:referenceHash, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
     await tx.update(conversations).set({
       nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now,

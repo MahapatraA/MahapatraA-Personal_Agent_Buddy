@@ -1,4 +1,4 @@
-import { boolean, date, index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { GmailDigest } from '../../integrations/gmail-digest/digest';
 import type { CalendarEvent } from '../../integrations/calendar/client';
 import { users } from './users';
@@ -17,6 +17,8 @@ export const briefingPreferences = pgTable('briefing_preferences', {
   includeGmail: boolean('include_gmail').notNull().default(true),
   includeGmailDigest: boolean('include_gmail_digest').notNull().default(false),
   includeExtendedGmailDigest: boolean('include_extended_gmail_digest').notNull().default(false),
+  includeReminders: boolean('include_reminders').notNull().default(false),
+  incrementalGmailBatch: integer('incremental_gmail_batch'),
   includeJobs: boolean('include_jobs').notNull().default(false),
   includeCalendar: boolean('include_calendar').notNull().default(false),
   revision: uuid('revision').notNull().defaultRandom(),
@@ -31,9 +33,13 @@ export const dailyBriefings = pgTable('daily_briefings', {
   sourceStatus: text('source_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull(),
   emails: jsonb('emails').$type<BriefingEmail[]>().notNull(),
   truncated: boolean('truncated').notNull(),
+  gmailBindingId: uuid('gmail_binding_id'),
   gmailDigest: jsonb('gmail_digest').$type<GmailDigest>(),
   calendarStatus: text('calendar_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   events: jsonb('events').$type<CalendarEvent[]>().notNull().default([]),
+  incrementalReview: jsonb('incremental_review').$type<{ previouslyReviewed: number; newReviewed: number; sweepComplete: boolean }>(),
+  reminders: jsonb('reminders').$type<{id: string; at: string}[]>(),
+  reminderStatus: text('reminder_status').$type<'available' | 'unavailable' | 'not_requested'>(),
   jobsStatus: text('jobs_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   jobs: jsonb('jobs').$type<BriefingJob[]>().notNull().default([]),
   jobsTruncated: boolean('jobs_truncated').notNull().default(false),

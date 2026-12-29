@@ -93,11 +93,11 @@ const gmailDigestSchema = z.object({
     actions: z.array(z.object({ kind: z.enum(['reply', 'confirm', 'assessment', 'interview', 'submit', 'payment', 'review', 'deadline']),
       evidence: z.string().max(180), timing: z.string().max(180).optional() })).max(3).optional() })).max(10)
 });
-const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(6).optional(), voiceCall: z.boolean().optional(), includeJobs: z.boolean().optional(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeGmailDigest: z.boolean().default(false), includeExtendedGmailDigest: z.boolean().default(false), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
-const briefingSchema = z.object({ localDate: z.string(), slot: z.string().regex(/^(legacy|([01]\d|2[0-3]):[0-5]\d)$/).optional(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),
-  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), gmailDigest: gmailDigestSchema.nullable().default(null), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false), jobsStatus: z.enum(['available', 'unavailable', 'not_requested']).optional(), jobs: z.array(z.object({ title: z.string().max(300), company: z.string().max(100), location: z.string().max(300) })).max(5).optional(), jobsTruncated: z.boolean().optional() });
-export type Briefing = z.infer<typeof briefingSchema>;
-export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'> & { includeGmailDigest?: boolean; includeExtendedGmailDigest?: boolean; times?: string[]; voiceCall?: boolean; includeJobs?: boolean };
+const briefingSettingsSchema = z.object({ enabled: z.boolean(), time: z.string(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(6).optional(), voiceCall: z.boolean().optional(), includeJobs: z.boolean().optional(), timezone: z.string(), push: z.boolean(), includeGmail: z.boolean().default(true), includeGmailDigest: z.boolean().default(false), includeExtendedGmailDigest: z.boolean().default(false), incrementalGmailBatch: z.number().int().min(1).max(25).nullable().optional(), includeReminders: z.boolean().optional(), includeCalendar: z.boolean().default(false), nextRunAt: z.string().nullable() });
+const briefingSchema = z.object({ localDate: z.string(), slot: z.string().regex(/^(legacy|manual-[0-9a-f-]{36}|([01]\d|2[0-3]):[0-5]\d)$/).optional(), generatedAt: z.string(), sourceStatus: z.enum(['available', 'unavailable', 'not_requested']),
+  emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), gmailDigest: gmailDigestSchema.nullable().default(null), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false), incrementalReview: z.object({previouslyReviewed:z.number().int().min(0).max(25),newReviewed:z.number().int().min(0).max(25),sweepComplete:z.boolean()}).nullable().optional(), reminderStatus:z.enum(['available','unavailable','not_requested']).nullable().optional(), reminders:z.array(z.object({id:z.uuid(),at:z.iso.datetime()})).max(25).nullable().optional(), jobsStatus: z.enum(['available', 'unavailable', 'not_requested']).optional(), jobs: z.array(z.object({ title: z.string().max(300), company: z.string().max(100), location: z.string().max(300) })).max(5).optional(), jobsTruncated: z.boolean().optional() });
+export type Briefing = z.infer<typeof briefingSchema> & { local?: import('./briefing-local-types').LocalBriefingSources };
+export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'> & { includeGmailDigest?: boolean; includeExtendedGmailDigest?: boolean; incrementalGmailBatch?: number | null; includeReminders?: boolean; times?: string[]; voiceCall?: boolean; includeJobs?: boolean };
 const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable(), reconnectRequired: z.boolean().optional() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
 const emailPreviewSchema = z.object({
@@ -123,7 +123,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; briefingReference?: {day:string;slot:string;index:number} };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -330,7 +330,8 @@ export class BuddyApi {
     if (!result.ok) throw statusError(result.status);
   }
   briefingSettings() { return this.get(briefingSettingsSchema.extend({ available: z.boolean() }), '/api/briefings/settings'); }
-  configureBriefing(settings: BriefingSettings, consent: boolean, digestConsent = false, extendedDigestConsent = false) { return this.get(briefingSettingsSchema, '/api/briefings/settings', 'PUT', { ...settings, consent, ...(settings.includeGmailDigest ? { digestConsent } : {}), ...(settings.includeExtendedGmailDigest ? { extendedDigestConsent } : {}) }); }
+  configureBriefing(settings: BriefingSettings, consent: boolean, digestConsent = false, extendedDigestConsent = false) { return this.get(briefingSettingsSchema, '/api/briefings/settings', 'PUT', { ...settings, consent, ...(settings.includeGmailDigest ? { digestConsent } : {}), ...(settings.includeExtendedGmailDigest ? { extendedDigestConsent } : {}), ...(settings.incrementalGmailBatch ? {incrementalConsent:consent} : {}) }); }
+  generateBriefing(requestId:string) { return this.get(briefingSchema,'/api/briefings/now','POST',{requestId}); }
   listBriefings() { return this.get(z.object({ items: z.array(briefingSchema).max(180) }), '/api/briefings'); }
   async clearBriefings() {
     const result = await this.authorized('/api/briefings', 'DELETE');

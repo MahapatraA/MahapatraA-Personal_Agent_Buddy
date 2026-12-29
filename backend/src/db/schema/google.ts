@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, index, jsonb, primaryKey } from 'drizzle-orm/pg-core';
+import type { IncrementalCursor } from '../../integrations/gmail-digest/incremental';
 import { users } from './users';
 
 export const googleConnections = pgTable('google_connections', {
@@ -18,3 +19,15 @@ export const googleOAuthAttempts = pgTable('google_oauth_attempts', {
   proofHash: text('proof_hash'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
 }, t => [index('google_oauth_expiry_idx').on(t.expiresAt)]);
+
+export const gmailBriefingCheckpoints = pgTable('gmail_briefing_checkpoints', {
+  userId: uuid('user_id').primaryKey().references(() => googleConnections.userId, { onDelete: 'cascade' }),
+  bindingId: uuid('binding_id').notNull(),
+  cursor: jsonb('cursor').$type<IncrementalCursor>().notNull(),
+  revision: uuid('revision').notNull().defaultRandom()
+});
+export const gmailBriefingReviewed = pgTable('gmail_briefing_reviewed', {
+  userId: uuid('user_id').notNull().references(() => googleConnections.userId, { onDelete: 'cascade' }),
+  bindingId: uuid('binding_id').notNull(),
+  messageId: text('message_id').notNull()
+}, t => [primaryKey({ columns: [t.userId, t.bindingId, t.messageId] })]);

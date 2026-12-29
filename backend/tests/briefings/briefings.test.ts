@@ -94,6 +94,20 @@ describe('briefing scheduling', () => {
     expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('bindingId');
     expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('next');
   });
+  it('starts independent sources concurrently and retains reminders when a provider fails',async()=>{
+    const repo=new BriefingRepository();
+    vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:true,includeGmailDigest:false,includeCalendar:true,includeReminders:true});
+    vi.spyOn(repo,'pendingReminders').mockResolvedValue([{id:randomUUID(),at:new Date(+now+60000).toISOString()}]);
+    const store=vi.spyOn(repo,'store').mockResolvedValue(true);
+    let fail!: (reason:Error)=>void;
+    const gmail={search:vi.fn(()=>new Promise<never>((_,reject)=>{fail=reject;}))};
+    const calendar={list:vi.fn(async()=>({items:[],nextPageToken:null}))};
+    const pending=new BriefingService(repo,gmail,{sendUpdate:vi.fn()},()=>now,calendar).run(job);
+    await vi.waitFor(()=>expect(calendar.list).toHaveBeenCalledOnce());
+    fail(Error('provider unavailable'));
+    expect(await pending).toBe('completed');
+    expect(store.mock.calls[0][2]).toMatchObject({sourceStatus:'unavailable',calendarStatus:'available',reminderStatus:'available'});
+  });
   it('stores late history without sending an expired scheduled notification', async () => {
     const repo = new BriefingRepository();
     vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true, voiceCall: true,

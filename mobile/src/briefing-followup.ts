@@ -15,7 +15,7 @@ type FollowupPort = {
 
 /** Local briefing text never enters the chat request. Only separately consented
  * user questions enter chat. Action-only turns stay local; unified turns restrict proposals. */
-export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort, actionMode = false, memory = false): Promise<BriefingFollowup> {
+export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort, actionMode = false, memory = false, reference?: ChatInput['briefingReference']): Promise<BriefingFollowup> {
   if (!port.current()) return { kind: 'stale' };
   const text = question.trim();
   if (isBriefingStop(text)) return { kind: 'stop' };
@@ -34,7 +34,7 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
     }
     if (!port.current()) return { kind: 'stale' };
     const result = await port.chat({ conversationId: id, requestId: port.requestId(), message: text,
-      useMemory: aiEnabled && memory, allowActions: actionMode, deviceTimezone: port.timezone(), ...(aiEnabled ? { briefingUnified: true } : actionMode ? { briefingActionOnly: true } : {}) });
+      useMemory: aiEnabled && memory, allowActions: actionMode, deviceTimezone: port.timezone(), ...(reference ? {briefingReference: reference} : {}), ...(aiEnabled ? { briefingUnified: true } : actionMode ? { briefingActionOnly: true } : {}) });
     if (!port.current()) return { kind: 'stale' };
     if (result.run.status !== 'completed' || result.replayed || !result.message?.content) return { kind: 'unavailable' };
     return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id } : { kind: 'ai', text: result.message.content };

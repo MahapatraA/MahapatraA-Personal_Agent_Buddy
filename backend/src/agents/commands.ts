@@ -1,3 +1,4 @@
+import { BriefingService } from '../briefings/service';
 import { resolveReminderTime } from './reminder-draft';
 import { continuation, gmailResultContext, type GmailResultContext } from './tool-context';
 import { historyWindow, type GmailHistory } from '../integrations/gmail-digest/history';
@@ -24,7 +25,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -78,6 +79,8 @@ export function classifyCommand(message: string): LocalCommand | null {
   if (eventRequest.test(text) && (/\bat\s+\d/i.test(text) || /\b(?:calendar|event)\b/i.test(text)) && !/^(?:please )?schedule (?:a |an )?(?:generic )?reminder\b/i.test(text)) return { kind: 'calendar', eventRequest: text };
   if (/^(?:please )?(?:(?:open|check|show|read|list) (?:my )?(?:upcoming )?(?:calendar|schedule|events|appointments)|what(?:'s| is) on my calendar|what are my upcoming events)$/i.test(text))
     return { kind: 'calendar' };
+  if (/^(?:please )?(?:generate|create|prepare) (?:a |my )?(?:fresh|new) (?:daily )?briefing$/i.test(text))
+    return {kind:'briefing',fresh:true};
   if (/^(?:please )?(?:(?:show|read|give me|open|check) (?:my )?(?:latest |daily )?briefing|brief me(?: on my day)?)$/i.test(text))
     return { kind: 'briefing' };
   if (/^(?:please )?(?:(?:show|check|read) (?:my )?job monitoring(?: status)?|(?:show|read) (?:my )?latest job alerts)$/i.test(text)) return { kind: 'jobs', query: null, monitorStatus: true };
@@ -304,10 +307,10 @@ export class CommandRouter {
               'Ranked by local role/location relevance. Listings were observed through configured boards; publication dates and continued availability are not verified. A new-to-history match may be an older posting. Open Discover jobs to save matches. No applications or notifications were sent.'].join('\n');
           }
           case 'briefing': {
-            const [latest] = await briefings.list(userId);
+            const latest = command.fresh && run?.id ? await new BriefingService().fresh(userId,run.id) : (await briefings.list(userId))[0];
             if (!latest) return 'No saved daily briefing yet. Open Daily briefing in Tools to configure or review scheduling.';
             return [
-              'Latest saved briefing: ' + latest.localDate + (latest.slot && latest.slot !== 'legacy' ? ' at ' + latest.slot : '') + '.',
+              (command.fresh ? 'Fresh briefing: ' : 'Latest saved briefing: ') + latest.localDate + (latest.slot && latest.slot !== 'legacy' ? ' at ' + latest.slot : '') + '.',
               latest.gmailDigest ? formatDigest(latest.gmailDigest) : 'Gmail status: ' + latest.sourceStatus + '.',
               ...(!latest.gmailDigest && latest.sourceStatus === 'available' ? [
                 'Selected saved headers only (not a full inbox digest):', ...latest.emails.map(email => '- ' + classifyDigestMessage({ id: email.id, subject: email.subject, snippet: '' }).subject)
@@ -316,7 +319,7 @@ export class CommandRouter {
               ...(latest.calendarStatus === 'available' ? (latest.events ?? []).map(event => '- ' + (clean(event.title) || 'Untitled event') + ' — ' + event.start) : []),
               ...(latest.calendarTruncated ? ['More events may be available.'] : []),
               ...(latest.jobsStatus === 'available' ? ['Recently saved jobs (not verified open):', ...(latest.jobs ?? []).map(job => '- ' + clean(job.title) + ' at ' + clean(job.company))] : latest.jobsStatus === 'unavailable' ? ['Saved jobs unavailable.'] : []),
-              'Open Daily briefing for the stored details. No new briefing was generated.'
+              command.fresh ? 'Open Daily briefing on the unlocked phone for local calls and alarms.' : 'Open Daily briefing for the stored details. No new briefing was generated.'
             ].join('\n');
           }
         }

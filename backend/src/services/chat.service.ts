@@ -1,3 +1,4 @@
+import type {BriefingReference} from '../briefings/reference';
 import type { GmailResultContext } from '../agents/tool-context';
 import { CommandRouter } from '../agents/commands';
 import { planRequest, planMarker, executeBatch } from '../agents/planner';
@@ -34,10 +35,10 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone);
     if (started.replayed) return started;
     let plan = started.plan ?? planRequest(input.message);
     const originalPlan = plan;
@@ -58,7 +59,7 @@ export class ChatService {
     let finish: FinishRun;
     let toolContext: GmailResultContext | undefined;
     try {
-      if (!input.briefingActionOnly && !input.briefingUnified) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
+      if (!input.briefingActionOnly && !input.briefingReference) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
       // Existing local, context and explicit search decisions win. A second,

@@ -51,7 +51,12 @@ def check_variant(root, variant, preview=False):
             receiver = next((e for e in app.findall("receiver") if attr(e, "name") == alarm_prefix + "BuddyBriefingAlarmReceiver"), None)
             assert attr(alarm, "exported") == "false" and attr(receiver, "exported") == "false", "Full-screen alarms require private components"
             assert "android.permission.SCHEDULE_EXACT_ALARM" in permissions and "android.permission.USE_EXACT_ALARM" not in permissions, "Full-screen alarms require user-granted exact-alarm access"
-    assert not {"android.permission.READ_CALL_LOG", "android.permission.WRITE_CALL_LOG", "android.permission.ANSWER_PHONE_CALLS"} & permissions, "Unexpected call permissions"
+    restricted = {"android.permission.WRITE_CALL_LOG", "android.permission.ANSWER_PHONE_CALLS"}
+    if preview and variant == "debug":
+        assert "android.permission.READ_CALL_LOG" in permissions, "Missing explicit debug-only call history permission"
+    else:
+        restricted.add("android.permission.READ_CALL_LOG")
+    assert not restricted & permissions, "Unexpected call permissions"
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

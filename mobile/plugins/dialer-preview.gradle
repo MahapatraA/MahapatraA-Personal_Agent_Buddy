@@ -13,16 +13,18 @@ if (providers.gradleProperty('buddyDialerPreview').orNull == 'true') {
   def manifest = parser.newDocumentBuilder().parse(source)
   def root = manifest.documentElement
   root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:tools', toolsNs)
-  def existing = (0..<root.childNodes.length).collect { root.childNodes.item(it) }.findAll {
-    it.nodeType == org.w3c.dom.Node.ELEMENT_NODE && it.nodeName == 'uses-permission' &&
-      it.getAttributeNS(androidNs, 'name') == 'android.permission.CALL_PHONE'
+  ['android.permission.CALL_PHONE','android.permission.READ_CALL_LOG'].each { name ->
+    def existing = (0..<root.childNodes.length).collect { root.childNodes.item(it) }.findAll {
+      it.nodeType == org.w3c.dom.Node.ELEMENT_NODE && it.nodeName == 'uses-permission' &&
+        it.getAttributeNS(androidNs, 'name') == name
+    }
+    existing.each { root.removeChild(it) }
+    def permission = manifest.createElement('uses-permission')
+    permission.setAttributeNS(androidNs, 'android:name', name)
+    permission.setAttributeNS(toolsNs, 'tools:node', 'replace')
+    def application = root.getElementsByTagName('application').item(0)
+    root.insertBefore(permission, application)
   }
-  existing.each { root.removeChild(it) }
-  def permission = manifest.createElement('uses-permission')
-  permission.setAttributeNS(androidNs, 'android:name', 'android.permission.CALL_PHONE')
-  permission.setAttributeNS(toolsNs, 'tools:node', 'replace')
-  def application = root.getElementsByTagName('application').item(0)
-  root.insertBefore(permission, application)
   target.parentFile.mkdirs()
   def transformer = javax.xml.transform.TransformerFactory.newInstance().newTransformer()
   transformer.transform(new javax.xml.transform.dom.DOMSource(manifest), new javax.xml.transform.stream.StreamResult(target))

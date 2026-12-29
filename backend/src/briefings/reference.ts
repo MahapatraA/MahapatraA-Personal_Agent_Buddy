@@ -1,0 +1,31 @@
+import { z } from 'zod';
+import { resolveReminderTime } from '../agents/reminder-draft';
+import { gmailResultContext } from '../agents/tool-context';
+import type { GmailDigest } from '../integrations/gmail-digest/digest';
+import type { RequestPlan } from '../agents/planner';
+export const briefingReferenceSchema=z.strictObject({day:z.iso.date(),slot:z.string().regex(/^(?:legacy|[0-2]\d:[0-5]\d|manual-[0-9a-f-]{36})$/),index:z.number().int().min(0).max(9)});
+export type BriefingReference=z.infer<typeof briefingReferenceSchema>;
+const clarify=(content:string):RequestPlan=>({kind:'clarify',content:content+' Nothing was scheduled.'});
+// Only a server-owned digest and same live binding may supply event cues.
+// Subject, excerpt and caller data are never used as command text.
+export function planBriefingReference(message:string,digest:GmailDigest,bindingId:string,index:number,zone:string,now:Date):RequestPlan{
+  const cues=gmailResultContext({...digest,bindingId},{from:new Date(digest.from),to:new Date(digest.to)})?.events[index]??[];
+  if(cues.length!==1)return clarify('Choose an unambiguous saved interview or assessment.');
+  const cue=cues[0]!, title=cue.kind==='interview'?'Interview':'Assessment';
+  if(!cue.date||!cue.time)return clarify('The saved email has no usable absolute date and time. Verify the email and tell me the exact date and time.');
+  const at=resolveReminderTime(cue.date+' at '+cue.time,now,zone);
+  if(!at)return clarify('Email date/time is ambiguous, past, or outside the supported upcoming window. Verify it and give an explicit time.');
+  const q=message.toLowerCase().trim().replace(/[.!?]+$/,'');
+  if(!q.includes(cue.kind))return clarify('The selected email type does not match the requested action.');
+  const reminder=/^remind me (\d{1,3}) minutes? before (?:that|this|the) (?:interview|assessment)$/.exec(q);
+  if(reminder){
+    const minutes=Number(reminder[1]);
+    const when=new Date(Date.parse(at)-minutes*60000);
+    if(minutes<1||+when-+now<5000)return clarify('The requested reminder is not in the future.');
+    const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(when).map(p=>[p.type,p.value]));
+    return {kind:'single',command:{kind:'reminder',request:message,sourceBinding:bindingId,deviceAlarm:{title:'Check '+title,when:parts.year+'-'+parts.month+'-'+parts.day+' at '+parts.hour+':'+parts.minute}}};
+  }
+  if(/^(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?$/.test(q))
+    return {kind:'single',command:{kind:'calendar',sourceBinding:bindingId,eventRequest:'Schedule '+title+' '+cue.date+' at '+cue.time+' for 30 minutes remind me 15 minutes before'}};
+  return clarify('Use a specific Calendar proposal or relative interview reminder request.');
+}

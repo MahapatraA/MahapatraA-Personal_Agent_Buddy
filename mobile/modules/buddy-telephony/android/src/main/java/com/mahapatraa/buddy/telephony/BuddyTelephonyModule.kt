@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.role.RoleManager
 import android.os.Build
 import android.provider.Settings
+import android.provider.CallLog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -105,6 +106,38 @@ class BuddyTelephonyModule : Module() {
     AsyncFunction("revokeCallerAnnouncement") { token: String ->
       CallerAnnouncements.disable(token)
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("missedCallCapability") {
+      val activity = appContext.currentActivity
+      BuildConfig.DEBUG && IncomingCallControl.roleHeld(activity) && IncomingCallControl.foreground(activity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("readMissedCalls") { from: Double, to: Double ->
+      val activity = requireNotNull(appContext.currentActivity)
+      fun authorized() = MissedCallPolicy.allowed(BuildConfig.DEBUG, IncomingCallControl.roleHeld(activity),
+        IncomingCallControl.foreground(activity),
+        activity.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+      require(from.isFinite() && to.isFinite() && from > 0 && to > from && to - from <= 7 * 86400000.0)
+      check(authorized()) { "Call history is unavailable." }
+      val result = mutableListOf<Map<String, Any?>>()
+      var truncated = false
+      val cursor = activity.contentResolver.query(CallLog.Calls.CONTENT_URI,
+        arrayOf(CallLog.Calls._ID, CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.NUMBER_PRESENTATION),
+        "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.DATE} < ?",
+        arrayOf(CallLog.Calls.MISSED_TYPE.toString(), from.toLong().toString(), to.toLong().toString()),
+        "${CallLog.Calls.DATE} ASC, ${CallLog.Calls._ID} ASC") ?: error("Call history unavailable")
+      cursor.use {
+        while (it.moveToNext()) {
+          if (result.size >= 100) { truncated = true; break }
+          val permitted = it.getInt(4) == CallLog.Calls.PRESENTATION_ALLOWED
+          val number = MissedCallPolicy.number(it.getString(2), permitted)
+          val name = MissedCallPolicy.name(it.getString(1), permitted)
+          result.add(mapOf("id" to it.getLong(0).toString(), "name" to name, "number" to number, "at" to it.getLong(3)))
+        }
+      }
+      check(authorized()) { "Call history authorization changed." }
+      mapOf("items" to result, "truncated" to truncated)
+    }
 
     AsyncFunction("findContacts") { name: String ->
       require(name.isNotBlank() && name.length <= 80)

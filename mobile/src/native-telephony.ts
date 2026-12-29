@@ -6,6 +6,8 @@ import type { CallerDevice, CallerStatus } from './caller-announcements';
 import { isDialNumber, validContactName, validatedContacts } from './telephony';
 
 type NativeTelephony = {
+  missedCallCapability?(): Promise<boolean>;
+  readMissedCalls?(from: number,to:number):Promise<unknown>;
   dialerPreviewAvailable?(): Promise<unknown>;
   openDialerPreview?(): Promise<void>;
   incomingCallStatus?(): Promise<unknown>;
@@ -28,6 +30,26 @@ function native(): NativeTelephony | null {
   if (Platform.OS !== 'android') return null;
   try { return requireOptionalNativeModule<NativeTelephony>('BuddyTelephony'); } catch { return null; }
 }
+
+export const missedCallDevice = {
+  async available() {
+    const device = native();
+    return !!device?.readMissedCalls && !!device.missedCallCapability && AppState.currentState === 'active' && await device.missedCallCapability();
+  },
+  async granted() { return await this.available()&&await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG); },
+  async request() {
+    if (!await this.available()) return false;
+    const permission = PermissionsAndroid.PERMISSIONS.READ_CALL_LOG;
+    return await PermissionsAndroid.check(permission) || await PermissionsAndroid.request(permission) === PermissionsAndroid.RESULTS.GRANTED;
+  },
+  async read(from:number,to:number) {
+    const device = native();
+    if (!device?.readMissedCalls || !await this.available()) return {status:'unavailable' as const};
+    if (!await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG)) return {status:'denied' as const};
+    try { return {status:'available' as const,page:await device.readMissedCalls(from,to)}; }
+    catch { return {status:'unavailable' as const}; }
+  }
+};
 
 export const telephony = {
   available: () => native() !== null,

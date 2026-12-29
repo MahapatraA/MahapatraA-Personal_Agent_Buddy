@@ -21,6 +21,23 @@ async function scheduled(userId: string) {
 describe('briefing persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('commits incremental processing only with the saved snapshot and fences concurrent runs and other mailboxes',async()=>{
+    const user=await account(), other=await account();
+    await repo.configure(user,{...config,includeGmailDigest:true,incrementalGmailBatch:5},before);
+    const settings=await repo.freshSettings(user);
+    const {bindingId}=await repo.incrementalState(user);
+    const batch={bindingId,items:[],ids:['id-a'],previouslyReviewed:0,complete:false,cursor:{start:10,end:100}};
+    const data={sourceStatus:'available' as const,emails:[],truncated:true};
+    const input={day:'2031-01-02',slot:'manual-'+randomUUID(),revision:settings!.revision};
+    const [saved, racing]=await Promise.all([repo.storeManual(user,input,data,due,{batch}),repo.storeManual(user,{...input,slot:'manual-'+randomUUID()},data,due,{batch})]);
+    expect([saved,racing].filter(Boolean)).toHaveLength(1);
+    expect(await repo.knownUnread(user,bindingId,['id-a'])).toEqual(new Set(['id-a']));
+    expect(await repo.knownUnread(other,bindingId,['id-a'])).toEqual(new Set());
+    expect((await repo.incrementalState(user)).checkpoint?.cursor).toEqual(batch.cursor);
+    await repo.clear(user);
+    expect(await repo.knownUnread(user,bindingId,['id-a'])).toEqual(new Set());
+    expect((await repo.incrementalState(user)).checkpoint).toBeUndefined();
+  });
   it('schedules once under concurrent dispatchers, saves once, and isolates and deletes history', async () => {
     const user = await account(), other = await account();
     expect((await repo.configure(user, config, before)).nextRunAt).toEqual(due);

@@ -169,6 +169,13 @@
       "when": 1798544277283,
       "tag": "0023_extended_gmail_digest",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798567427402,
+      "tag": "0024_incremental_briefing",
+      "breakpoints": true
     }
   ]
 }
