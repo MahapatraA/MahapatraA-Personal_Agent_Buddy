@@ -1,3 +1,4 @@
+import { parseHistorySuffix } from '../integrations/gmail-digest/history';
 import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
 import type { LocalCommand } from './commands';
 import { parseJobFields } from '../monitoring/command';
@@ -71,6 +72,9 @@ export function naturalReadIntent(text: string): LocalCommand | null {
   if (mail) return mail;
   const inboxQuestion = /^(?:tell me )?(?:what(?:'s| is) new (?:in|with) my (?:gmail|inbox|emails?)|(?:what|which) (?:new )?(?:emails?|mails?) (?:have I (?:got|received)|did I (?:get|receive)|I (?:got|received)))(?: (today|in the last 24 hours))?$/i.exec(text);
   if (inboxQuestion) return { kind: 'gmail', scope: inboxQuestion[1]?.toLowerCase() === 'today' ? 'today' : 'recent' };
+  const historic=parseHistorySuffix(text);
+  if(historic&&/^(?:show(?: me)?|list|check|read(?: me)?) (?:my )?(?:calendar|schedule|agenda|meetings|appointments|events)$/i.test(historic.rest))
+    return {kind:'calendar',calendarHistory:historic.history};
   const calendar = /^(?:(?:what(?:'s| is) (?:on|in) my (?:calendar|schedule|agenda)|what (?:meetings|appointments|events) (?:do I have|are scheduled)|(?:do I have|have I got) any (?:meetings|appointments|events)|(?:check|show(?: me)?|list|read(?: me)?) (?:my )?(?:calendar|schedule|agenda|meetings|appointments|events))(?: (?:for )?(today|tomorrow|this week))?|(?:what(?:'s| is) my (?:calendar|schedule|agenda)(?: like)?) (today|tomorrow))$/i.exec(text);
   if (calendar) {
     const day = (calendar[1] ?? calendar[2])?.toLowerCase();

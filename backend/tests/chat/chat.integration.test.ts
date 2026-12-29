@@ -5,13 +5,14 @@ import { inArray, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
+import { GoogleService } from '../../src/integrations/google/service';
 import { GmailDigestService } from '../../src/integrations/gmail-digest/service';
 import { CommandRouter } from '../../src/agents/commands';
 import { ChatService } from '../../src/services/chat.service';
 import { WebSearchService } from '../../src/integrations/web-search/service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { agentRuns, agentToolContexts, users, conversations } from '../../src/db/schema';
+import { agentRuns, agentToolContexts, users, conversations,googleConnections,calendarConnections,briefingPreferences } from '../../src/db/schema';
 
 const ids: string[] = [];
 const final = { content: 'reply', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } };
@@ -455,6 +456,54 @@ describe('M5 chat and conversations', () => {
     expect(chat.body.run.localCommand).toBeNull();
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('PRIVATE_CURSOR');
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential interview invitation');
+  });
+
+  it('binds fresh briefing queries, pages, private reads and exact actions to the owner and active result',async()=>{
+    const db=getDatabase(),bindingId=randomUUID(),connectionId=randomUUID(),revision=randomUUID();
+    const generated=new Date(),start=new Date(+generated+86400000),end=new Date(+start+3600000);
+    const scanInbox=vi.fn().mockResolvedValueOnce({items:[{id:'first_PRIVATE_ID',subject:'First interview',snippet:'Please confirm.'},{id:'second_PRIVATE_ID',subject:'Second interview',snippet:'Please reply.'}],complete:false,next:{pageToken:'PRIVATE_CURSOR',skip:0},bindingId})
+      .mockResolvedValueOnce({items:[{id:'third_PRIVATE_ID',subject:'Third interview',snippet:'Please reply.'}],complete:true,bindingId});
+    const gmail={status:vi.fn().mockResolvedValue({configured:true,connected:true}),currentBinding:vi.fn().mockResolvedValue(bindingId)};
+    const reader=new GoogleService();
+    const read=vi.spyOn(reader,'read').mockResolvedValue({id:'second_PRIVATE_ID',from:'recruiter@example.test',date:'',subject:'Second interview',snippet:'Please reply.',text:'Original second email'});
+    const calendar={status:vi.fn().mockResolvedValue({configured:true,connected:true,writeAccess:true}),currentConnection:vi.fn().mockResolvedValue(connectionId),
+      list:vi.fn().mockResolvedValue({items:[{id:'PRIVATE_EVENT',title:'New meeting',start:start.toISOString(),end:end.toISOString(),allDay:false}],nextPageToken:null})};
+    const propose=vi.fn().mockResolvedValue(undefined),generate=vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const router=new CommandRouter({gmail,digest:new GmailDigestService({scanInbox}),calendar,approvals:{propose}});
+    const app=createApp(new ChatService(()=>({generate}),router),reader);
+    const a=await account(app),b=await account(app),id=await conversation(app,a.auth),other=await conversation(app,a.auth);
+    await db.insert(googleConnections).values({userId:a.userId,email:'secondary@example.test',refreshToken:'test-only',bindingId});
+    await db.insert(calendarConnections).values({userId:a.userId,refreshToken:'test-only',connectionId,writeAccess:true});
+    await db.insert(briefingPreferences).values({userId:a.userId,time:'08:00',timezone:'UTC',enabled:true,push:false,includeGmail:true,includeCalendar:true,revision});
+    const send=(message:string,extra:Record<string,unknown>={})=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,message),briefingUnified:true,deviceTimezone:'UTC',...extra}).expect(200);
+    const view=(runId:string,auth=a.auth,conversationId=id)=>request(app).post('/api/chat/result').set('Authorization',auth).send({conversationId,runId});
+    const first=await send('Show my interview emails from recruiter@example.test yesterday');
+    expect(first.body.freshQuery).toBe('email');
+    const firstId=first.body.run.id,shown=await view(firstId).expect(200);
+    expect(shown.body.digest.highlights).toHaveLength(2);
+    expect(JSON.stringify(shown.body)).not.toMatch(/PRIVATE_ID|PRIVATE_CURSOR|bindingId|messageId/);
+    expect(first.body.message.content).toMatch(/1\. /);
+    await view(firstId,b.auth).expect(409);await view(firstId,a.auth,other).expect(409);
+    const index=shown.body.digest.highlights.findIndex((h:{subject:string})=>h.subject==='Second interview');
+    await request(app).post('/api/chat/result/email').set('Authorization',a.auth).send({conversationId:id,runId:firstId,index}).expect(200);
+    expect(read).toHaveBeenCalledWith(a.userId,'second_PRIVATE_ID',expect.any(AbortSignal),bindingId);
+    const cal=await send('Show my calendar');
+    expect(cal.body.freshQuery).toBe('event');
+    expect((await view(cal.body.run.id).expect(200)).body.events[0].title).toBe('New meeting');
+    const page=await send('More emails',{queryContinuation:firstId});
+    expect(page.body.freshQuery).toBe('email');
+    expect(scanInbox.mock.calls[1]![1]).toMatchObject({cursor:{pageToken:'PRIVATE_CURSOR'},expectedBinding:bindingId,filters:{sender:'recruiter@example.test'}});
+    await view(firstId).expect(409);
+    expect((await view(page.body.run.id).expect(200)).body.digest.highlights[0].subject).toBe('Third interview');
+    const selected=await send('Remind me 15 minutes before that meeting',{allowActions:true,briefingReference:{queryRunId:cal.body.run.id,kind:'event',index:0}});
+    expect(propose).toHaveBeenCalledWith(a.userId,selected.body.run.id,'device-reminder','schedule_reminder',expect.objectContaining({deviceAlarm:{title:'New meeting'}}),undefined,expect.objectContaining({calendar:connectionId,revision}));
+    const rejected=await send('Schedule that interview',{allowActions:true,briefingReference:{queryRunId:firstId,kind:'email',index:0}});
+    expect(rejected.body.message.content).toContain('unavailable');
+    expect(propose).toHaveBeenCalledOnce();
+    await db.update(briefingPreferences).set({includeGmail:false,revision:randomUUID()}).where(eq(briefingPreferences.userId,a.userId));
+    await view(page.body.run.id).expect(409);
+    await request(app).post('/api/chat/result/email').set('Authorization',a.auth).send({conversationId:id,runId:page.body.run.id,index:0}).expect(409);
+    expect(read).toHaveBeenCalledOnce();expect(generate).not.toHaveBeenCalled();
   });
 
   it('classifies an unmatched fresh request once, persists private provenance and excludes the result from subsequent chat', async () => {

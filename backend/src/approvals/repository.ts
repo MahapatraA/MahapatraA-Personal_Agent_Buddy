@@ -12,7 +12,7 @@ import { jobsConfig } from '../jobs/config';
 import { CalendarService } from '../integrations/calendar/service';
 import { calendarWritesEnabled } from '../integrations/calendar/config';
 import { validateEvent } from '../integrations/calendar/event';
-import { actionFingerprint, semanticActionFingerprint, actionSchema, parseAction, type ApprovalAction } from './actions';
+import { actionFingerprint, semanticActionFingerprint, legacyEquivalentFingerprint, actionSchema, parseAction, type ApprovalAction } from './actions';
 
 type Row = typeof approvals.$inferSelect;
 const missing = () => new HttpError(404, 'Approval not found.');
@@ -52,7 +52,7 @@ export class ApprovalRepository {
     if (!this.jobsEnabled() || !sources.length || action.sourceFingerprint !== sourceFingerprint(sources) ||
         action.sourceFingerprint !== sourceFingerprint(action.sources)) throw conflict();
   }
-  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date(), source?:{gmail?:string;calendar?:string}) {
+  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date(), source?:{gmail?:string;calendar?:string;revision?:string}) {
     const action = parseAction(name, input);
     validateSchedule(action, now, this.jobsEnabled);
     return this.database().transaction(async tx => {
@@ -61,7 +61,7 @@ export class ApprovalRepository {
       if (!run?.allowActions || run.status !== 'running' || run.leaseExpiresAt <= now) throw conflict();
       if(source?.gmail||source?.calendar){
         const [pref]=run.briefingReferenceHash?await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId)):[undefined];
-        if(run.briefingReferenceHash&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar))throw conflict();
+        if(run.briefingReferenceHash&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!source.revision&&!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar||source.revision&&source.revision!==pref.revision))throw conflict();
         if(source.gmail){
           const [connection]=await tx.select({binding:googleConnections.bindingId}).from(googleConnections).where(eq(googleConnections.userId,userId));
           if(connection?.binding!==source.gmail)throw conflict();
@@ -92,7 +92,8 @@ export class ApprovalRepository {
             inArray(approvals.status,['pending','executed','failed']),gt(approvals.createdAt,new Date(+now-31*86400000))))
           .orderBy(desc(approvals.createdAt)).limit(501);
         if(recent.length>500||recent.some(row=>(row.status!=='failed'||row.error==='calendar_outcome_unknown')&&(row.fingerprint===actionFingerprint(row.id,userId,row.runId,action)||
-          (row.semantic??(row.payload?semanticActionFingerprint(row.id,userId,row.payload):null))===semanticActionFingerprint(row.id,userId,action))))
+          (row.semantic??(row.payload?semanticActionFingerprint(row.id,userId,row.payload):null))===semanticActionFingerprint(row.id,userId,action)||
+          !row.semantic&&!row.payload&&legacyEquivalentFingerprint(row.id,userId,row.runId,row.fingerprint,action))))
           throw new HttpError(409,'An identical action or equivalent action may already exist. Check Approvals before proposing it again.');
       }
       const [pending] = await tx.select({ n: count() }).from(approvals).where(and(eq(approvals.userId, userId), eq(approvals.status, 'pending')));
@@ -131,8 +132,9 @@ export class ApprovalRepository {
         if (row.status === 'expired' || row.status === 'cancelled' || (decision === 'approve' && ['executed', 'failed'].includes(row.status)) || (decision === 'reject' && row.status === 'rejected')) return view(row);
         throw conflict();
       }
+      let verifiedSemantic=row.semanticFingerprint;
       const finish = async (status: Row['status'], resultId: string | null = null, errorCode: string | null = null) => {
-        const [updated] = await tx.update(approvals).set({ status, resultId, errorCode, payload: null, decidedAt: now }).where(eq(approvals.id, id)).returning();
+        const [updated] = await tx.update(approvals).set({ status, resultId, errorCode, payload: null, semanticFingerprint:verifiedSemantic, decidedAt: now }).where(eq(approvals.id, id)).returning();
         return view(updated);
       };
       if (row.expiresAt <= now) return finish('expired', null, 'expired');
@@ -142,6 +144,9 @@ export class ApprovalRepository {
       const parsed = actionSchema.safeParse(row.payload);
       if (!parsed.success || parsed.data.kind !== row.kind || actionFingerprint(id, userId, row.runId, parsed.data) !== row.fingerprint) return finish('failed', null, 'invalid_preview');
       const action = parsed.data;
+      // Legacy pending rows still have the exact validated payload. Preserve only
+      // its salted semantic digest before erasing it, including uncertain writes.
+      verifiedSemantic??=semanticActionFingerprint(row.id,userId,action);
       if (action.kind === 'schedule_reminder' && action.deviceAlarm && !deviceAlarmConsent) throw new HttpError(409, 'Review and approve this alarm on the updated Android app.');
       if (action.kind === 'calendar_create') {
         // Durable at-most-once dispatch claim. A process crash or uncertain network response

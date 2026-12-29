@@ -1,5 +1,5 @@
 import { pgTable, pgEnum, uuid, varchar, text, timestamp, integer, boolean, jsonb, index, unique, foreignKey } from 'drizzle-orm/pg-core';
-import type { GmailResultContext } from '../../agents/tool-context';
+import type { ToolResultContext } from '../../agents/tool-context';
 import { users } from './users';
 
 export const runStatus = pgEnum('agent_run_status', ['running', 'completed', 'failed', 'cancelled']);
@@ -37,7 +37,7 @@ export const agentRuns = pgTable('agent_runs', {
 ]);
 export const agentToolContexts = pgTable('agent_tool_contexts', {
   runId: uuid('run_id').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
-  context: jsonb('context').$type<GmailResultContext>().notNull(),
+  context: jsonb('context').$type<ToolResultContext>().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
 }, t => [index('agent_tool_contexts_expiry_idx').on(t.expiresAt)]);
 export const messages = pgTable('messages', {

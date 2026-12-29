@@ -86,3 +86,10 @@ it('recovers a completed replay only for an explicitly retained request UUID',as
   f.chat.mockResolvedValueOnce({...result,replayed:true});
   expect(await briefingFollowup(item,'Question',true,{...f,recovering:true})).toEqual({kind:'ai',text:'Hello'});
 });
+
+it('uses the server-confirmed query identity and sends only the explicit continuation reference',async()=>{
+ const f=fixture();
+ f.chat.mockResolvedValueOnce({...result,run:{...result.run,id:'new-run',localCommand:'calendar'},freshQuery:'event'});
+ expect(await briefingFollowup(item,'More events',true,f,true,false,undefined,true,'prior-run')).toEqual({kind:'action',text:'Hello',runId:'new-run',query:{kind:'event',runId:'new-run'}});
+ expect(f.chat).toHaveBeenCalledExactlyOnceWith({conversationId:'conversation',requestId:'request',message:'More events',useMemory:false,allowActions:true,deviceTimezone:'Asia/Kolkata',queryContinuation:'prior-run',briefingUnified:true});
+});

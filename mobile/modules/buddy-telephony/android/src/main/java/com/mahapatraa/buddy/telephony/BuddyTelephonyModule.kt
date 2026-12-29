@@ -107,6 +107,17 @@ class BuddyTelephonyModule : Module() {
       CallerAnnouncements.disable(token)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("missedCallStatus") {
+      val activity = appContext.currentActivity
+      val supported = Build.VERSION.SDK_INT >= 29
+      val roleAvailable = if (supported && DIALER_UI_READY && IncomingCallControl.foreground(activity))
+        runCatching { activity?.getSystemService(RoleManager::class.java)?.isRoleAvailable(RoleManager.ROLE_DIALER) == true }.getOrDefault(false)
+      else false
+      MissedCallPolicy.status(DIALER_UI_READY, supported, IncomingCallControl.foreground(activity), roleAvailable,
+        IncomingCallControl.roleHeld(activity),
+        activity?.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("missedCallCapability") {
       val activity = appContext.currentActivity
       BuildConfig.BUDDY_DIALER_PREVIEW && IncomingCallControl.roleHeld(activity) && IncomingCallControl.foreground(activity)

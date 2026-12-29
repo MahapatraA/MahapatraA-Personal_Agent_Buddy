@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {planBriefingReference,planEventReference,type BriefingReference} from '../briefings/reference';
 import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
-import type { GmailResultContext } from '../agents/tool-context';
+import { freshAuthorized,getFreshContext,planFreshReference,planFreshContinuation } from '../briefings/fresh-context';
+import type { ToolResultContext } from '../agents/tool-context';
 import { agentToolContexts, agentRuns, approvals, conversations, messages, users, dailyBriefings, googleConnections, calendarConnections, briefingPreferences, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
@@ -84,7 +85,7 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string, queryContinuation?:string): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -92,7 +93,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const now = new Date();
     await expireRuns(tx, id, now);
     const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
-    const referenceHash=briefingReference||briefingActionOnly||briefingUnified?createHash('sha256').update(JSON.stringify([briefingReference??null,deviceTimezone,briefingActionOnly,briefingUnified])).digest('hex'):null;
+    const referenceHash=briefingReference||briefingActionOnly||briefingUnified?createHash('sha256').update(JSON.stringify([briefingReference??null,deviceTimezone,briefingActionOnly,briefingUnified,...(queryContinuation?[queryContinuation]:[])])).digest('hex'):null;
     if (existing) {
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
       if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || existing.briefingReferenceHash !== referenceHash) throw conflict('Request ID already used with different input.');
@@ -119,7 +120,14 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
     let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
-    if(briefingReference){
+    if(queryContinuation){
+      const context=briefingUnified?await getFreshContext(tx,userId,id,queryContinuation,now):null;
+      resolved=context?planFreshContinuation(content,context):{kind:'clarify',content:'That query has expired or is no longer authorized. Repeat it before requesting more results.'};
+    }else if(briefingReference&&'queryRunId' in briefingReference){
+      const context=allowActions&&briefingUnified?await getFreshContext(tx,userId,id,briefingReference.queryRunId,now):null;
+      resolved=context?planFreshReference(content,context,briefingReference,deviceTimezone??context.pref.timezone,now):
+        {kind:'clarify',content:'This query result is unavailable, expired or no longer authorized. Repeat the query. Nothing was scheduled.'};
+    }else if(briefingReference){
       const [snap]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,briefingReference.day),eq(dailyBriefings.slot,briefingReference.slot)));
       const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
       const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
@@ -149,8 +157,9 @@ export async function beginRun(db: Database, userId: string, id: string, request
 }
 export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }
 export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
-export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: GmailResultContext) {
+export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: ToolResultContext) {
   return db.transaction(async tx => {
+    if(toolContext?.fresh)await lockOwner(tx,userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.id, runId)));
@@ -159,6 +168,10 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     if (run.leaseExpiresAt <= now) {
       finish = { status: 'failed', errorCode: 'run_expired' };
     }
+    if(toolContext?.fresh&&!await freshAuthorized(tx,userId,toolContext)){
+      toolContext=undefined;
+      if(finish.status==='completed')finish={status:'completed',content:'Source authorization changed during the query. Repeat it after authorizing the source.'};
+    }
     let message: Message | null = null;
     if (finish.status === 'completed') {
       [message] = await tx.insert(messages).values({ conversationId: id, runId, sequence: row.nextSequence, role: 'assistant', content: finish.content }).returning();
@@ -166,7 +179,7 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     }
     const [updated] = await tx.update(agentRuns).set({ ...metrics, ...(semanticMarker && (!run.localCommand || run.localCommand === 'agent') ? { localCommand: semanticMarker } : {}), status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
-    if (finish.status === 'completed' && updated.localCommand === 'gmail' && toolContext) {
+    if (finish.status === 'completed' && toolContext && updated.localCommand === toolContext.kind) {
       await tx.insert(agentToolContexts).values({ runId, context: toolContext, expiresAt: new Date(+now + CONTEXT_TTL_MS) });
     }
     if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })

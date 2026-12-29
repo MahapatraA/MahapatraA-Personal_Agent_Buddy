@@ -1,10 +1,12 @@
 import { normalizeNamedDate } from '../integrations/calendar/date-time';
+import type { CalendarEvent } from '../integrations/calendar/client';
 import type { GmailDigest } from '../integrations/gmail-digest/digest';
 import type { GmailFocus } from '../integrations/gmail-digest/filters';
 import type { InboxWindow, InboxCursor } from '../integrations/gmail-digest/scan';
 
-// Server-only data from a completed local read. Never include this structure in
-// an API response, LLM prompt, approval payload, or public web query.
+// Server-only data from a completed local read. Explicit fresh-result views
+// project only previously displayed fields; never expose this object, IDs, bindings,
+// cursor or private data to a model, approval payload or public web query.
 export type EventCue = { kind: 'interview' | 'assessment'; date?: string; time?: string };
 const explicitTime = /^(?:on|for) (\d{4}-\d{2}-\d{2})(?: at)? ((?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:0?[1-9]|1[0-2]) ?(?:am|pm))$/i;
 function cue(kind: EventCue['kind'], timing: string | undefined): EventCue {
@@ -28,7 +30,16 @@ export type GmailResultContext = {
   totals?: Pick<GmailDigest, 'scanned' | 'counts' | 'actionCount' | 'matched'>;
   // Only typed events evidenced in the displayed digest; no raw email text.
   events: EventCue[][];
+  // Only for explicit unified briefing reads; bounded and expires with this run.
+  fresh?: { revision: string; digest: Pick<GmailDigest, 'from'|'to'|'scanned'|'complete'|'counts'|'highlights'|'actionCount'> };
 };
+export type CalendarResultContext = {kind:'calendar';bindingId:string;fresh:{revision:string;events:CalendarEvent[];truncated:boolean;window:{from:string;to:string;label:string;next:string|null}}};
+export type ToolResultContext=GmailResultContext|CalendarResultContext;
+export function freshGmailContext(context:GmailResultContext,digest:GmailDigest,revision:string):GmailResultContext{
+  const {from,to,scanned,complete,counts,highlights,actionCount}=digest;
+  return {...context,fresh:{revision,digest:{from,to,scanned,complete,counts,highlights:highlights.slice(0,10),actionCount}}};
+}
+
 export function gmailResultContext(digest: GmailDigest, window: InboxWindow, focus?: GmailFocus, preceding?: GmailResultContext['totals']): GmailResultContext | undefined {
   if (!digest.bindingId) return undefined;
   const { from, to, cursor: _cursor, expectedBinding: _binding, ...query } = window;

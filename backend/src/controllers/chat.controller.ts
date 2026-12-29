@@ -8,8 +8,8 @@ import { parse, userId } from './conversation.controller';
 
 const runChat = boundedWork(8);
 const body = z.strictObject({
-  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional(), briefingActionOnly: z.literal(true).optional(), briefingUnified: z.literal(true).optional(), briefingReference:briefingReferenceSchema.optional()
-}).refine(input=>!input.briefingReference||!!(input.allowActions&&(input.briefingUnified||input.briefingActionOnly)), 'Reference requires briefing action consent.').refine(input => !input.briefingActionOnly || (input.allowActions && !input.useMemory && !input.briefingUnified), 'Briefing actions require explicit action permission and memory off.');
+  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional(), briefingActionOnly: z.literal(true).optional(), briefingUnified: z.literal(true).optional(), briefingReference:briefingReferenceSchema.optional(),queryContinuation:z.uuid().optional()
+}).refine(input=>!input.queryContinuation||!!(input.briefingUnified&&!input.briefingReference),'Query pagination requires an authorized briefing context.').refine(input=>!input.briefingReference||!!(input.allowActions&&(input.briefingUnified||input.briefingActionOnly)), 'Reference requires briefing action consent.').refine(input => !input.briefingActionOnly || (input.allowActions && !input.useMemory && !input.briefingUnified), 'Briefing actions require explicit action permission and memory off.');
 export function chatController(service: ChatService) {
   return async (req: Request, res: Response): Promise<void> => {
     const input = parse(body, req.body);

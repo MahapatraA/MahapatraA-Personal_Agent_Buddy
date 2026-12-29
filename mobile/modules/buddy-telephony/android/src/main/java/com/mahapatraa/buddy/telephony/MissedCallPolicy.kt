@@ -1,6 +1,16 @@
 package com.mahapatraa.buddy.telephony
 
 internal object MissedCallPolicy {
+  fun status(candidate: Boolean, supported: Boolean, foreground: Boolean, roleAvailable: Boolean, roleHeld: Boolean, permission: Boolean): String = when {
+    !supported -> "unsupported"
+    !candidate -> "candidateRequired"
+    !foreground -> "foregroundRequired"
+    !roleAvailable -> "roleUnavailable"
+    !roleHeld -> "roleRequired"
+    !permission -> "permissionRequired"
+    else -> "available"
+  }
+
   fun allowed(optedInCandidate: Boolean, role: Boolean, foreground: Boolean, permission: Boolean) =
     optedInCandidate && role && foreground && permission
 

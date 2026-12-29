@@ -3,7 +3,9 @@ import { resolveReminderTime } from '../agents/reminder-draft';
 import { gmailResultContext } from '../agents/tool-context';
 import type { GmailDigest } from '../integrations/gmail-digest/digest';
 import type { RequestPlan } from '../agents/planner';
-export const briefingReferenceSchema=z.strictObject({day:z.iso.date(),slot:z.string().regex(/^(?:legacy|[0-2]\d:[0-5]\d|manual-[0-9a-f-]{36})$/),index:z.number().int().min(0).max(49),kind:z.enum(['email','event']).optional()}).refine(r=>r.kind==='event'||r.index<10);
+const savedReferenceSchema=z.strictObject({day:z.iso.date(),slot:z.string().regex(/^(?:legacy|[0-2]\d:[0-5]\d|manual-[0-9a-f-]{36})$/),index:z.number().int().min(0).max(49),kind:z.enum(['email','event']).optional()}).refine(r=>r.kind==='event'||r.index<10);
+export const freshActionReference=z.strictObject({queryRunId:z.uuid(),kind:z.enum(['email','event']),index:z.number().int().min(0).max(9)});
+export const briefingReferenceSchema=z.union([savedReferenceSchema,freshActionReference]);
 export type BriefingReference=z.infer<typeof briefingReferenceSchema>;
 const clarify=(content:string):RequestPlan=>({kind:'clarify',content:content+' Nothing was scheduled.'});
 // Only a server-owned digest and same live binding may supply event cues.
