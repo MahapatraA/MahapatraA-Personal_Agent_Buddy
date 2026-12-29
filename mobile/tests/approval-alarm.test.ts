@@ -1,0 +1,48 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Approval, BuddyApi } from '../src/api';
+const native = vi.hoisted(() => ({
+  status: vi.fn(), addStandalone: vi.fn(), add: vi.fn()
+}));
+vi.mock('../src/event-alarm', () => ({ eventAlarm: native }));
+import { decideWithAlarm } from '../src/approval-alarm';
+const item: Approval = {id:'00000000-0000-4000-8000-000000000001',runId:'00000000-0000-4000-8000-000000000002',kind:'schedule_reminder',status:'pending',
+  payload:{kind:'schedule_reminder',scheduledAt:'2031-01-01T01:00:00Z',deviceAlarm:{title:'Interview'}},fingerprint:'a'.repeat(64),
+  resultId:null,errorCode:null,createdAt:'2031-01-01T00:00:00Z',expiresAt:'2031-01-01T00:10:00Z',decidedAt:null};
+const executed = {...item,status:'executed' as const,resultId:item.id,payload:null};
+const allowed = {supported:true,exact:true,notifications:true,audible:true,standaloneSupported:true};
+describe('device reminder approval handoff', () => {
+  beforeEach(() => { vi.resetAllMocks(); native.status.mockResolvedValue(allowed); native.addStandalone.mockResolvedValue({}); });
+  function fixture() {
+    const decide = vi.fn().mockResolvedValue(executed);
+    return {decide, api:{decideApproval:decide} as unknown as BuddyApi};
+  }
+  it('requires permission then exact approval before registering; reports only confirmed native success', async () => {
+    const {decide,api}=fixture();
+    const result=await decideWithAlarm(api,'owner',item,'approve',false,()=>true);
+    expect(decide).toHaveBeenCalledExactlyOnceWith(item.id,item.fingerprint,'approve',true);
+    expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z');
+    expect(result.notice).toContain('registered');
+    native.addStandalone.mockRejectedValueOnce(Error('not registered'));
+    expect((await decideWithAlarm(api,'owner',item,'approve',false,()=>true)).notice).toContain('not confirmed');
+  });
+  it('fails closed if permission is missing, the user declines or the session changes', async () => {
+    const {decide,api}=fixture();
+    native.status.mockResolvedValueOnce({...allowed,exact:false});
+    await expect(decideWithAlarm(api,'owner',item,'approve',false,()=>true)).rejects.toThrow('permissions');
+    expect(decide).not.toHaveBeenCalled(); expect(native.addStandalone).not.toHaveBeenCalled();
+    decide.mockResolvedValueOnce({...item,status:'rejected',payload:null});
+    await decideWithAlarm(api,'owner',item,'reject',false,()=>true);
+    expect(native.addStandalone).not.toHaveBeenCalled();
+    let current=true;decide.mockImplementationOnce(async()=>{current=false;return executed;});
+    expect((await decideWithAlarm(api,'owner',item,'approve',false,()=>current)).notice).toContain('not confirmed');
+    expect(native.addStandalone).not.toHaveBeenCalled();
+  });
+  it('does not register an unknown or failed authorization', async () => {
+    const {decide,api}=fixture();
+    decide.mockResolvedValueOnce({...executed,resultId:'different'});
+    expect((await decideWithAlarm(api,'owner',item,'approve',false,()=>true)).notice).toContain('not confirmed');
+    decide.mockResolvedValueOnce({...executed,status:'failed',resultId:null});
+    expect((await decideWithAlarm(api,'owner',item,'approve',false,()=>true)).notice).toContain('not completed');
+    expect(native.addStandalone).not.toHaveBeenCalled();
+  });
+});

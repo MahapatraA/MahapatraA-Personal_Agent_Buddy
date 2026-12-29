@@ -86,7 +86,7 @@ describe('same-conversation contextual task planning', () => {
       expect(planWithContext('15 minutes before', [...incomplete, interruption], now).kind).not.toBe('single');
     expect(planWithContext('15 minutes before', [turn(incomplete[0].content, 'agent', { finishedAt: new Date(+now - CONTEXT_TTL_MS - 1) })], now).kind).not.toBe('single');
     expect(planWithContext('Show my calendar', incomplete, now)).toEqual({ kind: 'single', command: { kind: 'calendar' } });
-    expect(planWithContext('Remind me in 30 minutes', incomplete, now)).toEqual({ kind: 'single', command: { kind: 'reminder', request: 'Remind me in 30 minutes' } });
+    expect(planWithContext('Remind me in 30 minutes', incomplete, now)).toMatchObject({ kind: 'single', command: { kind: 'reminder', deviceAlarm: { title: 'Reminder', when: 'in 30 minutes' } } });
   });
 
   it('rejects mixed actions, invalid fields and local-day rollover before creating a proposal', async () => {

@@ -1,3 +1,4 @@
+import { stepReminderDraft } from './reminder-draft';
 import { classifyCommand, type LocalCommand, type LocalCommandKind } from './commands';
 import { classifyWebCommand, type WebCommand } from '../integrations/web-search/command';
 import { withAbort } from './abort';
@@ -23,6 +24,8 @@ function localIntent(message: string): Command | null {
   if (eventRequest.test(text)) text = text.replace(/(?:,? and|,? then) (remind me (?:before \d{1,5} (?:minutes?|mins?|hours?|hrs?)|\d{1,5} (?:minutes?|mins?|hours?|hrs?) before))$/i, ' $1');
   text = text.replace(/’/g, "'")
     .replace(/^(?:set|create) (?:a )?reminder (?:for )?(?=(?:in |at |today at |tomorrow at ))/i, 'Remind me ');
+  const reminder = stepReminderDraft(text, undefined, Date.now());
+  if (reminder?.kind === 'ready') return { kind: 'reminder', request: text, deviceAlarm: { title: reminder.title, when: reminder.when, dayEnteredAt: reminder.dayEnteredAt } };
   const draft = /^(?:schedule|create|add|book) (?:an? )?(?:calendar )?event (?:called|for) ([\p{L}\p{N} ._()&'-]{1,100})$/iu.exec(text);
   if (draft && !/\b(?:today|tomorrow|at \d|remind me|and then)\b|\d{4}-\d{2}-\d{2}$/i.test(draft[1]))
     return { kind: 'calendar', draftTitle: draft[1].trim() };
@@ -97,16 +100,29 @@ export function planRequest(message: string): RequestPlan {
   if (command) return { kind: 'single', command };
   if (/^(?:(?:can|could|would) you )?(?:please )?(?:summari[sz]e|summeri[sz]e|brief me on|give me a summary of)\b/i.test(text) && /\b(?:gmails?|emails?|inbox)\b/i.test(text))
     return { kind: 'clarify', content: 'I can summarize recent or unread inbox messages from your connected Gmail, or up to 25 messages in Gmail result order. Which messages would you like? No email was accessed.' };
+  const reminder = stepReminderDraft(message, undefined, Date.now());
+  if (reminder?.kind === 'collect' || reminder?.kind === 'cancel') return { kind: 'clarify', content: reminder.reply };
   const unsupported = unsupportedReadIntent(commandText(text));
   if (unsupported) return { kind: 'clarify', content: unsupported };
   if (/^(?:set|create|schedule) (?:a )?reminder\b/i.test(commandText(text)))
     return { kind: 'clarify', content: 'When should I remind you? For a generic reminder, give a future time (for example, in 20 minutes). For an event reminder, name the event, date, time and minutes before. Nothing was scheduled.' };
+  if (/^(?:remind me|set (?:an? )?alarm)\b/i.test(commandText(text)))
+    return { kind: 'clarify', content: 'Say “Remind me to check my interview in 20 minutes” or “Set an alarm tomorrow at 10 AM”. Nothing was scheduled.' };
   // Direct dialing and application submission are intentionally not backend tools.
   if (/^(?:call|dial)\b/i.test(text.replace(polite, '')))
     return { kind: 'clarify', content: 'Use Buddy on your phone: say “Call Mom” or open Contacts and confirm the saved contact. No call was placed.' };
   if (/^(?:apply (?:to|for)|submit (?:my |the )?(?:job )?application|tailor (?:my |the )?resume)\b/i.test(text.replace(polite, '')))
     return { kind: 'clarify', content: 'Open Discover jobs, save the exact listing, then use Job applications to tailor your resume from your own facts and review the application. No application was submitted.' };
   return { kind: 'chat' };
+}
+
+// An interactive briefing action turn is local-only, even with action
+// permission. It cannot call the model, read other tools or propose other writes.
+export function restrictBriefingActionPlan(plan: RequestPlan): RequestPlan {
+  if (plan.kind === 'single' && (plan.command.kind === 'reminder' && !!plan.command.deviceAlarm ||
+      plan.command.kind === 'calendar' && (!!plan.command.eventRequest || !!plan.command.draftTitle))) return plan;
+  if (plan.kind === 'clarify') return plan;
+  return { kind: 'clarify', content: 'In briefing action mode, ask to create a Calendar event or a Buddy alarm. State the title, date and time, and for Calendar the reminder offset. Nothing was scheduled.' };
 }
 
 export function planMarker(plan: RequestPlan): LocalCommandKind | null {

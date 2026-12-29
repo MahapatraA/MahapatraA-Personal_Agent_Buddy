@@ -1,3 +1,4 @@
+import { resolveReminderTime } from './reminder-draft';
 import { continuation, gmailResultContext, type GmailResultContext } from './tool-context';
 import { historyWindow, type GmailHistory } from '../integrations/gmail-digest/history';
 import type { GmailFocus, GmailFilters, GmailPeriod } from '../integrations/gmail-digest/filters';
@@ -23,7 +24,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -149,8 +150,16 @@ export class CommandRouter {
               : 'Push is not configured on the backend. Open Notifications for setup status. No notification was sent.';
           case 'reminder': {
             if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
-            if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
             const zone = await commandZone();
+            if (command.deviceAlarm) {
+              const { title, when, dayEnteredAt } = command.deviceAlarm;
+              const scheduledAt = resolveReminderTime(when, now(), zone, dayEnteredAt);
+              if (!scheduledAt) return 'Choose an unambiguous future alarm time within 30 days (at least 5 seconds away). Time zone: ' + zone + '. Nothing was scheduled.';
+              signal.throwIfAborted();
+              await this.dependencies.approvals.propose(userId, run.id, 'device-reminder', 'schedule_reminder', { scheduledAt, deviceAlarm: { title } });
+              return 'Buddy alarm proposal: ' + title + ' — ' + proposalTime(scheduledAt, zone) + ' (' + zone + '). Review and approve on your Android phone to register a local ringing alarm. No alarm was scheduled yet.';
+            }
+            if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
             const scheduledAt = parseReminderRequest(command.request, now(), zone);
             if (!scheduledAt) return 'Choose an unambiguous future time within 30 days, for example: Remind me in 30 minutes. Time zone: ' + zone + ' (device or Daily briefing fallback).';
             signal.throwIfAborted();

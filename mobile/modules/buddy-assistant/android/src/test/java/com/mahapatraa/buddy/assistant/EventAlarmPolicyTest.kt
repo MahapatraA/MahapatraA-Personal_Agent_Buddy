@@ -22,6 +22,16 @@ class EventAlarmPolicyTest {
     assertEquals(at + EVENT_ALARM_SNOOZE_MS, eventAlarmSnooze(at + EVENT_ALARM_SNOOZE_MS, at) ?: -1L)
     assertNull(eventAlarmSnooze(at + EVENT_ALARM_SNOOZE_MS - 1L, at))
   }
+  @Test fun standaloneValidationAndSnooze() {
+    val now = 1000000L
+    assertTrue(validStandaloneAlarm("Interview", now + 10000, now))
+    assertFalse(validStandaloneAlarm(" Private ", now + 10000, now))
+    assertFalse(validStandaloneAlarm("Bad\nlabel", now + 10000, now))
+    assertFalse(validStandaloneAlarm("Interview", now, now))
+    assertFalse(validStandaloneAlarm("Interview", now + 31L * 86400000L, now))
+    assertEquals(now + EVENT_ALARM_SNOOZE_MS, alarmSnooze(true, now, now) ?: -1L)
+    assertNull(alarmSnooze(false, now, now))
+  }
   @Test fun snoozedOccurrenceHasDistinctIdentity() {
     assertNotEquals(eventAlarmIdentity("same-id", 1000), eventAlarmIdentity("same-id", 301000))
     assertNotEquals(eventAlarmIdentity("old-id", 1000), eventAlarmIdentity("new-id", 1000))

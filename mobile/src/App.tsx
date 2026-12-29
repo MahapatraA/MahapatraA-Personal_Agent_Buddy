@@ -166,7 +166,7 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
     <Text style={styles.subheading} accessibilityRole="header">Your day</Text>
     <NavRow title="Daily briefing" detail="Review scheduled summaries" onPress={() => navigation.navigate('Briefings')} />
     <NavRow title="Gmail" detail="Search and analyze approved email previews" onPress={() => navigation.navigate('Gmail')} />
-    <NavRow title="Calendar" detail="View events and manage optional creation access" onPress={() => navigation.navigate('Calendar')} />
+    <NavRow title="Calendar &amp; alarms" detail="Events and standalone ringing reminders" onPress={() => navigation.navigate('Calendar')} />
     {Platform.OS === 'android' && <NavRow title="Call contacts" detail="Find a number on this device and open the phone app" onPress={() => navigation.navigate('Contacts')} />}
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
     {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
@@ -564,7 +564,7 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
             {item.localCommand === 'applications' && <Button title="Job applications" onPress={() => openTool('Applications')} />}
             {item.localCommand === 'notifications' && <Button title="Notifications" onPress={() => openTool('Notifications')} />}
             {item.localCommand === 'gmail' && <Button title="Gmail" onPress={() => openTool('Gmail')} />}
-            {item.localCommand === 'calendar' && <Button title="Calendar" onPress={() => openTool('Calendar')} />}
+            {['calendar', 'reminder'].includes(item.localCommand ?? '') && <Button title="Calendar" onPress={() => openTool('Calendar')} />}
             {item.localCommand === 'jobs' && <Button title="Discover jobs" onPress={() => openTool('JobDiscovery')} />}
             {item.localCommand === 'briefing' && <Button title="Daily briefing" onPress={() => openTool('Briefings')} />}
             {['calendar', 'jobs', 'reminder'].includes(item.localCommand) && <Button title="Review approvals" onPress={() => openTool('Approvals')} />}
@@ -882,7 +882,7 @@ export default function App() {
           <Stack.Screen name="JobMonitoring" options={{ title: "Job monitoring" }}>{({ navigation }) => <JobMonitoringScreen api={api} openHistory={() => navigation.navigate('JobDiscovery')} />}</Stack.Screen>
           <Stack.Screen name="JobDiscovery" options={{ title: "Job discovery" }}>{({ navigation }) => <JobDiscoveryScreen api={api} prepare={(jobKey, jobTitle) => navigation.navigate('Applications', { jobKey, jobTitle })} />}</Stack.Screen>
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
-          <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
+          <Stack.Screen name="Calendar" options={{ title: "Calendar & alarms" }}>{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
           <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs.owner === user.id ? chatPrefs.prefs : defaultPreferences()} prefsBusy={chatPrefs.owner !== user.id || chatPrefs.busy} prefsError={chatPrefs.owner === user.id ? chatPrefs.error : ''} setPrefs={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
         </Stack.Navigator>

@@ -17,7 +17,7 @@ export type CalendarPreview = z.infer<typeof calendarPreviewSchema>;
 export type ManualCalendarInput = { title: string; date: string; time: string; timezone: string; durationMinutes: number; reminderMinutes: number };
 const approvalPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
-  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string() }),
+  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string(), deviceAlarm: z.object({ title: z.string().min(1).max(100) }).optional() }),
   z.object({ kind: z.literal('calendar_create'), title: z.string(), start: z.iso.datetime(), end: z.iso.datetime(), timezone: z.string().refine(zone => { try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; } }), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() }),
   z.object({ kind: z.literal('job_monitor_configure'), query: z.string().max(100), location: z.string().max(100), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), timezone: z.string(), push: z.boolean(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/), sources: z.array(jobSourceSchema).min(1).max(5) })
 ]);
@@ -123,7 +123,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
@@ -310,8 +310,8 @@ export class BuddyApi {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
   }
   listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
-  decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject') {
-    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true }, 30000);
+  decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject', deviceAlarmConsent = false) {
+    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}) }, 30000);
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
   searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }

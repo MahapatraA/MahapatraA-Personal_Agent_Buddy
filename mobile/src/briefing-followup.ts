@@ -2,7 +2,7 @@ import type { Briefing, ChatInput, ChatResult } from './api';
 import { briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 
 export type BriefingFollowup = { kind: 'stop' | 'unavailable' | 'stale' } |
-  { kind: 'local' | 'draft' | 'ai'; text: string };
+  { kind: 'local' | 'draft' | 'ai'; text: string } | { kind: 'action'; text: string; runId: string };
 type FollowupPort = {
   current: () => boolean;
   conversationId: () => string | undefined;
@@ -14,14 +14,14 @@ type FollowupPort = {
 };
 
 /** Local briefing text never enters the chat request. Only separately consented
- * user questions enter chat, with memory and action proposals disabled. */
-export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort): Promise<BriefingFollowup> {
+ * user questions enter chat. Action mode uses a separate conversation and a local-only backend scope. */
+export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort, actionMode = false): Promise<BriefingFollowup> {
   if (!port.current()) return { kind: 'stale' };
   const text = question.trim();
   if (isBriefingStop(text)) return { kind: 'stop' };
   const topic = briefingTopic(text);
   if (topic) return { kind: 'local', text: briefingNarration(item, topic) };
-  if (!aiEnabled || !text) return { kind: 'draft', text };
+  if ((!aiEnabled && !actionMode) || !text) return { kind: 'draft', text };
   try {
     let id = port.conversationId();
     if (!id) {
@@ -32,9 +32,9 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
     }
     if (!port.current()) return { kind: 'stale' };
     const result = await port.chat({ conversationId: id, requestId: port.requestId(), message: text,
-      useMemory: false, allowActions: false, deviceTimezone: port.timezone() });
+      useMemory: false, allowActions: actionMode, deviceTimezone: port.timezone(), ...(actionMode ? { briefingActionOnly: true } : {}) });
     if (!port.current()) return { kind: 'stale' };
     if (result.run.status !== 'completed' || result.replayed || !result.message?.content) return { kind: 'unavailable' };
-    return { kind: 'ai', text: result.message.content };
+    return actionMode ? { kind: 'action', text: result.message.content, runId: result.run.id } : { kind: 'ai', text: result.message.content };
   } catch { return { kind: port.current() ? 'unavailable' : 'stale' }; }
 }
