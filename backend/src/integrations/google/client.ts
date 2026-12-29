@@ -11,8 +11,8 @@ type Part = { mimeType?: string; filename?: string; headers?: z.infer<typeof hea
 const partSchema: z.ZodType<Part> = z.object({ mimeType: z.string().optional(), filename: z.string().optional(),
   headers: z.array(headerSchema).optional(), body: z.object({ data: z.string().optional() }).optional(),
   get parts() { return z.array(partSchema).optional(); } });
-const messageSchema = z.object({ id: messageId, snippet: z.string().optional(), payload: partSchema.optional() });
-export const mailSchema = z.strictObject({ id: messageId, from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
+const messageSchema = z.object({ id: messageId, snippet: z.string().optional(), internalDate:z.string().regex(/^\d{1,16}$/).optional(), payload: partSchema.optional() });
+export const mailSchema = z.strictObject({ id: messageId, from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string(), internalDate:z.number().int().nonnegative().optional() });
 export const searchSchema = z.strictObject({ items: z.array(mailSchema).max(5), nextPageToken: z.string().nullable() });
 export type Mail = z.infer<typeof mailSchema>;
 
@@ -40,7 +40,7 @@ export class GoogleClient extends GoogleOAuthClient {
     if (metadata) for (const name of ['From', 'Subject', 'Date']) params.append('metadataHeaders', name);
     const result = checked(messageSchema, await this.gmail('/messages/' + encodeURIComponent(safeId) + '?' + params, access, signal));
     const header = (name: string) => (result.payload?.headers?.find(h => h.name.toLowerCase() === name)?.value ?? '').slice(0, 500);
-    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload) };
+    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload), ...(result.internalDate&&Number.isSafeInteger(Number(result.internalDate))?{internalDate:Number(result.internalDate)}:{}) };
   }
   async listIds(access: string, query: string, pageSize: number, pageToken?: string, signal?: AbortSignal) {
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 25) throw new Error('Invalid Gmail page size');

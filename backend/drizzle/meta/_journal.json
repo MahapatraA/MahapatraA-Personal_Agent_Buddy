@@ -176,6 +176,20 @@
       "when": 1798567427402,
       "tag": "0024_incremental_briefing",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798576957199,
+      "tag": "0025_semantic_approval_dedup",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798577307000,
+      "tag": "0026_expanded_calendar_briefing",
+      "breakpoints": true
     }
   ]
 }

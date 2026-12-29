@@ -36,3 +36,14 @@ export function actionFingerprint(id: string, userId: string, runId: string, act
   return createHash('sha256').update(JSON.stringify(['buddy-approval-v1', id, userId, runId, action.kind,
     ...(action.kind === 'memory_store' ? [action.title, action.content] : action.kind === 'calendar_create' ? [action.title, action.start, action.end, action.timezone, action.reminderMinutes, action.connectionId] : action.kind === 'job_monitor_configure' ? [action.query, action.location, action.time, action.timezone, action.push, action.sourceFingerprint, action.sources.map(s => [s.provider, s.board, s.company])] : [action.scheduledAt, ...(action.deviceAlarm ? ['device-alarm-v1', action.deviceAlarm.title] : [])])])).digest('hex');
 }
+
+/** Salted separately from exact approval fingerprints. Equivalent display
+ * spelling and ISO offsets can deduplicate without changing the approved
+ * preview or retaining private payloads after execution. Keep distinct titles,
+ * duration, reminders, connection and local-vs-push behavior separate. */
+export function semanticActionFingerprint(id:string,userId:string,action:ApprovalAction):string|null{
+  const title=(value:string)=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase().replace(/[.!?]+$/,'').trim();
+  const fields=action.kind==='calendar_create'?[action.kind,title(action.title),Date.parse(action.start),Date.parse(action.end),action.reminderMinutes,action.connectionId]:
+    action.kind==='schedule_reminder'?[action.kind,Date.parse(action.scheduledAt),action.deviceAlarm?['device',title(action.deviceAlarm.title)]:['push']]:null;
+  return fields?createHash('sha256').update(JSON.stringify(['buddy-semantic-action-v1',id,userId,fields])).digest('hex'):null;
+}

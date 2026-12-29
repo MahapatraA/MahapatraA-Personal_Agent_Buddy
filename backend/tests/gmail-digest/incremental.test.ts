@@ -61,3 +61,11 @@ it('reconciles older unread arrivals and recovers an expired cursor without rere
   port.list.mockRejectedValueOnce(Error('revoked'));
   await expect(oldestUnreadBatch(port,now,2,{start:3,end:100,pageToken:'expired'})).rejects.toThrow('revoked');
 });
+
+it('separates provider-confirmed arrivals from previously unseen historical unread messages',async()=>{
+  const port={list:vi.fn().mockResolvedValue({ids:['historical','arrived','known'],next:null}),known:async()=>new Set(['known']),read:async(ids:string[])=>ids.map(id=>({...mail(id),internalDate:id==='arrived'?95000:1000}))};
+  const result=await oldestUnreadBatch(port,now,3,{start:90,end:90,mode:'recent'});
+  expect(result.ids).toEqual(['historical','arrived']);
+  expect(result.previouslyReviewed).toBe(1);
+  expect(result.newlyReceived).toBe(1);
+});

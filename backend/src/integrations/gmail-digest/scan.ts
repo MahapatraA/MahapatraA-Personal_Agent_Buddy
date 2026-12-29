@@ -2,8 +2,9 @@ import { matchesHeaders, validFilters, type GmailFilters } from './filters';
 import type { GoogleClient } from '../google/client';
 import { MAX_DIGEST_MESSAGES, MAX_DIGEST_PAGES, MAX_AGGREGATE_MESSAGES, type InboxScan } from './digest';
 
-export type InboxCursor = { pageToken: string | null; skip: number };
-export type InboxWindow = { from: Date; to: Date; unreadOnly?: boolean; limit?: number; latest?: boolean; filters?: GmailFilters; periodDays?: 7; historical?: true; aggregate?: true; cursor?: InboxCursor; expectedBinding?: string };
+import type { IncrementalCursor } from './incremental';
+export type InboxCursor = { pageToken: string | null; skip: number; oldest?: IncrementalCursor; reviewedHashes?: string[] };
+export type InboxWindow = { from: Date; to: Date; unreadOnly?: boolean; limit?: number; latest?: boolean; filters?: GmailFilters; periodDays?: 7; historical?: true; aggregate?: true; oldestUnread?: true; cursor?: InboxCursor; expectedBinding?: string };
 type SearchPage = (query: string, pageToken?: string, signal?: AbortSignal, pageSize?: number) => ReturnType<GoogleClient['search']>;
 export function inboxQuery(window: InboxWindow): string {
   const filters = window.filters ?? {};

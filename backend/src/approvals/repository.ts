@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, lte, ne, gt, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
-import { approvals, agentRuns, conversations, users, calendarConnections } from '../db/schema';
+import { approvals, agentRuns, conversations, users, calendarConnections, googleConnections, briefingPreferences } from '../db/schema';
 import { HttpError } from '../errors/http-error';
 import { createMemoryInTransaction } from '../memory/repository';
 import { createReminderInTransaction } from '../jobs/repository';
@@ -12,7 +12,7 @@ import { jobsConfig } from '../jobs/config';
 import { CalendarService } from '../integrations/calendar/service';
 import { calendarWritesEnabled } from '../integrations/calendar/config';
 import { validateEvent } from '../integrations/calendar/event';
-import { actionFingerprint, actionSchema, parseAction, type ApprovalAction } from './actions';
+import { actionFingerprint, semanticActionFingerprint, actionSchema, parseAction, type ApprovalAction } from './actions';
 
 type Row = typeof approvals.$inferSelect;
 const missing = () => new HttpError(404, 'Approval not found.');
@@ -52,13 +52,25 @@ export class ApprovalRepository {
     if (!this.jobsEnabled() || !sources.length || action.sourceFingerprint !== sourceFingerprint(sources) ||
         action.sourceFingerprint !== sourceFingerprint(action.sources)) throw conflict();
   }
-  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date()) {
+  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date(), source?:{gmail?:string;calendar?:string}) {
     const action = parseAction(name, input);
     validateSchedule(action, now, this.jobsEnabled);
     return this.database().transaction(async tx => {
       await lockUser(tx, userId);
       const run = await runFor(tx, userId, runId);
       if (!run?.allowActions || run.status !== 'running' || run.leaseExpiresAt <= now) throw conflict();
+      if(source?.gmail||source?.calendar){
+        const [pref]=run.briefingReferenceHash?await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId)):[undefined];
+        if(run.briefingReferenceHash&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar))throw conflict();
+        if(source.gmail){
+          const [connection]=await tx.select({binding:googleConnections.bindingId}).from(googleConnections).where(eq(googleConnections.userId,userId));
+          if(connection?.binding!==source.gmail)throw conflict();
+        }
+        if(source.calendar){
+          const [connection]=await tx.select({binding:calendarConnections.connectionId}).from(calendarConnections).where(eq(calendarConnections.userId,userId));
+          if(connection?.binding!==source.calendar)throw conflict();
+        }
+      }
       if (action.kind === 'calendar_create') {
         validateEvent(action, now);
         const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
@@ -75,19 +87,20 @@ export class ApprovalRepository {
       // across request IDs. Recompute the existing salted fingerprint without
       // retaining the cleared private payload or changing the approval schema.
       if (run.briefingReferenceHash && (action.kind==='calendar_create'||action.kind==='schedule_reminder')) {
-        const recent=await tx.select({id:approvals.id,runId:approvals.runId,fingerprint:approvals.fingerprint})
+        const recent=await tx.select({id:approvals.id,runId:approvals.runId,fingerprint:approvals.fingerprint,semantic:approvals.semanticFingerprint,payload:approvals.payload,status:approvals.status,error:approvals.errorCode})
           .from(approvals).where(and(eq(approvals.userId,userId),eq(approvals.kind,action.kind),
             inArray(approvals.status,['pending','executed','failed']),gt(approvals.createdAt,new Date(+now-31*86400000))))
           .orderBy(desc(approvals.createdAt)).limit(501);
-        if(recent.length>500||recent.some(row=>row.fingerprint===actionFingerprint(row.id,userId,row.runId,action)))
-          throw new HttpError(409,'An identical action may already exist. Check Approvals before proposing it again.');
+        if(recent.length>500||recent.some(row=>(row.status!=='failed'||row.error==='calendar_outcome_unknown')&&(row.fingerprint===actionFingerprint(row.id,userId,row.runId,action)||
+          (row.semantic??(row.payload?semanticActionFingerprint(row.id,userId,row.payload):null))===semanticActionFingerprint(row.id,userId,action))))
+          throw new HttpError(409,'An identical action or equivalent action may already exist. Check Approvals before proposing it again.');
       }
       const [pending] = await tx.select({ n: count() }).from(approvals).where(and(eq(approvals.userId, userId), eq(approvals.status, 'pending')));
       const [perRun] = await tx.select({ n: count() }).from(approvals).where(eq(approvals.runId, runId));
       if (pending.n >= MAX_PENDING || perRun.n >= 3) throw new HttpError(409, 'Approval limit reached.');
       const id = randomUUID();
       await tx.insert(approvals).values({ id, userId, runId, callId, kind: action.kind, payload: action,
-        fingerprint: actionFingerprint(id, userId, runId, action), createdAt: now, expiresAt: new Date(now.getTime() + TTL) });
+        fingerprint: actionFingerprint(id, userId, runId, action), semanticFingerprint:semanticActionFingerprint(id,userId,action), createdAt: now, expiresAt: new Date(now.getTime() + TTL) });
       return id;
     });
   }

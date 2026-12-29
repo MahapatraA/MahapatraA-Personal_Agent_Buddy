@@ -1,4 +1,5 @@
 import type { Briefing } from './api';
+import { literalTiming, deadlineCue, calendarDeadline, localDay } from './briefing-timing';
 import type { MissedCallGroup } from './missed-calls';
 const clean=(s:string)=>s.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,180);
 export type BriefingSelection = {kind:'call';index:number}|{kind:'email';index:number}|{kind:'event';index:number}|{kind:'reminder';index:number}|{kind:'alarm';index:number};
@@ -11,14 +12,79 @@ export function conflictPairs(item:Briefing){
   for(let i=0;i<events.length;i++)for(let j=i+1;j<events.length;j++)if(Date.parse(events[i]!.start)<Date.parse(events[j]!.end)&&Date.parse(events[j]!.start)<Date.parse(events[i]!.end))pairs.push([events[i]!,events[j]!]);
   return pairs;
 }
+/** Date-only overlaps are informational; they are not proof of a timed
+ * scheduling conflict. Calendar's all-day end is exclusive. */
+export function allDayOverlaps(item:Briefing){
+  const events=[...new Map(item.events.map(e=>[e.id,e])).values()];
+  const dayRange=(e:Briefing['events'][number])=>e.allDay?[e.start,e.end]:
+    [localDay(Date.parse(e.start)),localDay(Date.parse(e.end)-1)];
+  const pairs:[Briefing['events'][number],Briefing['events'][number]][]=[];
+  for(let i=0;i<events.length;i++)for(let j=i+1;j<events.length;j++){
+    const a=events[i]!,b=events[j]!;
+    if(!a.allDay&&!b.allDay)continue;
+    const [as,ae]=dayRange(a),[bs,be]=dayRange(b);
+    if(as&&ae&&bs&&be&&(a.allDay?bs<ae:bs<=ae)&&(b.allDay?as<be:as<=be))pairs.push([a,b]);
+  }
+  return pairs;
+}
+export function possibleEmailConflicts(item:Briefing){
+  const pairs:{subject:string;event:string;timing:string}[]=[];
+  for(const h of item.gmailDigest?.highlights??[]){
+    for(const a of h.actions??[]){
+      if(!a.timing||!['interview','assessment'].includes(a.kind)||deadlineCue(a.kind,a.timing))continue;
+      const time=literalTiming(a.timing);if(!time?.clock)continue;
+      for(const e of item.events){
+        if(e.allDay)continue;
+        const start=Date.parse(e.start),end=Date.parse(e.end);
+        const instant=time.at??Date.parse(time.day+'T'+time.clock+':00');
+        if(!Number.isFinite(instant)||instant<start||instant>=end)continue;
+        // The same named event at the exact start may be the same obligation,
+        // not a conflict; provenance is retained separately in the timeline.
+        const words=(s:string)=>s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>2&&!['interview','assessment','invitation','meeting','scheduled','round','the','for','with'].includes(w));
+        if(instant===start&&words(h.subject).some(w=>words(e.title).includes(w)))continue;
+        pairs.push({subject:clean(h.subject),event:clean(e.title),timing:clean(a.timing)});
+      }
+    }
+  }
+  return pairs;
+}
 export const conflictCount=(item:Briefing)=>conflictPairs(item).length;
 export function callText(group:MissedCallGroup){
-  return clean(group.name)+(group.number&&group.name!==group.number?' ('+group.number+')':'')+': '+group.count+' missed, '+group.newCount+' not previously summarized, last at '+new Date(group.lastAt).toLocaleString();
+  return clean(group.name)+(group.number&&group.name!==group.number?' ('+group.number+')':'')+': '+group.count+' missed, '+group.newCount+' not previously summarized, last at '+new Date(group.lastAt).toLocaleString()+(group.records&&group.records.length>1?'; times '+group.records.slice().sort((a,b)=>a.at-b.at).slice(0,5).map(r=>new Date(r.at).toLocaleTimeString()).join(', ')+(group.records.length>5?', more times recorded':''):'');
+}
+/** Explicit user-stated local clock range; never pretend to detect sleep.
+ * Pick the most recent completed interval and report exact coverage. */
+export function missedCallsInRange(item:Briefing,question:string,now=Date.now()){
+  const m=/^(?:(?:who called me|missed calls|show (?:my )?missed calls) )?between (\d{1,2})(?::([0-5]\d))?\s*(am|pm)? and (\d{1,2})(?::([0-5]\d))?\s*(am|pm)?[?.!]?$/i.exec(question.trim());
+  if(!m)return null;
+  const calls=item.local?.calls;
+  if(calls?.status!=='available'||!calls.window)return 'No authorized time-range call history in this briefing.';
+  const clock=(h:string,m:string|undefined,p:string|undefined)=>{
+    const n=Number(h);if(p?n<1||n>12:n>23||m===undefined)return null;
+    return (p?n%12+(p.toLowerCase()==='pm'?12:0):n)*60+Number(m??'0');
+  };
+  const start=clock(m[1]!,m[2],m[3]),end=clock(m[4]!,m[5],m[6]);
+  if(start===null||end===null||start===end)return 'State two distinct clock times, such as between 2 AM and 8 AM.';
+  const bound=(minutes:number,days:number)=>{
+    const d=new Date(Math.min(now,calls.window!.to));d.setDate(d.getDate()+days);d.setHours(Math.floor(minutes/60),minutes%60,0,0);
+    return d.getHours()===Math.floor(minutes/60)&&d.getMinutes()===minutes%60?+d:NaN;
+  };
+  const endDay=bound(end,0)>Math.min(now,calls.window.to)?-1:0;
+  const from=bound(start,endDay-(start>end?1:0)),to=bound(end,endDay);
+  if(!Number.isFinite(from)||!Number.isFinite(to))return 'That local time falls in a clock change. State the exact date and time.';
+  const groups=calls.groups.flatMap(c=>{
+    const records=c.records?.filter(r=>r.at>=from&&r.at<to)??[];
+    return records.length?[{...c,records,count:records.length,newCount:records.filter(r=>r.isNew).length,lastAt:Math.max(...records.map(r=>r.at))}]:[];
+  });
+  return 'Missed calls between '+new Date(from).toLocaleString()+' and '+new Date(to).toLocaleString()+': '+(groups.length?groups.map(callText).join('. '):'No matching calls returned')+'.'+(from<calls.window.from||to>calls.window.to||calls.truncated?' Coverage is partial.':'');
 }
 export function localSourceNarration(item:Briefing){
   const out:string[]=[];
   const conflicts=conflictCount(item);
   if(conflicts)out.push(conflicts+' overlapping timed Calendar event pairs. Check your schedule.');
+  const dateOverlaps=allDayOverlaps(item).length;
+  const possible=possibleEmailConflicts(item).length;if(possible)out.push(possible+' possible email and Calendar timing overlaps; verify the email time zone and duration.');
+  if(dateOverlaps)out.push(dateOverlaps+' Calendar pairs share dates with an all-day event; not necessarily timed conflicts.');
   if(item.reminderStatus==='available')out.push(item.reminders?.length?'Pending Buddy reminders: '+item.reminders.slice(0,5).map(x=>new Date(x.at).toLocaleString()).join('; ')+'.':'No upcoming Buddy reminders returned.');
   else if(item.reminderStatus==='unavailable')out.push('Buddy reminders unavailable.');
   if(item.local?.alarmStatus==='available'){
@@ -29,16 +95,10 @@ export function localSourceNarration(item:Briefing){
   const calls=item.local?.calls;
   if(calls?.status==='available')out.push(calls.groups.length?'Missed calls in the last 24 hours: '+calls.groups.slice(0,5).map(callText).join('. ')+'.':'No missed calls returned in the last 24 hours.',...(calls.truncated||calls.groups.length>5?['More call history may be available. Ask for missed calls or a numbered caller.']:[]));
   else if(calls?.status==='unavailable'||calls?.status==='denied')out.push('Missed-call history unavailable or permission denied.');
-  if(item.incrementalReview)out.push(item.incrementalReview.newReviewed+' newly reviewed unread messages, '+item.incrementalReview.previouslyReviewed+' previously reviewed in this batch.'+(item.incrementalReview.sweepComplete?'':' More unread messages may remain.'));
+  if(item.incrementalReview)out.push(item.incrementalReview.newReviewed+' newly reviewed unread messages, '+item.incrementalReview.previouslyReviewed+' previously reviewed in this batch.'+(item.incrementalReview.newlyReceived!==undefined?' '+item.incrementalReview.newlyReceived+' arrived since the last completed scan; other newly reviewed messages may be historical.':' Arrival age not yet established.')+(item.incrementalReview.sweepComplete?'':' More unread messages may remain.'));
   return out.join(' ');
 }
-export function contextualRead(item:Briefing,question:string,now=Date.now(),previous?:BriefingSelection):{text:string;selection?:BriefingSelection}|null{
-  const q=question.toLowerCase().trim().replace(/[?.!]+$/,'');
-  if(/^(?:what (?:is|should i) (?:prioritize|do) first|what needs my attention|show (?:my )?priorities|what is urgent)$/.test(q)){
-    const entries=priorityTimeline(item,now);
-    return {text:entries.length?entries.slice(0,8).map(x=>x.title+' ('+x.sources.join(', ')+')').join('. ')+'. Check original sources for exact obligations.':'No prioritized items in this saved briefing.'};
-  }
-  const detail=(choice:BriefingSelection):{text:string;selection?:BriefingSelection}=>{
+export const readSelection=(item:Briefing,choice:BriefingSelection):{text:string;selection?:BriefingSelection}=>{
     const i=choice.index;
     if(choice.kind==='email'){
       const h=item.gmailDigest?.highlights[i],header=item.emails?.[i];
@@ -53,6 +113,15 @@ export function contextualRead(item:Briefing,question:string,now=Date.now(),prev
     const a=choice.kind==='reminder'?item.reminders?.[i]:item.local?.alarms[i];
     return a?{text:(choice.kind==='alarm'&&'label' in a?clean(String(a.label)):'Buddy reminder')+' at '+new Date(a.at).toLocaleString(),selection:choice}:{text:'No such pending item in this briefing.'};
   };
+
+export function contextualRead(item:Briefing,question:string,now=Date.now(),previous?:BriefingSelection):{text:string;selection?:BriefingSelection}|null{
+  const q=question.toLowerCase().trim().replace(/[?.!]+$/,'');
+  if(/^(?:what (?:is|should i) (?:prioritize|do) first|what needs my attention|show (?:my )?priorities|what is urgent)$/.test(q)){
+    const entries=priorityTimeline(item,now);
+    return {text:entries.length?entries.slice(0,8).map(x=>x.title+' ('+x.sources.join(', ')+')').join('. ')+'. Check original sources for exact obligations.':'No prioritized items in this saved briefing.'};
+  }
+  const detail=(choice:BriefingSelection)=>readSelection(item,choice);
+  const callRange=missedCallsInRange(item,question,now);if(callRange)return {text:callRange};
   if(previous&&/^(?:tell me more(?: about (?:it|that|them|this))?|read (?:it|that|this) again|when is (?:that|it)|when was (?:that|it)|what time is (?:that|it)|who was (?:that|it))$/.test(q))return detail(previous);
   if(/^(?:what(?: is|'s) (?:my )?(?:next|upcoming) (?:reminder|alarm)|(?:show|read|list) (?:my )?(?:pending |upcoming )?(?:reminders|alarms))$/.test(q)){
     const kind=q.includes('alarm')?'alarm':'reminder';
@@ -62,25 +131,33 @@ export function contextualRead(item:Briefing,question:string,now=Date.now(),prev
     return sorted.length?(q.includes('next')?detail({kind,index:sorted[0]!.index}):{text:sorted.slice(0,10).map(x=>detail({kind,index:x.index}).text).join('. ') }):{text:'No future '+kind+' in this snapshot.'};
   }
   if(/^(?:are there any|show|tell me about|what are my) (?:schedule |calendar )?conflicts$/.test(q)){
-    const pairs=conflictPairs(item);return {text:pairs.length?pairs.slice(0,10).map(([a,b])=>clean(a.title)+' overlaps '+clean(b.title)).join('. ')+'. '+(item.calendarTruncated?'Calendar coverage is partial.':''):'No timed overlap among saved Calendar events. Other events may exist.'};
+    const pairs=conflictPairs(item),allDay=allDayOverlaps(item);return {text:[
+      pairs.length?pairs.slice(0,10).map(([a,b])=>clean(a.title)+' overlaps '+clean(b.title)).join('. ')+'.':'No timed overlap among saved Calendar events.',
+      ...possibleEmailConflicts(item).slice(0,10).map(p=>p.subject+' mentions '+p.timing+' during '+p.event+' (possible overlap, verify time zone and duration).'),
+      ...allDay.slice(0,10).map(([a,b])=>clean(a.title)+' shares a date with '+clean(b.title)+' (all-day overlap, not a timed conflict).'),
+      item.calendarTruncated?'Calendar coverage is partial.':'Other events may exist.'
+    ].join(' ')};
   }
   if(/^(?:what are my|show|list|tell me about) (?:upcoming |possible )?deadlines$/.test(q)){
-    const due=(item.gmailDigest?.highlights??[]).flatMap(h=>(h.actions??[]).filter(a=>a.kind==='deadline'||a.timing&&/^(?:by|before|due|deadline|within)/i.test(a.timing)).map(a=>clean(h.subject)+': '+clean(a.timing??'deadline mentioned, exact time not stated')));
-    return {text:due.length?due.join('. ')+'. Verify the original emails; times are not inferred.':'No deadline cue in these saved highlights. This does not mean no deadlines exist.'};
+    const due=(item.gmailDigest?.highlights??[]).flatMap(h=>(h.actions??[]).filter(a=>deadlineCue(a.kind,a.timing)).map(a=>clean(h.subject)+': '+clean(a.timing??'deadline mentioned, exact time not stated')+' (email cue; verify)'));
+    const calendar=item.events.filter(e=>calendarDeadline(e.title)).map(e=>clean(e.title)+': '+(e.allDay?'all day '+e.start:new Date(e.start).toLocaleString())+' (Calendar title suggests deadline)');
+    const entries=[...new Set([...calendar,...due])];
+    return {text:entries.length?entries.join('. ')+'. Exact obligations must be verified in the original sources.':'No deadline cue in these saved highlights or events. This does not mean no deadlines exist.'};
+
   }
   if(/^(?:who called me(?: while i was sleeping)?|(?:what|show me) (?:my )?missed calls|missed calls)$/.test(q)){
     const calls=item.local?.calls;
     if(calls?.status!=='available')return {text:'Missed-call history was not available in this briefing.'};
     const groups=calls.groups;
-    return {text:(groups.length?groups.map(callText).join('. '):'No missed calls returned')+'. This covers the last 24 hours, not a detected sleep interval.'+(calls.truncated?' History is partial.':''),...(groups.length===1?{selection:{kind:'call',index:0} as const}:{})};
+    return {text:(groups.length?groups.map(callText).join('. '):'No missed calls returned')+'. This covers the last 24 hours, not a detected sleep interval. To narrow it, say the clock range, for example between 2 AM and 8 AM.'+(calls.truncated?' History is partial.':''),...(groups.length===1?{selection:{kind:'call',index:0} as const}:{})};
   }
   if(/^(?:what is|what's|when is|when's) my next (?:meeting|event|appointment)$/.test(q)){
     const event=upcomingEvents(item,now)[0];
     return {text:event?clean(event.title)+' starts at '+new Date(event.start).toLocaleString()+'.':'No next timed event in this saved briefing. Calendar may contain more.',...(event?{selection:{kind:'event',index:item.events.findIndex(e=>e.id===event.id)} as const}:{})};
   }
-  const n=/^(?:read|tell me (?:more )?about|show) (?:the )?(first|second|third|fourth|fifth|[1-9]|10) (?:email|missed call|caller|event|meeting|reminder|alarm)$/.exec(q);
+  const n=/^(?:read|tell me (?:more )?about|show) (?:the )?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|[1-9]|[1-4][0-9]|50) (?:email|missed call|caller|event|meeting|reminder|alarm)$/.exec(q);
   if(n){
-    const index=/^\d/.test(n[1]!)?Number(n[1])-1:['first','second','third','fourth','fifth'].indexOf(n[1]!);
+    const index=/^\d/.test(n[1]!)?Number(n[1])-1:['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'].indexOf(n[1]!);
     const kind=/(?:caller|missed call)$/.test(q)?'call':/(?:event|meeting)$/.test(q)?'event':/reminder$/.test(q)?'reminder':/alarm$/.test(q)?'alarm':'email';
     return detail({kind,index});
   }
@@ -96,43 +173,58 @@ export function priorityTimeline(item:Briefing,now=Date.now()){
   type Entry={key:string;title:string;at:number;rank:number;sources:string[]};
   const entries=new Map<string,Entry>();
   const normalized=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-  const add=(title:string,at:number,rank:number,source:string,key?:string)=>{
+  const add=(title:string,at:number,rank:number,source:string,key:string)=>{
     if(!Number.isFinite(at))return;
-    const k=key??normalized(title)+':'+at; const existing=entries.get(k);
+    const existing=entries.get(key);
     if(existing){existing.sources=[...new Set([...existing.sources,source])];existing.rank=Math.min(rank,existing.rank);}
-    else entries.set(k,{key:k,title:clean(title),at,rank,sources:[source]});
+    else entries.set(key,{key,title:clean(title),at,rank,sources:[source]});
   };
-  const events=item.events??[];
-  for(const e of events)if(!e.allDay&&Date.parse(e.end)>=now)add(e.title||'Calendar event',Date.parse(e.start),Date.parse(e.start)-now<=3600000?0:2,'Calendar');
+  const today=localDay(now),nextDay=localDay(now+86400000);
+  const events=[...new Map(item.events.map(e=>[e.id,e])).values()];
+  for(const e of events){
+    if(e.allDay){
+      if(e.end>today)add(e.title+' (all day '+e.start+')',Math.max(now,Date.parse(e.start)),e.start<=today&&calendarDeadline(e.title)?0:e.start<=today?1:2,'Calendar','event:'+e.id);
+    }else if(Date.parse(e.end)>=now)add(e.title||'Calendar event',Date.parse(e.start),Date.parse(e.start)-now<=3600000?0:calendarDeadline(e.title)&&Date.parse(e.start)-now<=86400000?1:2,'Calendar','event:'+e.id);
+  }
   for(const a of item.local?.alarms??[]){
     if(a.at<now)continue;
-    const linked=events.find(e=>e.id===a.eventId);
-    // Alarm is a reminder for the event, not a second event at the alarm time.
-    if(linked){const k=normalized(linked.title||'Calendar event')+':'+Date.parse(linked.start);const prior=entries.get(k);if(prior){prior.sources=[...new Set([...prior.sources,'device alarm at '+new Date(a.at).toLocaleString()])];prior.rank=Math.min(prior.rank,a.at-now<=3600000?0:2);continue;}}
-    add(a.label,a.at,a.at-now<=3600000?0:2,'device alarm');
+    const linked=events.find(e=>e.id===a.eventId),prior=linked?entries.get('event:'+linked.id):undefined;
+    // Known Calendar identity, not a guessed title match.
+    if(prior){prior.sources=[...new Set([...prior.sources,'device alarm at '+new Date(a.at).toLocaleString()])];prior.rank=Math.min(prior.rank,a.at-now<=3600000?0:2);continue;}
+    add(a.label,a.at,a.at-now<=3600000?0:2,'device alarm','alarm:'+a.id);
   }
   for(const r of item.reminders??[])if(Date.parse(r.at)>=now)add('Buddy reminder',Date.parse(r.at),Date.parse(r.at)-now<=3600000?0:2,'Buddy reminder','reminder:'+r.id);
   for(const [i,c] of (item.local?.calls.groups??[]).entries())if(c.newCount)add(c.name,c.lastAt,c.count>1?1:3,'missed call ('+c.count+')','call:'+i);
-  // Link only unambiguous possible relationships with explicit matching local
-  // date/time and a distinguishing title token; never conflate generic interviews.
-  const generic=new Set(['interview','assessment','meeting','event','appointment','invitation','scheduled','schedule','your','with','the','for','and','round','at','on','please','confirm','online','coding','test','reminder','deadline','due']);
-  for(const [i,h] of (item.gmailDigest?.highlights??[]).entries())if(h.actionCue){
-    const timing=h.actions?.find(a=>a.timing)?.timing;
-    if(!timing)continue;
-    const match=/^on (\d{4}-\d{2}-\d{2})(?: at)? (\d{1,2})(?::([0-5]\d))?\s*(am|pm)?$/i.exec(timing);
-    const words=new Set(normalized(h.subject).split(' ').filter(w=>w.length>=3&&!generic.has(w)));
-    const candidates=match?events.filter(e=>{
-      const event=/^(\d{4}-\d{2}-\d{2})T(\d{2}):([0-5]\d)/.exec(e.start);
-      const hour=Number(match[2]),period=match[4]?.toLowerCase();
-      const h24=period?hour%12+(period==='pm'?12:0):hour;
-      return !e.allDay&&event?.[1]===match[1]&&Number(event[2])===h24&&Number(event[3])===Number(match[3]??'0')&&
-        normalized(e.title).split(' ').some(w=>words.has(w))&&
-        h.actions?.some(a=>a.kind==='interview'&&/\binterview\b/i.test(e.title)||a.kind==='assessment'&&/\bassessment\b/i.test(e.title));
+  const generic=new Set(['interview','assessment','meeting','event','appointment','invitation','scheduled','schedule','your','with','the','for','and','round','at','on','please','confirm','online','coding','test','reminder','deadline','due','technical','video','phone','details','confirmation']);
+  const tokens=(s:string)=>new Set(normalized(s).split(' ').filter(w=>w.length>=3&&!generic.has(w)));
+  const related=(a:string,b:string)=>{
+    const aw=tokens(a),bw=tokens(b),shared=[...aw].filter(w=>bw.has(w));
+    return shared.length>0&&shared.length>=Math.min(aw.size,bw.size)&&shared.length/Math.max(aw.size,bw.size)>=0.5;
+  };
+  for(const [i,h] of (item.gmailDigest?.highlights??[]).entries())if(h.actionCue||h.category==='career'){
+    const actions=h.actions??[];
+    const deadline=actions.find(a=>deadlineCue(a.kind,a.timing));
+    const eventCue=actions.find(a=>a.kind==='interview'||a.kind==='assessment');
+    const timing=deadline?.timing??eventCue?.timing??actions.find(a=>a.timing)?.timing;
+    const when=literalTiming(timing);
+    const eventWhen=literalTiming(eventCue?.timing);
+    const candidates=eventWhen?.clock?events.filter(e=>{
+      const event=/^(\d{4}-\d{2}-\d{2})T(\d{2}:[0-5]\d)/.exec(e.start);
+      const timeMatches=eventWhen.at!==undefined?Date.parse(e.start)===eventWhen.at:event?.[1]===eventWhen.day&&event?.[2]===eventWhen.clock;
+      return !e.allDay&&timeMatches&&related(h.subject,e.title)&&
+        (eventCue?.kind==='interview'&&/\binterview\b/i.test(e.title)||eventCue?.kind==='assessment'&&/\bassessment\b/i.test(e.title));
     }):[];
-    const event=candidates.length===1?candidates[0]:undefined;
-    const existing=event?entries.get(normalized(event.title||'Calendar event')+':'+Date.parse(event.start)):undefined;
-    if(existing){existing.sources=[...new Set([...existing.sources,'possibly related email: '+clean(h.subject)+' (verify)'])];existing.rank=Math.min(1,existing.rank);}
-    else add(h.subject+' — '+timing,now,1,'email (unverified timing)','email:'+i);
+    const existing=candidates.length===1?entries.get('event:'+candidates[0]!.id):undefined;
+    if(existing){
+      existing.sources=[...new Set([...existing.sources,'possibly related email: '+clean(h.subject)+' (verify)'])];
+      // A separate response deadline is not the event start and stays visible.
+      if(!deadline||deadline.timing===eventCue?.timing)continue;
+    }
+    const rank=deadline&&(!when||when.day<=nextDay)?1:eventCue||h.actionCue?2:3;
+    // Unzoned email timing is deliberately not treated as a confirmed instant.
+    // A date-only cue can rank within a day, not prove lateness or a conflict.
+    const at=when?.at??(when?Date.parse(when.day+'T00:00:00Z'):now);
+    add(h.subject+(timing?' — '+timing:''),at,rank,'email (unverified timing/action)','email:'+i);
   }
   return [...entries.values()].sort((a,b)=>a.rank-b.rank||a.at-b.at||a.key.localeCompare(b.key));
 }

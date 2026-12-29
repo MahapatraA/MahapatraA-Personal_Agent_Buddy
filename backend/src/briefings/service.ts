@@ -44,7 +44,7 @@ export class BriefingService {
     if (prior) {
       if ((await this.repository.freshSettings(userId))?.revision!==settings.revision ||
           prior.sourceStatus==='available'&&!settings.includeGmail ||
-          prior.calendarStatus==='available'&&!settings.includeCalendar)
+          prior.calendarStatus==='available'&&(!settings.includeCalendar||!settings.includeExtendedCalendar&&prior.events.length>10))
         throw new HttpError(409,'Briefing authorization changed. Generate a new briefing.');
       if(prior.gmailBindingId && (await this.repository.incrementalState(userId)).bindingId!==prior.gmailBindingId)
         throw new HttpError(409,'The original Gmail connection changed. Generate a new briefing.');
@@ -57,7 +57,7 @@ export class BriefingService {
     if (!saved) throw new HttpError(409,'Briefing authorization or processing state changed. Refresh before retrying.');
     return saved;
   }
-  private async collect(userId: string, at: Date, settings: Pick<NonNullable<Awaited<ReturnType<BriefingRepository['active']>>>, 'includeGmail'|'includeGmailDigest'|'includeExtendedGmailDigest'|'incrementalGmailBatch'|'includeReminders'|'includeCalendar'|'includeJobs'|'timezone'>, authorized: ()=>Promise<boolean>) {
+  private async collect(userId: string, at: Date, settings: Pick<NonNullable<Awaited<ReturnType<BriefingRepository['active']>>>, 'includeGmail'|'includeGmailDigest'|'includeExtendedGmailDigest'|'incrementalGmailBatch'|'includeReminders'|'includeCalendar'|'includeExtendedCalendar'|'includeJobs'|'timezone'>, authorized: ()=>Promise<boolean>) {
     const data: Parameters<BriefingRepository['store']>[2] = {
       sourceStatus: settings.includeGmail ? 'unavailable' : 'not_requested', emails: [], truncated: false,
       calendarStatus: settings.includeCalendar ? 'unavailable' : 'not_requested', events: [], calendarTruncated: false
@@ -78,7 +78,7 @@ export class BriefingService {
           data.gmailBindingId = batch.bindingId;
           data.sourceStatus = 'available';
           data.truncated = !batch.complete;
-          data.incrementalReview = { previouslyReviewed: batch.previouslyReviewed, newReviewed: batch.ids.length, sweepComplete: batch.complete };
+          data.incrementalReview = { previouslyReviewed: batch.previouslyReviewed, newReviewed: batch.ids.length, ...(batch.newlyReceived!==undefined?{newlyReceived:batch.newlyReceived}:{}), sweepComplete: batch.complete };
           incremental = {batch, previousRevision: state.checkpoint?.revision};
         } else if (settings.includeGmailDigest) {
           const summary = await this.digest.summarize(userId, { from: new Date(at.getTime() - 86400000), to: at, ...(settings.includeExtendedGmailDigest ? { aggregate: true as const } : {}) },
@@ -104,21 +104,22 @@ export class BriefingService {
       try {
         const from = settings.timezone ? localDayStart(settings.timezone,at) : at;
         const to = new Date(at.getTime() + 7 * 86400000);
+        const limit=settings.includeExtendedCalendar?50:10;
         const signal = AbortSignal.timeout(25000), events = new Map<string, CalendarEvent>(), seen = new Set<string>();
         let cursor: string | undefined;
-        for (let page = 0; page < 4; page++) {
+        for (let page = 0; page < (settings.includeExtendedCalendar?10:4); page++) {
           if (!await guard()) return;
           try {
             const result = await this.calendar.list(userId, from, to, cursor, signal);
             if (!await guard()) return;
             let omitted=false;
             for (const {id,title,start,end,allDay} of result.items) {
-              if (!events.has(id)) { if(events.size < 10) events.set(id,{id,title,start,end,allDay}); else omitted=true; }
+              if (!events.has(id)) { if(events.size < limit) events.set(id,{id,title,start,end,allDay}); else omitted=true; }
             }
             data.calendarStatus = 'available';
             data.events = [...events.values()].sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
             data.calendarTruncated = omitted || !!result.nextPageToken;
-            if (!result.nextPageToken || events.size >= 10 || seen.has(result.nextPageToken)) break;
+            if (!result.nextPageToken || events.size >= limit || seen.has(result.nextPageToken)) break;
             seen.add(result.nextPageToken); cursor = result.nextPageToken;
           } catch {
             if (data.calendarStatus === 'available') data.calendarTruncated = true;

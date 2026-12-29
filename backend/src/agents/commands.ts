@@ -25,7 +25,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -164,7 +164,8 @@ export class CommandRouter {
               const scheduledAt = resolveReminderTime(when, now(), zone, dayEnteredAt);
               if (!scheduledAt) return 'Choose an unambiguous future alarm time within 30 days (at least 5 seconds away). Time zone: ' + zone + '. Nothing was scheduled.';
               signal.throwIfAborted();
-              await this.dependencies.approvals.propose(userId, run.id, 'device-reminder', 'schedule_reminder', { scheduledAt, deviceAlarm: { title } });
+              if(command.sourceBinding||command.calendarSourceBinding)await this.dependencies.approvals.propose(userId,run.id,'device-reminder','schedule_reminder',{scheduledAt,deviceAlarm:{title}},undefined,{gmail:command.sourceBinding,calendar:command.calendarSourceBinding});
+              else await this.dependencies.approvals.propose(userId, run.id, 'device-reminder', 'schedule_reminder', { scheduledAt, deviceAlarm: { title } });
               return 'Buddy alarm proposal: ' + title + ' — ' + proposalTime(scheduledAt, zone) + ' (' + zone + '). Review and approve on your Android phone to register a local ringing alarm. No alarm was scheduled yet.';
             }
             if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
@@ -202,10 +203,14 @@ export class CommandRouter {
             const from = historical?.from ?? (latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
               today ? localDayStart(timezone, to) : new Date(+to - (command.period === 'week' ? 7 : 1) * 86400000));
             signal.throwIfAborted();
-            const aggregate = !command.limit;
+            const oldestUnread=unread&&!command.limit;
+            const aggregate = !command.limit&&!oldestUnread;
+            let unreadBatch=10;
+            if(oldestUnread){try{unreadBatch=(await briefings.settings(userId)).incrementalGmailBatch??10;}catch{/* optional configuration unavailable, bounded default */}}
             const window = { from, to, unreadOnly: unread,
               ...(aggregate ? { aggregate: true as const } : {}),
-              ...(command.limit || latest ? { limit: command.limit ?? (aggregate ? 250 : 25), ...(latest ? { latest: true } : {}) } : {}),
+              ...(oldestUnread ? {oldestUnread:true as const,limit:unreadBatch} : {}),
+              ...(command.limit || latest ? { limit: command.limit ?? (oldestUnread?unreadBatch:aggregate ? 250 : 25), ...(latest ? { latest: true } : {}) } : {}),
               ...(command.history ? { historical: true as const } : command.period === 'week' ? { periodDays: 7 as const } : {}),
               ...(command.filters ? { filters: command.filters } : {}) };
             const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal);
@@ -215,7 +220,7 @@ export class CommandRouter {
             const label = latest ? (unread ? 'Unread inbox' : 'Inbox') + ' (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' :
               (unread ? 'Unread inbox, ' : 'Inbox, ') + (historical ? historical.label : command.period === 'yesterday' ? 'yesterday (' + timezone + ')' : command.period === 'week' ? 'last 7 days' : 'last 24 hours');
             const filterLabel = command.filters ? ' · ' + [command.filters.sender ? 'From ' + command.filters.sender : '', command.filters.subject ? 'Subject contains “' + command.filters.subject + '”' : ''].filter(Boolean).join(' · ') : '';
-            return (command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + filterLabel + '\n' +
+            return (oldestUnread?'Oldest unread batch (up to '+unreadBatch+'); ':command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + filterLabel + '\n' +
               (command.focus ? formatFocusedDigest(summary, command.focus) : formatDigest(summary)) +
               (result?.next && run?.onContext ? '\nSay “More emails” to continue this search.' : '');
           }
@@ -239,9 +244,11 @@ export class CommandRouter {
               if (!draftDayStillCurrent(command.eventRequest, command.draftDayEnteredAt, current, zone))
                 return 'The local date changed while we were collecting details. Please state the event again with an explicit date. No event was created.';
               const event = parseEventRequest(command.eventRequest, current, zone, connectionId);
+              if(event&&command.sourceTitle)event.title=command.sourceTitle;
               if (!event) return 'Use a future, unambiguous date/time and reminder, for example: Schedule OA tomorrow at 6 pm remind me 15 minutes before. Time zone: ' + zone + ' (device time zone when available; otherwise Daily briefing). No event was created.';
               signal.throwIfAborted();
-              await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
+              if(command.sourceBinding)await this.dependencies.approvals.propose(userId,run.id,'calendar-event','calendar_create',event,undefined,{gmail:command.sourceBinding});
+              else await this.dependencies.approvals.propose(userId, run.id, 'calendar-event', 'calendar_create', event);
               return 'Calendar proposal ready: ' + event.title + '\nStart: ' + proposalTime(event.start, zone) + '\nEnd: ' + proposalTime(event.end, zone) + '\nTime zone: ' + zone +
                 '\nReminder: ' + event.reminderMinutes + ' minutes before (' + proposalTime(new Date(Date.parse(event.start) - event.reminderMinutes * 60000).toISOString(), zone) + ') via Google Calendar. Review the exact proposal in Approvals, where you can also choose a Buddy device alarm. No event has been created.';
             }

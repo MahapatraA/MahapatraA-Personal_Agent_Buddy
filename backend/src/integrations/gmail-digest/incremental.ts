@@ -2,10 +2,10 @@ import type { Mail } from '../google/client';
 
 // The provider's list ordering is not relied on. Narrow the earliest time
 // interval until it fits a batch; only then fetch metadata for new IDs.
-export type IncrementalCursor = { start: number; end: number; pageToken?: string; mode?: "recent" | "reconcile" };
+export type IncrementalCursor = { start: number; end: number; pageToken?: string; mode?: "recent" | "reconcile"; arrivalSince?:number };
 export type IncrementalPage = { ids: string[]; next: string | null };
 export type IncrementalBatch = {
-  items: Mail[]; ids: string[]; previouslyReviewed: number; complete: boolean;
+  items: Mail[]; ids: string[]; previouslyReviewed: number; newlyReceived?:number; complete: boolean;
   cursor: IncrementalCursor; bindingId: string;
 };
 export class ExpiredInboxCursor extends Error {}
@@ -24,9 +24,10 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
   const sweepEnd = checkpoint?.end ?? end;
   // Alternate a new-arrival pass with a bounded oldest-first reconciliation.
   // This detects older mail newly marked unread without rereading known metadata.
-  let mode = checkpoint?.mode;
+  let mode = checkpoint?.mode,arrivalSince=checkpoint?.arrivalSince;
   if (checkpoint && start >= sweepEnd) {
     mode = mode === 'recent' ? 'reconcile' : 'recent';
+    arrivalSince=sweepEnd;
     start = mode === 'reconcile' ? 0 : Math.max(0,sweepEnd-1);
   }
   const scanEnd = checkpoint && checkpoint.start < sweepEnd ? sweepEnd : end;
@@ -58,6 +59,7 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
   const fresh = ids.filter(id => !known.has(id));
   const items = await port.read(fresh);
   if (items.length !== fresh.length || fresh.some(id => !items.some(item => item.id === id))) throw Error('Incomplete Gmail metadata');
-  const cursor = { start: page.next ? start : upper, end: scanEnd, ...(page.next ? { pageToken: page.next } : {}), ...(mode ? { mode } : {}) };
-  return { items, ids: fresh, previouslyReviewed: ids.length - fresh.length, complete: !page.next && upper === scanEnd, cursor };
+  const cursor = { start: page.next ? start : upper, end: scanEnd, ...(page.next ? { pageToken: page.next } : {}), ...(mode ? { mode } : {}), ...(arrivalSince!==undefined?{arrivalSince}:{}) };
+  const newlyReceived=arrivalSince!==undefined&&items.every(i=>i.internalDate!==undefined)?items.filter(i=>i.internalDate!>=arrivalSince!*1000).length:undefined;
+  return { items, ids: fresh, previouslyReviewed: ids.length - fresh.length, ...(newlyReceived!==undefined?{newlyReceived}:{}), complete: !page.next && upper === scanEnd, cursor };
 }

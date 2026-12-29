@@ -130,7 +130,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
           const [calendar]=await tx.select().from(calendarConnections).where(eq(calendarConnections.userId,userId));
           const event=snap.events?.[briefingReference.index];
           // Only if the connection predates the snapshot; reconnect never retargets a reference.
-          if(pref.includeCalendar&&calendar&&calendar.connectedAt<=snap.generatedAt&&event&&snap.calendarStatus==='available')
+          if(pref.includeCalendar&&(pref.includeExtendedCalendar||snap.events.length<=10)&&calendar&&calendar.connectedAt<=snap.generatedAt&&event&&snap.calendarStatus==='available')
             resolved=planEventReference(content,event,deviceTimezone??pref.timezone,now,calendar.connectionId);
         }else if(pref.includeGmail&&pref.includeGmailDigest&&snap.gmailDigest&&snap.gmailBindingId&&snap.gmailBindingId===connection?.bindingId)
           resolved=planBriefingReference(content,snap.gmailDigest,snap.gmailBindingId,briefingReference.index,deviceTimezone??pref.timezone,now);

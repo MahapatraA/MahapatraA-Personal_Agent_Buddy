@@ -21,6 +21,7 @@ export const briefingPreferences = pgTable('briefing_preferences', {
   incrementalGmailBatch: integer('incremental_gmail_batch'),
   includeJobs: boolean('include_jobs').notNull().default(false),
   includeCalendar: boolean('include_calendar').notNull().default(false),
+  includeExtendedCalendar: boolean('include_extended_calendar').notNull().default(false),
   revision: uuid('revision').notNull().defaultRandom(),
   nextRunAt: timestamp('next_run_at', { withTimezone: true }),
 }, t => [index('briefing_preferences_due_idx').on(t.enabled, t.nextRunAt)]);
@@ -37,7 +38,7 @@ export const dailyBriefings = pgTable('daily_briefings', {
   gmailDigest: jsonb('gmail_digest').$type<GmailDigest>(),
   calendarStatus: text('calendar_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   events: jsonb('events').$type<CalendarEvent[]>().notNull().default([]),
-  incrementalReview: jsonb('incremental_review').$type<{ previouslyReviewed: number; newReviewed: number; sweepComplete: boolean }>(),
+  incrementalReview: jsonb('incremental_review').$type<{ previouslyReviewed: number; newReviewed: number; newlyReceived?:number; sweepComplete: boolean }>(),
   reminders: jsonb('reminders').$type<{id: string; at: string}[]>(),
   reminderStatus: text('reminder_status').$type<'available' | 'unavailable' | 'not_requested'>(),
   jobsStatus: text('jobs_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),

@@ -83,6 +83,33 @@ describe('Google persistence', () => {
     await expect(service.scanInbox(a, { from: new Date(Date.now()-3600000), to: new Date(), expectedBinding: randomUUID() })).rejects.toThrow();
     expect(client.refresh).not.toHaveBeenCalled();
   });
+  it('scans oldest unread historical scope in bounded pages and carries only binding-scoped hashed IDs across continuations',async()=>{
+    const a=await account(),b=await account(),{service,client,read}=make();
+    for(const owner of [a,b]){
+      const state=new URL((await service.start(owner,'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+      await service.complete(owner,await service.callback(state,'code'));
+    }
+    const rows=[{id:'older',at:20},{id:'first',at:30},{id:'second',at:40},{id:'later',at:90}];
+    const list=vi.spyOn(client,'listIds').mockImplementation(async(_token,query,count,page)=>{
+      const start=Number(/after:(\d+)/.exec(query)?.[1]??'-1')+1,end=Number(/before:(\d+)/.exec(query)?.[1]);
+      expect(query).toContain('is:unread');expect(query).toContain('from:hiring@example.org');expect(count).toBe(2);
+      const matches=rows.filter(r=>r.at>=start&&r.at<end).sort((a,b)=>b.at-a.at).map(r=>r.id),skip=Number(page??0);
+      return {ids:matches.slice(skip,skip+count),next:matches.length>skip+count?String(skip+count):null};
+    });
+    read.mockImplementation(async(_token,id)=>({id,from:'hiring@example.org',subject:'Interview '+id,date:'',snippet:'',text:'',internalDate:rows.find(r=>r.id===id)!.at*1000}));
+    const window={from:new Date(25000),to:new Date(100000),historical:true as const,unreadOnly:true,oldestUnread:true as const,limit:2,filters:{sender:'hiring@example.org'}};
+    const first=await service.scanInbox(a,window);
+    expect(first.items.map(x=>x.id)).toEqual(['first','second']);
+    expect(first.next?.reviewedHashes).toHaveLength(2);
+    expect(JSON.stringify(first.next)).not.toContain('"first"');
+    await expect(service.scanInbox(b,{...window,cursor:first.next,expectedBinding:first.bindingId})).rejects.toThrow();
+    const second=await service.scanInbox(a,{...window,cursor:first.next,expectedBinding:first.bindingId});
+    expect(second.items.map(x=>x.id)).toEqual(['later']);
+    expect(second.complete).toBe(true);
+    expect(read.mock.calls.map(c=>c[1])).toEqual(expect.arrayContaining(['first','second','later']));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(list.mock.calls.every(c=>c[2]===2)).toBe(true);
+  });
   it('removes stored credentials even when OAuth configuration is unavailable', async () => {
     const a = await account();
     const { service, revoke } = make();

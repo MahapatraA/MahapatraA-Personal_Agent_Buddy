@@ -10,6 +10,7 @@ import { VoiceConversation } from './voice-conversation';
 import { approvalAlarmDetail, decideWithAlarm, isDeviceReminder } from './approval-alarm';
 import { collectLocalBriefing, configureLocalCalls, localCallsEnabled } from './briefing-local';
 import { contextualRead, type BriefingSelection } from './briefing-context';
+import { authorizedSnapshot, resolveBriefingMeaning, semanticContext, snapshotKey, type SelectionHistory } from './briefing-semantic';
 import { missedCallDevice, telephony } from './native-telephony';
 import { preferenceOrigin } from './session';
 import { briefingFollowup } from './briefing-followup';
@@ -23,6 +24,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const [saved, setSaved] = useState<BriefingSettings | null>(null);
   const [localCalls, setLocalCalls] = useState(false);
   const selected = useRef<BriefingSelection | undefined>(undefined);
+  const selectionHistory=useRef<SelectionHistory>({});
+  const select=(choice:BriefingSelection)=>{selected.current=choice;selectionHistory.current[choice.kind]=choice.index;};
   const pendingTurn=useRef<{key:string;id:string}|undefined>(undefined);
   const collecting = useRef(false);
   const [waitingAlarm, setWaitingAlarm] = useState(false);
@@ -69,7 +72,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const times = settings.times ?? [settings.time];
   const validTimes = times.length >= 1 && times.length <= 6 && new Set(times).size === times.length && times.every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
   const stopVoice = () => {
-    generation.current++; selected.current=undefined; pendingTurn.current=undefined; clearTimeout(alarmPoll.current);
+    generation.current++; selected.current=undefined; selectionHistory.current={}; pendingTurn.current=undefined; clearTimeout(alarmPoll.current);
     if (alarm) alarmConsumed.current = alarm.id;
     if (invite) consumedInvite.current = invite;
     talkingRef.current = null; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false;
@@ -147,9 +150,14 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       const stamp=generation.current;
       collecting.current=true;
       try {
-        const local=await collectLocalBriefing(owner,preferenceOrigin(),includeReminders,()=>foreground()&&stamp===generation.current);
+        const access=await api.briefingAccess(snapshotKey(item));
+        if(!foreground()||stamp!==generation.current)return;
+        const local=await collectLocalBriefing(owner,preferenceOrigin(),includeReminders&&access.reminders,()=>foreground()&&stamp===generation.current);
         if(!foreground()||stamp!==generation.current||voice.snapshot().phase!=='idle')return;
-        item={...item,local}; selected.current=undefined;
+        item=authorizedSnapshot({...item,local},access,true); selected.current=undefined;selectionHistory.current={};
+      } catch {
+        if(foreground()&&stamp===generation.current)setError('Unable to confirm briefing authorization. Refresh history before listening.');
+        return;
       } finally {collecting.current=false;}
     }
     if (talkingRef.current !== item) { pendingTurn.current=undefined; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
@@ -173,17 +181,83 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     ]);
   };
   const followup = async (text: string, voiced: boolean): Promise<string | null> => {
-    const item = talkingRef.current;
-    if (!item || !foreground() || (voiced && conversation.snapshot().phase !== 'processing') || proposal) return null;
+    const sessionItem = talkingRef.current;
+    if (!sessionItem || !foreground() || (voiced && conversation.snapshot().phase !== 'processing') || proposal) return null;
+    if(isBriefingStop(text)){stopVoice();return null;}
+    let item=sessionItem;
     const stamp = generation.current;
     const actionModeForTurn = actionRef.current, aiForTurn = aiRef.current, memoryForTurn = memoryRef.current;
-    const current = () => foreground() && stamp === generation.current && talkingRef.current === item &&
+    const current = () => foreground() && stamp === generation.current && talkingRef.current === sessionItem &&
       actionRef.current === actionModeForTurn && aiRef.current === aiForTurn && memoryRef.current === memoryForTurn && (!voiced || conversation.snapshot().phase === 'processing');
+    // Existing local snapshot is not an ongoing grant. Revalidate the saved
+    // source and the native call permission without sending private content.
+    try {
+      const [access,callsAllowed]=await Promise.all([api.briefingAccess(snapshotKey(item)),
+        item.local?.calls.status==='available'?Promise.all([localCallsEnabled(owner,preferenceOrigin()),missedCallDevice.granted()]).then(v=>v.every(Boolean)).catch(()=>false):Promise.resolve(true)]);
+      if(!current())return null;
+      item=authorizedSnapshot(item,access,callsAllowed);
+      const permitted=(kind:BriefingSelection['kind'])=>kind==='email'?access.gmail:kind==='event'?access.calendar:kind==='call'?callsAllowed:access.reminders;
+      if(selected.current&&!permitted(selected.current.kind))selected.current=undefined;
+      for(const kind of Object.keys(selectionHistory.current) as BriefingSelection['kind'][])if(!permitted(kind))delete selectionHistory.current[kind];
+      setTalking(item);
+    }catch{
+      if(current()){stopVoice();setError('Briefing authorization could not be confirmed. Refresh before continuing.');}
+      return null;
+    }
+    const originalText=text;
+    const replyLocal=async(local:{text:string;selection?:BriefingSelection})=>{
+      if(local.selection)select(local.selection);
+      let response=local.text;
+      // A direct request to read a selected email may retrieve the bounded
+      // original body locally, never in general chat or semantic model context.
+      if(local.selection?.kind==='email'&&/\bread\b/i.test(originalText)&&!/\bagain\b/i.test(originalText)){
+        try{
+          const mail=await api.readBriefingEmail(snapshotKey(item),local.selection.index);
+          if(!current())return null;
+          const clean=(v:string)=>v.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim();
+          response=clean(mail.subject)+'. '+clean(mail.text);
+          if(mail.excerptOnly||response.length>3750)response=response.slice(0,3750)+'… This is a bounded excerpt; open Gmail for the complete message.';
+        }catch{
+          if(!current())return null;
+          try{const access=await api.briefingAccess(snapshotKey(item));if(!current())return null;if(!access.gmail)return 'Gmail authorization changed. No email read.';}
+          catch{return 'Unable to confirm Gmail authorization. No email read.';}
+          response+=' Original body unavailable; open Gmail for the original.';
+        }
+      }
+      if(local.selection?.kind==='call'&&(!await missedCallDevice.granted().catch(()=>false)||!await localCallsEnabled(owner,preferenceOrigin())))return 'Missed-call access is no longer authorized.';
+      if(!current())return null;
+      setAnswer(response);setQuestion('');return response;
+    };
     const local = contextualRead(item,text,Date.now(),selected.current);
-    if(local) {
-      if(local.selection)selected.current=local.selection;
-      setAnswer(local.text);setQuestion('');
-      return local.text;
+    if(local)return replyLocal(local);
+    // Keep the existing deterministic grammar fast. For unmatched personal
+    // references, one consented semantic classification selects only a typed
+    // local target; generated command text is fixed grammar, not model prose.
+    const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
+    if(aiForTurn&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
+      const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current);
+      const likelyReference=input.sources.some(source=>source.matches.length>0)||
+        /\b(?:email|emails|interview|assessment|appointment|meeting|event|calendar|caller|call|reminder|alarm|deadline|conflict|priority|priorities|it|that|this|them|him|her|first|second|third|previous)\b/i.test(text);
+      if(likelyReference){
+        try{
+          const meaning=await api.resolveBriefing(input);
+          if(!current())return null;
+          if(('target' in meaning&&meaning.target.kind==='call'||meaning.intent==='list'&&meaning.kind==='call')&&
+            (!await localCallsEnabled(owner,preferenceOrigin())||!await missedCallDevice.granted().catch(()=>false)))return 'Missed-call access is no longer authorized.';
+          if(!current())return null;
+          const resolved=resolveBriefingMeaning(item,input,meaning);
+          if(resolved.kind==='reply')return replyLocal(resolved);
+          if(resolved.kind==='command'){
+            if(resolved.selection)select(resolved.selection);
+            text=resolved.text;
+            const resolvedLocal=contextualRead(item,text,Date.now(),selected.current);
+            if(resolvedLocal)return replyLocal(resolvedLocal);
+          }
+        }catch{
+          if(!current())return null;
+          return 'Unable to resolve that reference safely. Say the source and item number, or try again.';
+        }
+      }
     }
     if(/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call)[?.!]?$/i.test(text.trim())){
       const choice=selected.current;
@@ -192,12 +266,12 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!actionModeForTurn)return 'Enable briefing action proposals before requesting a callback. No call placed.';
       const number=group.number;
       let confirmed=false;
-      const stillCurrent=()=>foreground()&&stamp===generation.current&&talkingRef.current===item&&actionRef.current;
+      const stillCurrent=()=>foreground()&&stamp===generation.current&&talkingRef.current===sessionItem&&actionRef.current;
       if(voiced)conversation.end('Review the callback confirmation.');
       Alert.alert('Open Phone for callback?',group.name+' · '+number+'\nPhone will ask you to place the call.',[
         {text:'Cancel',style:'cancel'},
         {text:'Open Phone',onPress:()=>void (async()=>{
-          if(confirmed||!stillCurrent()||!await missedCallDevice.granted()||!stillCurrent()||confirmed)return;
+          if(confirmed||!stillCurrent()||!await localCallsEnabled(owner,preferenceOrigin())||!await missedCallDevice.granted()||!stillCurrent()||confirmed)return;
           confirmed=true;
           try {await telephony.openDialer(number);}catch{if(stillCurrent())setError('Callback unavailable. No call placed.');}
         })()}
@@ -207,19 +281,21 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     if(/^(?:what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails)[?.!]?$/i.test(text.trim())){
       if(!item.incrementalReview)return 'Enable incremental unread briefing mode and generate a fresh briefing for another batch.';
       try {
-        const next=await api.generateBriefing(Crypto.randomUUID());
+        const key=JSON.stringify([stamp,'next-unread',item.localDate,item.slot]);
+        const id=pendingTurn.current?.key===key?pendingTurn.current.id:Crypto.randomUUID();pendingTurn.current={key,id};
+        const next=await api.generateBriefing(id);
         if(!current())return null;
         const fresh:Briefing={...next,local:item.local};
-        talkingRef.current=fresh;setTalking(fresh);selected.current=undefined;pendingTurn.current=undefined;
+        talkingRef.current=fresh;setTalking(fresh);selected.current=undefined;selectionHistory.current={};pendingTurn.current=undefined;
         return briefingNarration(fresh,'gmail')+' '+(fresh.incrementalReview?fresh.incrementalReview.newReviewed+' newly reviewed, '+fresh.incrementalReview.previouslyReviewed+' previously reviewed in this batch.':'');
       }catch{return current()?'The next unread batch was unavailable. Try again later.':null;}
     }
     let reference: {day:string;slot:string;index:number;kind?:'email'|'event'}|undefined;
-    if (/^remind me \d{1,3} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)[?.!]?$/i.test(text.trim()) && selected.current?.kind==='event') {
+    if (/^remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)[?.!]?$/i.test(text.trim()) && selected.current?.kind==='event') {
       if(!actionModeForTurn)return 'Enable action proposals to request a Calendar event reminder.';
       reference={day:item.localDate,slot:item.slot??'legacy',index:selected.current.index,kind:'event'};
     }
-    if(!reference&&/^(?:remind me \d{1,3} minutes? before|schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?[?.!]?$/i.test(text.trim())){
+    if(!reference&&/^(?:remind me \d{1,5} minutes? before|schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?[?.!]?$/i.test(text.trim())){
       if(!actionModeForTurn)return 'Enable action proposals to request an interview action.';
       const kind=/assessment/i.test(text)?'assessment':'interview';
       const matches=item.gmailDigest?.highlights.map((h,index)=>({h,index})).filter(({h})=>h.actions?.some(a=>a.kind===kind))??[];
@@ -227,6 +303,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(!choice)return 'Select the exact interview or assessment email first.';
       reference={day:item.localDate,slot:item.slot??'legacy',index:choice.index};
     }
+    if(!reference&&/^remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment)/i.test(text.trim()))return 'Select the exact Calendar event first. Nothing was scheduled.';
     // A lost response must not create a second action. Retry the same UUID
     // only within the same explicit session, utterance, selection and consent.
     const retryKey=JSON.stringify([stamp,text,reference??null,actionModeForTurn,aiForTurn,memoryForTurn,deviceTimezone()]);
@@ -313,7 +390,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   };
   const enableAI = () => {
     const stamp = generation.current, item = talkingRef.current;
-    Alert.alert('Enable AI follow-ups for this briefing?', 'Other spoken questions will be sent as chat messages to your configured AI provider. The briefing itself is not attached. Saved memory is off unless separately enabled. Calendar and alarm proposals require separate consent and exact review; no other AI actions are allowed. You can pause or end the session at any time. Sent requests may finish after you stop.', [
+    Alert.alert('Enable AI follow-ups for this briefing?', 'Other spoken questions will be sent as chat messages to your configured AI provider. Only source types, counts and locally matching item positions may accompany a reference question; no email bodies, caller details or event titles are attached. Saved memory is off unless separately enabled. Calendar and alarm proposals require separate consent and exact review; no other AI actions are allowed. You can pause or end the session at any time. Sent requests may finish after you stop.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Enable', onPress: () => {
         if (foreground() && stamp === generation.current && item === talkingRef.current && conversation.snapshot().phase === 'inactive') {
@@ -345,7 +422,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       await refresh();
     });
     if (!settings.enabled) return persist();
-    Alert.alert('Enable daily briefing?', 'Buddy will read and store selected sources at ' + [...times].sort().join(', ') + ' (' + settings.timezone + ') each day: ' + [settings.includeGmail ? (settings.includeGmailDigest ? 'a local digest of up to ' + (settings.incrementalGmailBatch ?? (settings.includeExtendedGmailDigest ? '250' : '25')) + (settings.incrementalGmailBatch?' oldest unread inbox messages':' inbox messages') + ' (subjects and short snippets, with up to ten highlights)' : 'up to five Gmail headers') : '', settings.includeCalendar ? 'up to ten upcoming Calendar event titles and times' : '', settings.includeReminders ? 'pending Buddy reminder times and local device alarms' : '', settings.includeJobs ? 'up to five newly saved jobs from your discovery history' : ''].filter(Boolean).join(' and ') + '. Briefing snapshots are retained for 30 days. Incremental processed IDs are retained until disabled, history cleared or Gmail disconnected. No full email bodies, event descriptions or AI provider disclosure. Local digest categories and action cues are keyword estimates. Optional notifications contain no private details. A voice invitation never reads private data aloud until you answer.', [
+    Alert.alert('Enable daily briefing?', 'Buddy will read and store selected sources at ' + [...times].sort().join(', ') + ' (' + settings.timezone + ') each day: ' + [settings.includeGmail ? (settings.includeGmailDigest ? 'a local digest of up to ' + (settings.incrementalGmailBatch ?? (settings.includeExtendedGmailDigest ? '250' : '25')) + (settings.incrementalGmailBatch?' oldest unread inbox messages':' inbox messages') + ' (subjects and short snippets, with up to ten highlights)' : 'up to five Gmail headers') : '', settings.includeCalendar ? 'up to '+(settings.includeExtendedCalendar?50:10)+' upcoming Calendar event titles and times' : '', settings.includeReminders ? 'pending Buddy reminder times and local device alarms' : '', settings.includeJobs ? 'up to five newly saved jobs from your discovery history' : ''].filter(Boolean).join(' and ') + '. Briefing snapshots are retained for 30 days. Incremental processed IDs are retained until disabled, history cleared or Gmail disconnected. No full email bodies, event descriptions or AI provider disclosure. Local digest categories and action cues are keyword estimates. Optional notifications contain no private details. A voice invitation never reads private data aloud until you answer.', [
       { text: 'Cancel', style: 'cancel' }, { text: 'Authorize', onPress: persist }
     ]);
   };
@@ -367,7 +444,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         {!!settings.incrementalGmailBatch?<Text>Review oldest unread messages across the inbox in bounded batches. Save account-bound processed IDs until disabled or history cleared; never mark as read.</Text>:<Text>Reviews up to {settings.includeExtendedGmailDigest ? 250 : 25} inbox messages, including read and unread mail. Saves category counts and up to ten short highlights without sharing email data with an AI provider. Larger inboxes or timeouts may produce a partial digest.</Text>}
       </>}
     </>}
-    <View style={styles.row}><Text>Include Calendar</Text><Switch accessibilityLabel="Include Calendar" value={settings.includeCalendar} disabled={busy} onValueChange={includeCalendar => setSettings(s => ({ ...s, includeCalendar }))} /></View>
+    <View style={styles.row}><Text>Include Calendar</Text><Switch accessibilityLabel="Include Calendar" value={settings.includeCalendar} disabled={busy} onValueChange={includeCalendar => setSettings(s => ({ ...s, includeCalendar,includeExtendedCalendar:includeCalendar&&s.includeExtendedCalendar }))} /></View>
+    {settings.includeCalendar&&<View style={styles.row}><Text>Include up to 50 upcoming events</Text><Switch accessibilityLabel="Expand Calendar briefing coverage" value={!!settings.includeExtendedCalendar} disabled={busy} onValueChange={includeExtendedCalendar=>setSettings(s=>({...s,includeExtendedCalendar}))}/></View>}
     <View style={styles.row}><Text>Include pending reminders and device alarms</Text><Switch accessibilityLabel="Include reminders and alarms" value={!!settings.includeReminders} disabled={busy} onValueChange={includeReminders=>setSettings(s=>({...s,includeReminders}))}/></View>
     <View style={styles.row}><Text>Include local missed calls</Text><Switch accessibilityLabel="Include local missed calls" value={localCalls} disabled={busy} onValueChange={enabled=>{
       if(!enabled){void action(async()=>{await configureLocalCalls(owner,preferenceOrigin(),false,foreground);setLocalCalls(false);stopVoice();});return;}
@@ -446,7 +524,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         <Text>Approval registers or creates only the item shown. If permissions are missing, open Calendar &amp; alarms. Actual Android delivery must be verified on the device.</Text>
       </View>}
       {conversationState.phase === 'inactive' && voiceState.phase === 'idle' && !proposal ? <>
-        <Button title="Repeat briefing" onPress={() => startVoice(talking)} />
+        <Button title="Repeat briefing" onPress={() => void action(async()=>{const response=await followup('Repeat briefing',false);if(response&&foreground()&&voice.snapshot().phase==='idle')void voice.speak(response,'briefing');})} />
         <Button title="Continue voice conversation" onPress={askVoice} />
         {Platform.OS === 'android' && <Button title="Continue with system speech" onPress={askWithSystemSpeech} />}
         <Button title={actionMode ? 'Disable action proposals' : 'Enable Calendar and alarm proposals'} onPress={() => {
@@ -469,15 +547,12 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         }} />}
         <TextInput accessibilityLabel="Follow-up question" placeholder="Or type a follow-up question" value={question} maxLength={4000} onChangeText={setQuestion} />
         <Button title="Ask Buddy" disabled={!question.trim() || busy} onPress={() => {
-          const topic = briefingTopic(question);
-          if (isBriefingStop(question)) stopVoice();
-          else if (topic) { setQuestion(''); void voice.speak(briefingNarration(talking, topic), 'briefing'); }
-          else if (actionMode || aiEnabled) void action(async () => {
+          void action(async () => {
             const response = await followup(question.trim(), false);
             if (response && foreground() && voice.snapshot().phase === 'idle') void voice.speak(response, 'briefing');
           });
-          else reviewChat(question.trim());
         }} />
+        {!aiEnabled&&question.trim()&&<Button title="Review question in chat" onPress={()=>reviewChat(question.trim())} />}
         {aiId.current && <Button title="Open AI follow-up chat" onPress={() => reviewChat('')} />}
       </> : !proposal && <>
         {voiceState.phase === 'listening' && <Button title="Finish question" onPress={() => voice.stopDictation()} />}
