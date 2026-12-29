@@ -6,8 +6,8 @@ const store: TokenStore = {
   write: token => SecureStore.setItemAsync(key, token, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
   clear: () => SecureStore.deleteItemAsync(key)
 };
-export function createApi(onExpired: () => void) {
-  return new BuddyApi(validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__), store, onExpired);
+export function createApi(onExpired: () => void, beforeSignIn: () => Promise<void>) {
+  return new BuddyApi(validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__), store, onExpired, fetch, beforeSignIn);
 }
 
 const preferencesKey = 'buddy.preferences.v1';

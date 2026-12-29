@@ -39,7 +39,7 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
       status.backend === 'unavailable' ? <Text>Backend notification status unavailable. Check server connectivity.</Text> :
       !status.enabled ? <Text>FCM is not configured on the backend.</Text> :
       !status.available ? <Text>Push requires a Firebase-configured native Android or iOS build, not Expo Go.</Text> :
-      <Text>{status.registered ? 'Notifications enabled on this device.' : status.optedIn ? 'Registration unavailable; refresh or enable again.' : 'Notifications disabled.'}</Text>}
+      <Text>{status.registered ? 'Notifications enabled on this device.' : status.optedIn ? (status.registration === 'unavailable' ? 'Registration status unavailable. Check server connectivity.' : 'Device is not registered. Repair registration or enable again.') : 'Notifications disabled.'}</Text>}
     {status?.permission === false && <Text>Android/iOS notification permission is blocked. Enable it in device settings.</Text>}
     {status?.channels && <>
       <Text>Android notification permission: {status.channels.systemEnabled ? 'Allowed' : 'Blocked'}</Text>
@@ -48,7 +48,8 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
     <Button title="Open device notification settings" onPress={() => void Linking.openSettings().catch(() => setNotice('Open Android Settings → Apps → Buddy → Notifications.'))} />
     <Button tone="primary" title="Enable notifications" disabled={busy || !status?.enabled || !status.available || status.registered} onPress={() => void perform(() => manager.enable(), 'Notifications enabled.')} />
     <Button title="Disable notifications" disabled={busy} onPress={() => void perform(() => manager.disable(), 'Notifications disabled.')} />
-    <Button title="Repair notification registration" disabled={busy || !status?.optedIn || !status.enabled} onPress={() => void perform(() => manager.repair(), 'Current device registration refreshed.')} />
+    <Button title="Replace notification registration" disabled={busy || !status?.optedIn || !status.enabled || !status.available || status.permission !== true} onPress={() => void perform(() => manager.repair(), 'Device registration replaced. Send a test to verify delivery.')} />
+    <Text>Replacement requests a fresh Firebase token. If delivery still fails, verify that the APK and backend use the same Firebase project.</Text>
     <Button title="Send test notification" disabled={busy || !status?.optedIn || !status.enabled} onPress={() => void perform(async () => { await manager.test(); })} />
     {test && <>
       <Text>FCM test: {test.acceptance === 'accepted' ? 'Accepted by Firebase' : test.acceptance === 'sending' ? 'Sending…' : 'Acceptance unconfirmed'}</Text>

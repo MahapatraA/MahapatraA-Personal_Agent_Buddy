@@ -53,7 +53,7 @@ export const pushNative: PushNative = {
     if (!helper?.postLocalNotificationTest) throw Error('Local test requires the updated Android build.');
     return helper.postLocalNotificationTest(briefing);
   },
-  async token() {
+  async token(replace = false) {
     const { sdk, instance } = messaging();
     if (Platform.OS === 'android') {
       const helper = requireOptionalNativeModule<{ ensureNotificationChannels?: () => Promise<boolean> }>('BuddyAssistant');
@@ -61,6 +61,7 @@ export const pushNative: PushNative = {
     }
     if (Platform.OS === 'ios') await sdk.registerDeviceForRemoteMessages(instance);
     await sdk.setAutoInitEnabled(instance, true);
+    if (replace) await sdk.deleteToken(instance);
     return sdk.getToken(instance);
   },
   async stop() {

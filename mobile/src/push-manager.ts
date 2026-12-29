@@ -30,7 +30,7 @@ export interface PushNative {
   available(): boolean;
   platform: PlatformName;
   permission(prompt: boolean): Promise<boolean>;
-  token(): Promise<string>;
+  token(replace?: boolean): Promise<string>;
   channels?(): Promise<PushChannels | null>;
   testId?(): string;
   localTest?(briefing: boolean): Promise<boolean>;
@@ -93,15 +93,19 @@ export class PushManager {
     const available = this.native.available();
     const optedIn = await this.storage.owner() === this.userId;
     const permission = (available || this.native.platform === 'android') ? await this.native.permission(false).catch(() => null) : null;
-    const registered = !this.closed && enabled && available && optedIn && await this.api.notificationRegistration(await this.storage.installationId()).then(r => r.registered).catch(() => false);
+    const registration = this.closed || !optedIn ? 'disabled' as const
+      : backend === 'unavailable' || !available ? 'unavailable' as const
+      : !enabled ? 'disabled' as const
+      : await Promise.resolve().then(async () => (await this.api.notificationRegistration(await this.storage.installationId())).registered ? 'registered' as const : 'unregistered' as const).catch(() => 'unavailable' as const);
+    const registered = registration === 'registered';
     const channels = this.native.channels ? await this.native.channels().catch(() => null) : null;
-    return { enabled, backend, available, optedIn, permission, registered, ...(channels ? { channels } : {}) };
+    return { enabled, backend, available, optedIn, permission, registered, registration, ...(channels ? { channels } : {}) };
   }
-  private async registerCurrent() {
+  private async registerCurrent(replace = false) {
     if (this.closed) throw Error('Session closed.');
     const id = await this.storage.installationId();
     if (this.closed) throw Error('Session closed.');
-    const token = await this.native.token();
+    const token = await (replace ? this.native.token(true) : this.native.token());
     if (this.closed) throw Error('Session closed.');
     if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
     if (this.closed) throw Error('Session closed.');
@@ -162,8 +166,12 @@ export class PushManager {
       if (this.closed || await this.storage.owner() !== this.userId) throw Error('Enable notifications first.');
       if (!await this.native.permission(false)) throw Error('Notification permission is blocked. Open device settings.');
       if (!(await this.api.notificationStatus()).enabled || !this.native.available()) throw Error('FCM is unavailable.');
+      if (this.closed) throw Error('Session closed.');
+      // Explicit user repair replaces an SDK token rather than blindly
+      // re-registering the same potentially invalid token. No automatic rotation.
+      this.testState = null; this.lastReceivedAt = null; this.changed();
       this.watch();
-      await this.registerCurrent();
+      await this.registerCurrent(true);
     });
   }
   localTest(briefing: boolean) {

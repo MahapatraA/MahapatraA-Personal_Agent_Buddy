@@ -5,6 +5,11 @@ export type ChatPreferences = { useMemory: boolean; allowActions: boolean; voice
 export const defaultPreferences = (): ChatPreferences => ({ useMemory: false, allowActions: false, voiceLanguage: 'device' });
 export type PreferenceStorage = { read(): Promise<string | null>; write(value: string): Promise<void>; clear(): Promise<void> };
 export type PreferenceState = { owner: string | null; prefs: ChatPreferences; busy: boolean; error: string };
+// A retry uses the original idempotency key and payload. It must not start a
+// new operation with consent the user has since withdrawn.
+export function mayRetryWithPreferences(input: { useMemory?: boolean; allowActions?: boolean }, prefs: ChatPreferences, busy: boolean) {
+  return !busy && (!input.useMemory || prefs.useMemory) && (!input.allowActions || prefs.allowActions);
+}
 const unavailable = 'Could not save device preferences. Memory and action proposals are off. Try again.';
 function decode(raw: string | null, owner: string, origin: string): ChatPreferences {
   if (!raw || raw.length > 2048) return defaultPreferences();
@@ -45,7 +50,11 @@ export class PreferencesController {
     if (owner !== this.state.owner || this.state.busy) return Promise.resolve();
     const epoch = this.epoch;
     const old = this.state.prefs;
-    const next = { ...old, ...patch };
+    const next: ChatPreferences = {
+      useMemory: typeof patch.useMemory === 'boolean' ? patch.useMemory : old.useMemory,
+      allowActions: typeof patch.allowActions === 'boolean' ? patch.allowActions : old.allowActions,
+      voiceLanguage: patch.voiceLanguage && ['device', 'en-IN', 'en-US', 'en-GB'].includes(patch.voiceLanguage) ? patch.voiceLanguage : old.voiceLanguage
+    };
     // Revocation is immediate; new opt-in is enabled only after a successful save.
     this.update({ owner, prefs: { ...old, useMemory: old.useMemory && next.useMemory, allowActions: old.allowActions && next.allowActions }, busy: true, error: '' });
     return this.queue(async () => {

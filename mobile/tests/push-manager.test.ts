@@ -160,3 +160,39 @@ describe('delivery diagnostics', () => {
     expect(describeBackgroundRun({ ...run, status: 'completed' })).toContain('device delivery unconfirmed');
   });
 });
+
+describe('registration recovery', () => {
+  it('replaces a token only on explicit repair and then registers the replacement', async () => {
+    const f = fixture();
+    await f.manager.enable();
+    vi.mocked(f.native.token).mockImplementation(async replace => replace ? 'fresh-token' : 'mock-token-one');
+    await f.manager.test();
+    expect(f.native.token).toHaveBeenLastCalledWith();
+    await f.manager.repair();
+    expect(f.native.token).toHaveBeenLastCalledWith(true);
+    expect(f.api.registerNotification).toHaveBeenLastCalledWith(id, 'fresh-token', 'android');
+    expect(f.manager.diagnostics()).toBeNull();
+  });
+  it('does not rotate without consent or after permission revocation', async () => {
+    const f = fixture();
+    await expect(f.manager.repair()).rejects.toThrow('Enable notifications');
+    await f.manager.enable(); f.deny();
+    await expect(f.manager.repair()).rejects.toThrow('permission is blocked');
+    expect(f.native.token).toHaveBeenCalledTimes(1);
+  });
+  it('reports registration lookup failure separately from confirmed absence', async () => {
+    const f = fixture(user);
+    expect((await f.manager.status()).registration).toBe('unregistered');
+    vi.mocked(f.api.notificationRegistration).mockRejectedValueOnce(Error('offline'));
+    expect((await f.manager.status()).registration).toBe('unavailable');
+  });
+  it('does not register a replacement if logout interrupts token acquisition', async () => {
+    const f = fixture(user); let release!: (token: string) => void;
+    vi.mocked(f.native.token).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const repairing = f.manager.repair(); const failure = expect(repairing).rejects.toThrow('Session closed');
+    await vi.waitFor(() => expect(f.native.token).toHaveBeenCalledWith(true));
+    const logout = f.manager.signOut(); release('new-token');
+    await failure; await logout;
+    expect(f.api.registerNotification).not.toHaveBeenCalled(); expect(f.owner()).toBeNull();
+  });
+});

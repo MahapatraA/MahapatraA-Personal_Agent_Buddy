@@ -6,7 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
 import { ApiError, type Account, type BuddyApi, type ChatInput, type Conversation, type Message } from './api';
 import { createApi, preferenceStorage, preferenceOrigin } from './session';
-import { PreferencesController, defaultPreferences, type ChatPreferences, type PreferenceState } from './preferences';
+import { PreferencesController, defaultPreferences, mayRetryWithPreferences, type ChatPreferences, type PreferenceState } from './preferences';
 import GmailScreen from './GmailScreen';
 import { PushManager } from './push-manager';
 import { pushNative, createPushStorage } from './native-push';
@@ -185,10 +185,16 @@ function Settings({ user, logout, navigation, preferences, update }: { user: Acc
     <Text style={styles.subheading} accessibilityRole="header">Account</Text>
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
-    <Text>Saved on this device until sign-out. Applies to new chat messages, not unattended voice or existing approvals.</Text>
+    <Text>Saved on this device until sign-out. Matching memories may be shared with the configured AI provider. These choices apply to new chat messages, not unattended voice or existing approvals.</Text>
     <Notice text={preferences.error} /><Busy visible={preferences.busy} label="Saving preferences…" />
     <View style={styles.row}><Text style={{ flex: 1 }}>Use saved memories</Text><Switch accessibilityLabel="Use saved memories" value={preferences.prefs.useMemory} disabled={preferences.busy} onValueChange={value => update({ useMemory: value })} /></View>
     <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (approval required)</Text><Switch accessibilityLabel="Allow action proposals" value={preferences.prefs.allowActions} disabled={preferences.busy} onValueChange={value => update({ allowActions: value })} /></View>
+    <Text style={styles.subheading}>Speech recognition language</Text>
+    <View style={styles.options}>{(['device', 'en-IN', 'en-US', 'en-GB'] as const).map(language =>
+      <Button key={language} title={language === 'device' ? 'Automatic (device)' : language}
+        tone={preferences.prefs.voiceLanguage === language ? 'primary' : undefined}
+        disabled={preferences.busy} onPress={() => update({ voiceLanguage: language })} />
+    )}</View>
     <NavRow title="Hands-free assistant" detail="Optional system shortcut and charging mode" onPress={() => navigation.navigate('HandsFree')} />
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
     {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
@@ -390,7 +396,7 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
   const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
-    if (lock.current || (!pending && prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
+    if (lock.current || (pending ? !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
@@ -614,10 +620,11 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
           <Button title="Voice" disabled={busy} onPress={() => openPanel('voice')} />
           <Button title="Options" disabled={busy} onPress={() => openPanel('options')} />
         </View>}
-        <Text style={styles.consent} accessibilityLiveRegion="polite">{prefsBusy ? "Saving preferences… · " : ""}{consentSummary(pending ? !!pending.useMemory : conversationActive ? false : useMemory, pending ? !!pending.allowActions : conversationActive ? conversationState.allowActions : allowActions)}</Text>
+        {pending && !prefsBusy && !mayRetryWithPreferences(pending, prefs, false) && <Notice text="The original request used memory or action consent that is now off. Discard the retry and refresh history before sending a new request." />}
+        <Text style={styles.consent} accessibilityLiveRegion="polite">{prefsBusy ? "Saving preferences… · " : ""}{consentSummary(conversationActive ? false : useMemory, conversationActive ? conversationState.allowActions : allowActions)}</Text>
         {!conversationActive && !wakeActive && <View style={styles.composerRow}>
           <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={value => { voiceLaunch.current++; setVoiceLaunchNotice(''); setDraft(value); }} />
-          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || (!pending && prefsBusy) || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
+          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || (pending ? !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy) || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
         </View>}
       </View>
       </View>
@@ -682,9 +689,9 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
           <Busy visible={prefsBusy} label="Saving preferences…" />
           <View style={styles.options}>
             <View style={styles.row}><Text style={{ flex: 1 }}>Use matching saved memories (shared with the configured AI provider)</Text>
-              <Switch accessibilityLabel="Use saved memories" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending || prefsBusy} onValueChange={setUseMemory} /></View>
+              <Switch accessibilityLabel="Use saved memories" value={useMemory} disabled={busy || prefsBusy} onValueChange={setUseMemory} /></View>
             <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (review required)</Text>
-              <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending || prefsBusy} onValueChange={setAllowActions} /></View>
+              <Switch accessibilityLabel="Allow action proposals" value={allowActions} disabled={busy || prefsBusy} onValueChange={setAllowActions} /></View>
           </View>
           <Button title="Review approvals" onPress={() => openTool('Approvals')} />
           <Button title="Refresh messages" disabled={busy} onPress={() => { setPanel(null); void load(); }} />
@@ -712,7 +719,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }, () => preferences.close()); }
     catch { return null; }
   });
   useEffect(() => {
@@ -812,10 +819,7 @@ export default function App() {
         if (!current()) return;
         await briefingAlarm.reconcile(owner).catch(() => undefined);
         if (!owner || !active || entryAccount.current !== owner) return;
-        const status = await briefingAlarm.status(owner);
-        if (!status.enabled) return;
-        const config = await api.briefingSettings();
-        if (active && entryAccount.current === owner) await briefingAlarm.sync(owner, config);
+        await briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), current);
       } catch { /* Keep bounded native schedule when offline; no private data in alarms. */ }
     };
     void sync();
@@ -883,7 +887,7 @@ export default function App() {
           <Stack.Screen name="JobDiscovery" options={{ title: "Job discovery" }}>{({ navigation }) => <JobDiscoveryScreen api={api} prepare={(jobKey, jobTitle) => navigation.navigate('Applications', { jobKey, jobTitle })} />}</Stack.Screen>
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
           <Stack.Screen name="Calendar" options={{ title: "Calendar & alarms" }}>{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
-          <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
+          <Stack.Screen name="Gmail">{() => <GmailScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs.owner === user.id ? chatPrefs.prefs : defaultPreferences()} prefsBusy={chatPrefs.owner !== user.id || chatPrefs.busy} prefsError={chatPrefs.owner === user.id ? chatPrefs.error : ''} setPrefs={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}

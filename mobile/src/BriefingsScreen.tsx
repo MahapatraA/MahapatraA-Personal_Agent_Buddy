@@ -83,11 +83,12 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   };
   const refresh = async () => {
     const stamp = generation.current;
+    const ticket = briefingAlarm.readTicket();
     const [config, history] = await Promise.all([api.briefingSettings(), api.listBriefings()]);
     if (!foreground() || stamp !== generation.current) return;
     const { available, nextRunAt, ...values } = config;
     setSaved(values);
-    try { setAlarmStatus(await briefingAlarm.sync(owner, values)); } catch { setAlarmStatus(await briefingAlarm.status(owner).catch(() => noAlarm)); }
+    try { setAlarmStatus(await briefingAlarm.sync(owner, values, false, ticket)); } catch { setAlarmStatus(await briefingAlarm.status(owner).catch(() => noAlarm)); }
     if (!foreground() || stamp !== generation.current) return;
     setAvailable(available); setNextRun(nextRunAt); setSavedTimezone(values.timezone); setSettings(!values.enabled && values.timezone === 'UTC' ? { ...values, timezone: deviceTimezone() } : values); setItems(history.items); setLoaded(true);
     if (alarm && alarm.id !== alarmConsumed.current && focused.current && stamp === generation.current && AppState.currentState === 'active') {
@@ -254,14 +255,28 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     void action(() => openChat(draft, id, () => foreground() && stamp === generation.current));
   };
   const save = () => {
-    const persist = () => void action(async () => { await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest); await refresh(); });
+    const persist = () => void action(async () => {
+      if (!foreground()) return;
+      const finish = briefingAlarm.beginUpdate();
+      try {
+        const updated = await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest);
+        // Disable immediately after a successful server update even if refresh/history fails.
+        if (!updated.enabled) await briefingAlarm.clear(owner);
+        finish();
+        if (updated.enabled && ownerCheck.current()) {
+          const ticket = briefingAlarm.readTicket();
+          setAlarmStatus(await briefingAlarm.sync(owner, updated, false, ticket));
+        }
+      } finally { finish(); }
+      await refresh();
+    });
     if (!settings.enabled) return persist();
     Alert.alert('Enable daily briefing?', 'Buddy will read and store selected sources at ' + [...times].sort().join(', ') + ' (' + settings.timezone + ') each day: ' + [settings.includeGmail ? (settings.includeGmailDigest ? 'a local digest of up to 25 inbox messages (subjects and short snippets, with up to ten highlights)' : 'up to five Gmail headers') : '', settings.includeCalendar ? 'up to ten upcoming Calendar event titles and times' : '', settings.includeJobs ? 'up to five newly saved jobs from your discovery history' : ''].filter(Boolean).join(' and ') + '. Data is retained for 30 days. No full email bodies, event descriptions or AI provider disclosure. Local digest categories and action cues are keyword estimates. Optional notifications contain no private details. A voice invitation never reads private data aloud until you answer.', [
       { text: 'Cancel', style: 'cancel' }, { text: 'Authorize', onPress: persist }
     ]);
   };
   const erase = () => Alert.alert('Delete briefing history?', 'This also disables future briefings.', [
-    { text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => void action(async () => { stopVoice(); await briefingAlarm.clear(owner); await api.clearBriefings(); await refresh(); }) }
+    { text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => void action(async () => { if (!foreground()) return; stopVoice(); const finish = briefingAlarm.beginUpdate(); try { await briefingAlarm.clear(owner); await api.clearBriefings(); } finally { finish(); } await refresh(); }) }
   ]);
   return <ScrollView contentContainerStyle={styles.content}>
     <Text style={styles.heading}>Daily briefing</Text>
@@ -277,7 +292,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     <View style={styles.row}><Text>Include recently saved jobs</Text><Switch accessibilityLabel="Include saved jobs" value={!!settings.includeJobs} disabled={busy} onValueChange={includeJobs => setSettings(s => ({ ...s, includeJobs }))} /></View>
     {settings.includeJobs && <Text>Up to five matches saved in the previous 24 hours. Does not run a new search or verify that jobs remain open.</Text>}
     <Text style={styles.heading}>Daily times</Text>
-    <Text>Choose up to six times, using the clock on your phone (24-hour entry).</Text>
+    <Text>Choose up to six daily times (24-hour entry).</Text>
     {times.map((time, i) => <View key={i} style={styles.row}>
       <TextInput style={[styles.input, { flex: 1 }]} accessibilityLabel={'Briefing time ' + (i + 1)} value={time} maxLength={5} editable={!busy} onChangeText={value => setSettings(s => ({ ...s, times: times.map((t, n) => n === i ? value : t) }))} />
       <Text>{wallTimeLabel(time)}</Text>
@@ -285,7 +300,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     </View>)}
     {times.length < 6 && <Button title="Add briefing time" disabled={busy} onPress={() => setSettings(s => ({ ...s, times: [...times, ['08:00','12:00','18:00','21:00','06:00','15:00'].find(t => !times.includes(t)) ?? '09:00'] }))} />}
     {!validTimes && <Text>Enter distinct valid times.</Text>}
-    <Text>Time zone for these times</Text>
+    <Text>Time zone for these times. The saved zone stays fixed when you travel; choose the device zone to change it.</Text>
     <TextInput style={styles.input} accessibilityLabel="Time zone" value={settings.timezone} autoCapitalize="none" editable={!busy} onChangeText={timezone => setSettings(s => ({ ...s, timezone }))} />
     <Button title={'Use device time zone (' + deviceTimezone() + ')'} disabled={busy} onPress={() => setSettings(s => ({ ...s, timezone: deviceTimezone() }))} />
     {!validScheduleTimezone(settings.timezone) && <Notice text="Choose a valid time zone." />}

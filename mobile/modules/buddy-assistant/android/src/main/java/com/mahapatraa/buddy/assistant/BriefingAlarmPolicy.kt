@@ -12,7 +12,13 @@ internal data class BriefingOccurrence(val at: Long, val date: String, val slot:
 internal fun nextBriefingOccurrence(times: List<String>, timezone: String, now: Long): BriefingOccurrence? {
   require(times.size in 1..6 && times.distinct().size == times.size)
   require(times.all { Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(it) })
-  val zone = ZoneId.of(timezone)
+  // The server's Intl accepts case-insensitive IANA identifiers; java.time
+  // expects exact case. Match the same zone without falling back to device UTC.
+  val zone = runCatching { ZoneId.of(timezone) }.getOrElse { original ->
+    val canonical = ZoneId.getAvailableZoneIds().firstOrNull { it.equals(timezone, ignoreCase = true) }
+      ?: throw original
+    ZoneId.of(canonical)
+  }
   val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
   return (0L..3L).flatMap { day ->
     val date = today.plusDays(day)

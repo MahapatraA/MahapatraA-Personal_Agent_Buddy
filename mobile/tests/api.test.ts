@@ -536,3 +536,29 @@ describe('manual Calendar event creation', () => {
     expect(await f.api.calendarCreate(requestId, preview)).toEqual({ id: requestId.replace(/-/g, '') });
   });
 });
+
+describe('fresh sign-in preference boundary', () => {
+  it('clears prior consent before issuing or persisting a new authenticated session', async () => {
+    const sequence: string[] = [];
+    const store: TokenStore = { read: async () => null, write: async () => { sequence.push('token'); }, clear: async () => {} };
+    const fetcher = vi.fn(async () => { sequence.push('login'); return json({ user, ...pair(1) }); });
+    const api = new BuddyApi('https://buddy.example', store, vi.fn(), fetcher as typeof fetch, async () => { sequence.push('preferences'); });
+    await api.signIn(user.email, 'password');
+    expect(sequence).toEqual(['preferences', 'login', 'token']);
+  });
+  it('does not issue a session when old preference cleanup fails', async () => {
+    const store: TokenStore = { read: async () => null, write: vi.fn(async () => {}), clear: async () => {} };
+    const fetcher = vi.fn(async () => json({ user, ...pair(1) }));
+    const api = new BuddyApi('https://buddy.example', store, vi.fn(), fetcher as typeof fetch, async () => { throw Error('storage'); });
+    await expect(api.signIn(user.email, 'password')).rejects.toThrow('Could not clear previous device preferences');
+    expect(fetcher).not.toHaveBeenCalled(); expect(store.write).not.toHaveBeenCalled();
+  });
+  it('normal authenticated-session restoration does not clear preferences', async () => {
+    const store: TokenStore = { read: async () => 'previous', write: async () => {}, clear: async () => {} };
+    const cleanup = vi.fn(async () => {});
+    const fetcher = vi.fn(async (url: string) => url.endsWith('/refresh') ? json(pair(2)) : json({ user }));
+    const api = new BuddyApi('https://buddy.example', store, vi.fn(), fetcher as typeof fetch, cleanup);
+    expect(await api.restore()).toEqual(user);
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+});
