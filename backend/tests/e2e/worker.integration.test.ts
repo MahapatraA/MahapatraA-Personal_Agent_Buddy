@@ -28,7 +28,7 @@ describe('mobile-authorized automation → scheduler → worker → mobile resul
 
   async function workflow(realRedis: boolean) {
     const a = await h.account(), b = await h.account();
-    await a.api.googleComplete(await h.browserProof(await a.api.googleStart(), 'google'));
+    await a.api.googleComplete(await h.browserProof(await a.api.googleStart('fixture-mail@example.org'), 'google'));
     await a.api.calendarComplete(await h.browserProof(await a.api.calendarStart(), 'calendar'));
     await a.api.registerNotification(randomUUID(), 'fixture-scheduled-device-token', 'android');
     const now = new Date(), due = new Date(now.getTime() + (realRedis ? 20000 : 60000));

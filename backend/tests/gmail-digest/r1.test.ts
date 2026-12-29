@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from 'vitest';
+import { planRequest, planMarker } from '../../src/agents/planner';
+import { planWithContext, CONTEXT_TTL_MS, type ContextTurn } from '../../src/agents/context';
+import { CommandRouter } from '../../src/agents/commands';
+import { gmailResultContext } from '../../src/agents/tool-context';
+import { historyWindow } from '../../src/integrations/gmail-digest/history';
+import { scanInboxPages, inboxQuery } from '../../src/integrations/gmail-digest/scan';
+import { buildDigest } from '../../src/integrations/gmail-digest/digest';
+
+const now = new Date('2031-01-02T10:00:00Z');
+const from = new Date('2031-01-01T10:00:00Z');
+const bindingId = '00000000-0000-4000-8000-000000000001';
+const mail = (id: string, subject = 'Interview invitation', snippet = 'Interview is on 2031-01-03 at 10 am.') =>
+  ({ id, subject, snippet, from: 'secondary@example.org', date: '', text: 'PRIVATE BODY' });
+const window = { from, to: now, unreadOnly: true };
+const makeResult = (count = 1) => gmailResultContext(buildDigest({
+  items: Array.from({ length: count }, (_, i) => mail(String(i))), complete: false,
+  next: { pageToken: 'private-next', skip: 0 }, bindingId
+}, from, now), window, 'interview')!;
+const turn = (content: string, localCommand: string | null, fields: Partial<ContextTurn> = {}): ContextTurn => ({
+  content, localCommand, status: 'completed', finishedAt: now, ...fields
+});
+
+describe('R1 historical, account-bound and cross-tool context', () => {
+  it.each([
+    ['Summarize emails from 2030-12-01 to 2030-12-31', { start: '2030-12-01', end: '2030-12-31' }],
+    ['Show my unread interview emails between 2030-12-01 and 2030-12-31', { start: '2030-12-01', end: '2030-12-31' }],
+    ['Show my emails since 2030-12-01', { start: '2030-12-01' }],
+    ['Show my emails on 2030-12-01', { start: '2030-12-01', end: '2030-12-01' }],
+    ['Show my emails from last 30 days', { days: 30 }]
+  ])('parses explicit history: %s', (message, history) => {
+    expect(planRequest(message)).toMatchObject({ kind: 'single', command: { kind: 'gmail', history } });
+  });
+  it('honors an explicitly all-date inbox request without changing recent or today', () => {
+    expect(planRequest('Summarise all my emails')).toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'recent', allHistory: true } });
+    expect(planRequest('Summarise all my unread emails today')).toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'unreadToday' } });
+    expect(planRequest('Summarise my recent emails')).toEqual({ kind: 'single', command: { kind: 'gmail', scope: 'recent' } });
+  });
+  it('rejects invalid dates, injection, inverted or excessive history; uses local-day boundaries', () => {
+    for (const text of ['Show my emails from 2030-02-30 to 2030-03-01', 'Show my emails from 2030-12-02 to 2030-12-01',
+      'Show my emails from last 999 days', 'Show my emails since 2030-12-01 OR in:trash', 'Show today’s emails since 2030-12-01'])
+      expect(planRequest(text).kind).toBe('clarify');
+    const w = historyWindow({ start: '2030-12-01', end: '2030-12-31' }, now, 'Asia/Kolkata')!;
+    expect(w.from.toISOString()).toBe('2030-11-30T18:30:00.000Z');
+    expect(w.to.toISOString()).toBe('2030-12-31T18:30:00.000Z');
+    expect(inboxQuery({ ...w, historical: true })).toContain('after:' + +w.from/1000);
+    expect(historyWindow({ start: '2031-01-03' }, now, 'Asia/Kolkata')).toBeNull();
+    const dst = historyWindow({ start: '2030-03-10', end: '2030-03-10' }, now, 'America/New_York')!;
+    expect(+dst.to - +dst.from).toBe(23 * 3600000);
+  });
+  it('continues a capped scan from the exact cursor without skipping the rest of a partially consumed page', async () => {
+    const search = vi.fn().mockImplementation(async (_query, token) => token === 'next'
+      ? { items: [mail('6'), mail('7')], nextPageToken: null }
+      : { items: ['1','2','3','4','5'].map(id => mail(id)), nextPageToken: 'next' });
+    const signal = new AbortController().signal;
+    const first = await scanInboxPages(search, { ...window, limit: 3 }, signal);
+    expect(first.items.map(m => m.id)).toEqual(['1','2','3']);
+    expect(first.next).toEqual({ pageToken: null, skip: 3 });
+    const second = await scanInboxPages(search, { ...window, limit: 3, cursor: first.next }, signal);
+    expect(second.items.map(m => m.id)).toEqual(['4','5','6']);
+    const third = await scanInboxPages(search, { ...window, limit: 3, cursor: second.next }, signal);
+    expect(third.items.map(m => m.id)).toEqual(['7']);
+    expect(third.complete).toBe(true);
+    expect(search.mock.calls.every(call => call[0] === search.mock.calls[0][0])).toBe(true);
+  });
+  it('uses only the latest completed local result for continuation and never includes snippets or email subjects in context', () => {
+    const result = makeResult();
+    const previous = turn('Show my interview emails', 'gmail', { toolContext: result });
+    expect(JSON.stringify(result)).not.toContain('Interview invitation');
+    expect(JSON.stringify(result)).not.toContain('PRIVATE BODY');
+    expect(planWithContext('More emails', [previous], now)).toEqual({ kind: 'single', command: { kind: 'gmail', continuation: result } });
+    for (const turns of [[], [turn(previous.content, 'gmail')], [{ ...previous, status: 'failed' }],
+      [{ ...previous, finishedAt: new Date(+now - CONTEXT_TTL_MS - 1) }], [previous, turn('Reset task context', 'agent')]])
+      expect(planWithContext('More emails', turns, now).kind).toBe('clarify');
+  });
+  it('transfers an evidenced interview type, requires user-authored timing and fresh action permission; blocks account switching', async () => {
+    const previous = turn('Show my interview emails', 'gmail', { toolContext: makeResult() });
+    const request = 'Schedule that interview and remind me 15 minutes before';
+    const draft = planWithContext(request, [previous], now);
+    expect(draft).toMatchObject({ kind: 'clarify', content: expect.stringContaining('What date?') });
+    const completed = planWithContext('Tomorrow at 10 am', [previous, turn(request, planMarker(draft))], now);
+    expect(completed).toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('15 minutes before') } });
+    if (completed.kind !== 'single' || completed.command.kind !== 'calendar') throw Error('Expected calendar');
+    const propose = vi.fn().mockResolvedValue(undefined), currentBinding = vi.fn().mockResolvedValue(bindingId);
+    const router = new CommandRouter({ now: () => now,
+      gmail: { status: vi.fn(), currentBinding },
+      calendar: { status: vi.fn().mockResolvedValue({ configured: true, connected: true, writeAccess: true }), list: vi.fn() },
+      approvals: { propose }, connection: async () => bindingId });
+    const run = { id: 'run', allowActions: false, deviceTimezone: 'Asia/Kolkata' };
+    expect(await router.execute(completed.command, 'owner', undefined, run)).toContain('Enable action proposals');
+    expect(propose).not.toHaveBeenCalled();
+    currentBinding.mockResolvedValueOnce('switched');
+    expect(await router.execute(completed.command, 'owner', undefined, { ...run, allowActions: true })).toContain('connection changed');
+    expect(propose).not.toHaveBeenCalled();
+    expect(await router.execute(completed.command, 'owner', undefined, { ...run, allowActions: true })).toContain('Review the exact proposal');
+    expect(propose).toHaveBeenCalledExactlyOnceWith('owner', 'run', 'calendar-event', 'calendar_create', expect.objectContaining({ title: 'Interview', start: '2031-01-03T04:30:00.000Z', reminderMinutes: 15 }));
+    expect(planWithContext('Schedule that interview using the email date and time in my timezone, remind me 15 minutes before', [previous], now))
+      .toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('2031-01-03 at 10 am') } });
+    expect(planWithContext(request, [], now).kind).toBe('clarify');
+    expect(planWithContext(request, [turn(previous.content, 'gmail', { toolContext: makeResult(2) })], now)).toMatchObject({ kind: 'clarify', content: expect.stringContaining('Several') });
+  });
+});

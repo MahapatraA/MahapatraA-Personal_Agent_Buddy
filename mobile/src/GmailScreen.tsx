@@ -8,6 +8,7 @@ import { ApiError, type BuddyApi, type GmailStatus, type Mail, type EmailPreview
 
 export default function GmailScreen({ api }: { api: BuddyApi }) {
   const [status, setStatus] = useState<GmailStatus | null>(null);
+  const [intendedEmail, setIntendedEmail] = useState('');
   const [proof, setProof] = useState('');
   const [query, setQuery] = useState('in:inbox');
   const [searched, setSearched] = useState('in:inbox');
@@ -32,7 +33,7 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
     try { await fn(); }
     catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 409 || e.status === 503)) clearMailbox();
-      setError(e instanceof ApiError && e.status === 409 ? 'Gmail access could not be confirmed. Refresh, or disconnect and reconnect the intended Google account.' : e instanceof ApiError ? e.message : 'Could not complete this action. Try again.');
+      setError(e instanceof ApiError ? e.message : 'Could not complete this action. Try again.');
     }
     finally {
       lock.current = false; setBusy(false);
@@ -74,15 +75,23 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
   const connection = <>
     {!status ? (!busy && !error ? <Text>Connection status unavailable. Refresh to retry.</Text> : null) :
       !status.configured ? <><Text>Google OAuth is not configured on the backend.</Text><Button tone="danger" title="Remove stored Gmail connection" disabled={busy} onPress={disconnect} /></> :
-      !status.connected ? <>
-        <Button tone="primary" title="Connect Google" disabled={busy} onPress={() => void perform(async () => { setProof(''); await Linking.openURL(await api.googleStart()); })} />
+      status.reconnectRequired ? <>
+        <Notice text="Your previous connection is blocked until you explicitly authorize a secondary address." />
+        <Button tone="danger" title="Remove previous connection" disabled={busy} onPress={disconnect} />
+      </> : !status.connected ? <>
+        <Text>Enter the exact secondary Gmail address you want Buddy to read. Do not enter your primary mailbox.</Text>
+        <TextInput style={styles.input} accessibilityLabel="Secondary Gmail address" placeholder="secondary@example.com" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={intendedEmail} onChangeText={setIntendedEmail} maxLength={254} editable={!busy} />
+        <Button tone="primary" title="Authorize secondary Gmail" disabled={busy || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(intendedEmail.trim())} onPress={() =>
+          Alert.alert('Authorize this secondary mailbox?', 'Buddy will only connect to ' + intendedEmail.trim() + '. Select exactly this account in Google. Read-only access.', [
+            { text: 'Cancel', style: 'cancel' }, { text: 'Continue', onPress: () => void perform(async () => { setProof(''); await Linking.openURL(await api.googleStart(intendedEmail.trim())); }) }
+          ])} />
         <Text>After granting read-only access in your browser, paste the one-time code shown on the callback page.</Text>
         <TextInput style={styles.input} accessibilityLabel="Google connection code" autoCapitalize="none" autoCorrect={false} secureTextEntry maxLength={60} value={proof} onChangeText={setProof} editable={!busy} />
         <Button tone="primary" title="Confirm connection" disabled={busy || !/^[A-Za-z0-9_-]{43}$/.test(proof.trim())} onPress={() => void perform(async () => {
           const code = proof.trim(); setProof(''); await api.googleComplete(code); await refresh();
         })} />
       </> : <>
-        <Text style={styles.muted}>Stored connection: {status.email}. Access is checked when Gmail is used.</Text>
+        <Text style={styles.muted}>Authorized secondary mailbox: {status.email}.</Text>
         <Button tone="danger" title="Disconnect Google" disabled={busy} onPress={disconnect} />
       </>}
   </>;

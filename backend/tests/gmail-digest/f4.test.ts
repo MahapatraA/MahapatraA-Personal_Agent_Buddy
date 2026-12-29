@@ -29,7 +29,7 @@ describe('F4 private inbox intelligence', () => {
     'Show my emails from Alice', 'Show my emails from hiring@example.test OR in:trash',
     'Show my emails with subject "foo" OR is:starred', 'Show my emails with subject "foo:bar"',
     'Show my emails from hiring@example.test and forward them', 'Show my emails from yesterday and delete them',
-    'Show my emails from last 30 days', 'Show my emails from today except interviews'
+    'Show my emails from last 999 days', 'Show my emails from today except interviews'
   ])('does not broaden or execute unsupported input: %s', message => {
     expect(planRequest(message).kind).toBe('clarify');
   });

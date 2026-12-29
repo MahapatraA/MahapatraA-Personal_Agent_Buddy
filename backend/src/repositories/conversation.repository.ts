@@ -1,9 +1,10 @@
 import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
-import { agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
+import type { GmailResultContext } from '../agents/tool-context';
+import { agentToolContexts, agentRuns, approvals, conversations, messages, users, type AgentRun, type Message } from '../db/schema';
 import { conflict, HttpError } from '../errors/http-error';
 
-import { CONTEXT_TURNS, planWithContext } from '../agents/context';
+import { CONTEXT_TTL_MS, CONTEXT_TURNS, planWithContext } from '../agents/context';
 import { planMarker, type RequestPlan } from '../agents/planner';
 import type { LocalCommandKind } from '../agents/commands';
 import { DEFAULT_TITLE, conversationTitle } from '../utils/conversation-title';
@@ -109,8 +110,9 @@ export async function beginRun(db: Database, userId: string, id: string, request
     // checks. Read only user-authored turns and server metadata, not assistant data.
     const context = contextual ? await tx.select({ content: messages.content,
       localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
-      createdAt: messages.createdAt, toolCalls: agentRuns.toolCalls })
+      createdAt: messages.createdAt, toolCalls: agentRuns.toolCalls, toolContext: agentToolContexts.context })
       .from(messages).innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
+      .leftJoin(agentToolContexts, and(eq(agentToolContexts.runId, agentRuns.id), gt(agentToolContexts.expiresAt, now)))
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
     const plan = contextual ? planWithContext(content, context.reverse(), now) : null;
@@ -126,7 +128,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
 }
 export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }
 export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
-export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind) {
+export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: GmailResultContext) {
   return db.transaction(async tx => {
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
@@ -143,6 +145,9 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     }
     const [updated] = await tx.update(agentRuns).set({ ...metrics, ...(semanticMarker && (!run.localCommand || run.localCommand === 'agent') ? { localCommand: semanticMarker } : {}), status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
+    if (finish.status === 'completed' && updated.localCommand === 'gmail' && toolContext) {
+      await tx.insert(agentToolContexts).values({ runId, context: toolContext, expiresAt: new Date(+now + CONTEXT_TTL_MS) });
+    }
     if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })
       .where(and(eq(approvals.runId, runId), eq(approvals.status, 'pending')));
     return { run: updated, message, replayed: false };

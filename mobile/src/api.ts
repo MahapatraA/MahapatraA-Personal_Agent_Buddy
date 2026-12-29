@@ -98,7 +98,7 @@ const briefingSchema = z.object({ localDate: z.string(), slot: z.string().regex(
   emails: z.array(z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string() })).max(5), truncated: z.boolean(), gmailDigest: gmailDigestSchema.nullable().default(null), calendarStatus: z.enum(['available', 'unavailable', 'not_requested']).default('not_requested'), events: z.array(calendarEventSchema).max(10).default([]), calendarTruncated: z.boolean().default(false), jobsStatus: z.enum(['available', 'unavailable', 'not_requested']).optional(), jobs: z.array(z.object({ title: z.string().max(300), company: z.string().max(100), location: z.string().max(300) })).max(5).optional(), jobsTruncated: z.boolean().optional() });
 export type Briefing = z.infer<typeof briefingSchema>;
 export type BriefingSettings = Pick<z.infer<typeof briefingSettingsSchema>, 'enabled' | 'time' | 'timezone' | 'push' | 'includeGmail' | 'includeCalendar'> & { includeGmailDigest?: boolean; times?: string[]; voiceCall?: boolean; includeJobs?: boolean };
-const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable() });
+const googleStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), email: z.string().nullable(), reconnectRequired: z.boolean().optional() });
 const mailSchema = z.object({ id: z.string(), from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string() });
 const emailPreviewSchema = z.object({
   previewId: z.uuid(), expiresAt: z.iso.datetime(), destination: z.string().max(500), model: z.string().max(200),
@@ -392,9 +392,13 @@ export class BuddyApi {
     return this.get(calendarPageSchema, '/api/integrations/calendar/events?' + params, 'GET', undefined, 20000);
   }
   googleStatus() { return this.get(googleStatusSchema, '/api/integrations/google/status'); }
-  async googleStart() {
-    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/google/start', 'POST', {});
-    return googleAuthorizationUrl(result.authorizationUrl);
+  async googleStart(intendedEmail: string) {
+    const result = await this.get(z.object({ authorizationUrl: z.string() }), '/api/integrations/google/start', 'POST', { intendedEmail, secondaryConsent: true });
+    const url = googleAuthorizationUrl(result.authorizationUrl);
+    const params = new URL(url).searchParams;
+    if (params.get('scope') !== 'https://www.googleapis.com/auth/gmail.readonly' ||
+        params.get('login_hint')?.toLowerCase() !== intendedEmail.trim().toLowerCase()) throw new ApiError(0, 'Unexpected Gmail account or permissions.');
+    return url;
   }
   googleComplete(proof: string) { return this.get(z.object({ connected: z.boolean(), email: z.string() }), '/api/integrations/google/complete', 'POST', { proof }); }
   googleDisconnect() { return this.get(z.object({ disconnected: z.boolean(), revoked: z.boolean() }), '/api/integrations/google/connection', 'DELETE'); }

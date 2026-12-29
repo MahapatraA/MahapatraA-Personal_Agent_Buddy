@@ -25,7 +25,8 @@ export class BriefingService {
         if (settings.includeGmailDigest) {
           const summary = await this.digest.summarize(job.userId, { from: new Date(job.scheduledAt.getTime() - 86400000), to: job.scheduledAt },
             AbortSignal.timeout(25000), async () => !!await this.repository.active(job));
-          data.gmailDigest = summary;
+          const { next: _next, bindingId: _binding, ...publicSummary } = summary;
+          data.gmailDigest = publicSummary;
           data.sourceStatus = 'available';
           data.truncated = !summary.complete;
         } else {

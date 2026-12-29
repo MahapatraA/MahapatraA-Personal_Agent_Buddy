@@ -21,7 +21,7 @@ const make = () => {
   vi.spyOn(client, 'refresh').mockResolvedValue({ access: 'access', refresh: undefined });
   const revoke = vi.spyOn(client, 'revoke').mockResolvedValue(true);
   const read = vi.spyOn(client, 'read').mockResolvedValue({ id: 'm1', from: '', subject: '', date: '', snippet: '', text: 'hello' });
-  return { service: new GoogleService(getDatabase, () => cfg, () => client, () => true), exchange, revoke, read };
+  return { service: new GoogleService(getDatabase, () => cfg, () => client, () => true), exchange, revoke, read, client };
 };
 describe('Google persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
@@ -29,7 +29,7 @@ describe('Google persistence', () => {
   it('requires browser proof and the initiating user; encrypts credentials and prevents proof/state replay', async () => {
     const a = await account(), b = await account();
     const { service, exchange, revoke, read } = make();
-    const start = new URL((await service.start(a)).authorizationUrl);
+    const start = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl);
     expect(start.searchParams.get('scope')).toBe(GMAIL_SCOPE);
     const state = start.searchParams.get('state')!;
     const proof = await service.callback(state, 'auth-code');
@@ -48,10 +48,44 @@ describe('Google persistence', () => {
     expect(revoke).toHaveBeenCalledWith('refresh-token');
     expect(await service.status(a)).toMatchObject({ connected: false });
   });
+  it('rejects the wrong Google account before persisting or reading mail and consumes the proof', async () => {
+    const a = await account();
+    const { service, client, revoke, read } = make();
+    const url = new URL((await service.start(a, 'secondary@example.org')).authorizationUrl);
+    expect(url.searchParams.get('login_hint')).toBe('secondary@example.org');
+    const proof = await service.callback(url.searchParams.get('state')!, 'code');
+    await expect(service.complete(a, proof)).rejects.toThrow('does not match');
+    expect(revoke).toHaveBeenCalledWith('refresh-token');
+    expect(await service.status(a)).toMatchObject({ connected: false });
+    await expect(service.complete(a, proof)).rejects.toThrow();
+    await expect(service.read(a, 'm1')).rejects.toThrow();
+    expect(client.refresh).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(await getDatabase().select().from(googleConnections).where(eq(googleConnections.userId, a))).toEqual([]);
+  });
+  it('blocks legacy connections from every Gmail read until explicit reconnection', async () => {
+    const a = await account();
+    const { service, client, read } = make();
+    await getDatabase().insert(googleConnections).values({ userId: a, email: 'legacy@example.org', refreshToken: 'unverified' });
+    expect(await service.status(a)).toMatchObject({ connected: false, reconnectRequired: true });
+    await expect(service.read(a, 'm1')).rejects.toThrow();
+    await expect(service.search(a, 'in:inbox')).rejects.toThrow();
+    await expect(service.start(a, 'gmail@example.org')).rejects.toThrow('Disconnect');
+    expect(client.refresh).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    await service.disconnect(a);
+    const state = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+    await service.complete(a, await service.callback(state, 'code'));
+    expect(await service.status(a)).toMatchObject({ connected: true });
+    const binding = await service.currentBinding(a);
+    expect(binding).toBeTruthy();
+    await expect(service.scanInbox(a, { from: new Date(Date.now()-3600000), to: new Date(), expectedBinding: randomUUID() })).rejects.toThrow();
+    expect(client.refresh).not.toHaveBeenCalled();
+  });
   it('removes stored credentials even when OAuth configuration is unavailable', async () => {
     const a = await account();
     const { service, revoke } = make();
-    const state = new URL((await service.start(a)).authorizationUrl).searchParams.get('state')!;
+    const state = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
     await service.complete(a, await service.callback(state, 'code'));
     const offline = new GoogleService(getDatabase, () => { throw new Error('missing configuration'); }, () => { throw new Error('must not construct client'); }, () => false);
     expect(await offline.disconnect(a)).toEqual({ disconnected: true, revoked: false });
@@ -62,12 +96,12 @@ describe('Google persistence', () => {
   it('rejects expired and superseded states and consumes a failed exchange attempt', async () => {
     const a = await account();
     const { service, exchange } = make();
-    const first = new URL((await service.start(a)).authorizationUrl).searchParams.get('state')!;
-    const second = new URL((await service.start(a)).authorizationUrl).searchParams.get('state')!;
+    const first = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+    const second = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
     await expect(service.callback(first, 'code')).rejects.toThrow();
     await getDatabase().update(googleOAuthAttempts).set({ expiresAt: new Date(0) }).where(eq(googleOAuthAttempts.userId, a));
     await expect(service.callback(second, 'code')).rejects.toThrow();
-    const third = new URL((await service.start(a)).authorizationUrl).searchParams.get('state')!;
+    const third = new URL((await service.start(a, 'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
     const proof = await service.callback(third, 'code');
     exchange.mockRejectedValueOnce(new Error('network'));
     await expect(service.complete(a, proof)).rejects.toThrow();

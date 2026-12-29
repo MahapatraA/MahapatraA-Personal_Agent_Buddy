@@ -23,7 +23,7 @@ describe('explicit local commands', () => {
     expect(classifyCommand('Summerise my latest gmails')).toEqual({ kind: 'gmail', scope: 'recent' });
     expect(classifyCommand('Buddy, summarise my last 5 emails')).toEqual({ kind: 'gmail', scope: 'recent', limit: 5 });
     expect(classifyCommand('Give me a summary of my inbox')).toEqual({ kind: 'gmail', scope: 'recent' });
-    expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail', scope: 'recent' });
+    expect(classifyCommand('Buddy summarise all my emails')).toEqual({ kind: 'gmail', scope: 'recent', allHistory: true });
     expect(classifyCommand("Can you summerise my today's Gmail?")).toEqual({ kind: 'gmail', scope: 'today' });
     expect(classifyCommand('Summarise my unread emails today')).toEqual({ kind: 'gmail', scope: 'unreadToday' });
     expect(classifyCommand('Search newly listed jobs for Backend Engineer')).toEqual({ kind: 'jobs', query: 'Backend Engineer', location: '', newOnly: true });

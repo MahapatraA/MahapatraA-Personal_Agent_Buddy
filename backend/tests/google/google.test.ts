@@ -97,6 +97,7 @@ describe('Google OAuth and read-only Gmail', () => {
     const userId = randomUUID();
     const service = new GoogleService();
     const status = vi.spyOn(service, 'status').mockResolvedValue({ configured: true, connected: false, email: null });
+    const start = vi.spyOn(service, 'start').mockResolvedValue({ authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
     const callback = vi.spyOn(service, 'callback').mockResolvedValue(secret());
     const app = createApp(undefined, service);
     expect((await request(app).get('/api/integrations/google/status')).status).toBe(401);
@@ -104,6 +105,12 @@ describe('Google OAuth and read-only Gmail', () => {
     const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).get('/api/integrations/google/status').set('Authorization', auth)).status).toBe(200);
     expect(status).toHaveBeenCalledWith(userId);
+    for (const body of [{}, { intendedEmail: 'secondary@example.org' }, { intendedEmail: 'invalid', secondaryConsent: true }]) {
+      await request(app).post('/api/integrations/google/start').set('Authorization', auth).send(body).expect(400);
+    }
+    expect(start).not.toHaveBeenCalled();
+    await request(app).post('/api/integrations/google/start').set('Authorization', auth).send({ intendedEmail: 'secondary@example.org', secondaryConsent: true }).expect(200);
+    expect(start).toHaveBeenCalledExactlyOnceWith(userId, 'secondary@example.org');
     const invalid = await request(app).get('/api/integrations/google/callback?state=bad&code=x');
     expect(invalid.status).toBe(400);
     expect(callback).not.toHaveBeenCalled();

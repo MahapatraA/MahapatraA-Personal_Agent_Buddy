@@ -1,5 +1,6 @@
 import { actionLabels, extractActions, type EmailAction } from './understanding';
 import type { GmailFocus } from './filters';
+import type { InboxCursor } from './scan';
 import type { Mail } from '../google/client';
 
 export const MAX_DIGEST_PAGES = 5;
@@ -10,9 +11,9 @@ export type DigestCategory = typeof digestCategories[number];
 export type DigestHighlight = { category: DigestCategory; subject: string; excerpt: string; actionCue: boolean; actions?: EmailAction[] };
 export type GmailDigest = {
   from: string; to: string; scanned: number; complete: boolean; counts: Record<DigestCategory, number>;
-  highlights: DigestHighlight[]; actionCount?: number; matched?: number;
+  highlights: DigestHighlight[]; next?: InboxCursor; bindingId?: string; actionCount?: number; matched?: number;
 };
-export type InboxScan = { items: Pick<Mail, 'id' | 'subject' | 'snippet'>[]; complete: boolean };
+export type InboxScan = { items: Pick<Mail, 'id' | 'subject' | 'snippet'>[]; complete: boolean; next?: InboxCursor; bindingId?: string };
 
 const normalized = (value: string, max: number) => Array.from(value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim()).slice(0, max).join('');
 const redact = (value: string, max: number) => normalized(value
@@ -59,6 +60,7 @@ export function buildDigest(scan: InboxScan, from: Date, to: Date, focus?: Gmail
   const matched = focus ? classified.filter(item => focusMatches(item, focus)) : classified;
   return { from: from.toISOString(), to: to.toISOString(), scanned: classified.length,
     complete: scan.complete && unique.length <= MAX_DIGEST_MESSAGES, counts,
+    ...(scan.next ? { next: scan.next } : {}), ...(scan.bindingId ? { bindingId: scan.bindingId } : {}),
     actionCount: classified.filter(item => item.actionCue).length, ...(focus ? { matched: matched.length } : {}),
     highlights: matched.sort((a, b) => priority(a) - priority(b)).slice(0, MAX_DIGEST_HIGHLIGHTS) };
 }
@@ -77,7 +79,7 @@ export function formatDigest(digest: GmailDigest): string {
     ...(digest.complete ? [] : ['Partial scan: additional messages may exist or a page was unavailable.']),
     ...(groups ? ['Categories (local keyword estimates): ' + groups + '.'] : []),
     ...(digest.actionCount !== undefined && digest.actionCount > 0 ? [digest.actionCount + ' reviewed messages contain possible action requests.'] : []),
-    ...(digest.highlights.length ? ['Highlights (subject and Gmail snippet):', ...digest.highlights.map(formatHighlight)] : ['No messages returned in this window.']),
+    ...(digest.highlights.length ? ['Highlights (subject and Gmail snippet):', ...digest.highlights.map(formatHighlight)] : [digest.scanned ? 'No matching highlights in this batch.' : 'No messages returned in this batch.']),
     ...(digest.scanned > digest.highlights.length ? ['Showing ' + digest.highlights.length + ' highlights; other reviewed messages are counted above.'] : []),
     'Check the original emails before acting. No content was sent to an AI provider.'
   ].join('\n');
