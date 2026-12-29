@@ -135,8 +135,10 @@ export class CommandRouter {
         const { gmail, calendar, jobs, briefings, digest, now } = this.dependencies;
         // A spoken wall time follows the same clock as manual Calendar entry.
         // Older clients without a device zone retain the briefing fallback.
+        let settingsPromise: ReturnType<typeof briefings.settings> | undefined;
+        const savedSettings = () => settingsPromise ??= briefings.settings(userId);
         const commandZone = async () => run?.deviceTimezone && validTimezone(run.deviceTimezone)
-          ? run.deviceTimezone : (await briefings.settings(userId)).timezone;
+          ? run.deviceTimezone : (await savedSettings()).timezone;
         switch (command.kind) {
           case 'applications': {
             signal.throwIfAborted();
@@ -206,7 +208,7 @@ export class CommandRouter {
             const oldestUnread=unread&&!command.limit;
             const aggregate = !command.limit&&!oldestUnread;
             let unreadBatch=10;
-            if(oldestUnread){try{unreadBatch=(await briefings.settings(userId)).incrementalGmailBatch??10;}catch{/* optional configuration unavailable, bounded default */}}
+            if(oldestUnread){try{unreadBatch=(await savedSettings()).incrementalGmailBatch??10;}catch{/* optional configuration unavailable, bounded default */}}
             const window = { from, to, unreadOnly: unread,
               ...(aggregate ? { aggregate: true as const } : {}),
               ...(oldestUnread ? {oldestUnread:true as const,limit:unreadBatch} : {}),

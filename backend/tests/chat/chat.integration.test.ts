@@ -278,9 +278,11 @@ describe('M5 chat and conversations', () => {
     const result = await request(app).post('/api/chat').set('Authorization', a.auth).send(following).expect(200);
     expect(result.body.run).toMatchObject({ localCommand: 'gmail', toolCalls: 1, providerCalls: 0 });
     expect(digest.summarize.mock.calls[1][0]).toBe(a.userId);
-    expect(digest.summarize.mock.calls[1][1]).toMatchObject({ unreadOnly: true });
+    expect(digest.summarize.mock.calls[1][1]).toMatchObject({ unreadOnly: true, oldestUnread: true, limit: 10 });
     await request(app).post('/api/chat').set('Authorization', a.auth).send(payload(id, 'What about today?')).expect(200);
-    expect(briefings.settings).toHaveBeenCalledExactlyOnceWith(a.userId);
+    // One owner-bound settings lookup per unread turn; the today lookup also supplies the timezone.
+    expect(briefings.settings.mock.calls).toEqual([[a.userId], [a.userId]]);
+    expect(digest.summarize.mock.calls[2][1]).toMatchObject({unreadOnly:true,oldestUnread:true,limit:10});
     expect((await request(app).post('/api/chat').set('Authorization', a.auth).send(following).expect(200)).body.replayed).toBe(true);
     expect(digest.summarize).toHaveBeenCalledTimes(3);
     expect(generate).not.toHaveBeenCalled();
@@ -447,7 +449,7 @@ describe('M5 chat and conversations', () => {
     const proposed = await send('2031-01-03 at 10 am', true);
     expect(proposed.body.message.content).toContain('Review the exact proposal in Approvals');
     expect(propose).toHaveBeenCalledExactlyOnceWith(a.userId, proposed.body.run.id, 'calendar-event', 'calendar_create',
-      expect.objectContaining({ title: 'Interview', reminderMinutes: 15, connectionId }));
+      expect.objectContaining({ title: 'Interview', reminderMinutes: 15, connectionId }), undefined, {gmail:bindingId});
     expect(generate).not.toHaveBeenCalled();
     const chat = await send('Tell me a joke');
     expect(chat.body.run.localCommand).toBeNull();
