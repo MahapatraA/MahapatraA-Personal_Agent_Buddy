@@ -6,7 +6,7 @@ function fixture() {
   let foreground = true;
   let idle = true;
   let listener: (event: unknown) => void = () => {};
-  let state = { available: true, roleHeld: true, contactsGranted: true, nativeEnabled: false };
+  let state: Awaited<ReturnType<CallerDevice['status']>> = { available: true, roleHeld: true, contactsGranted: true, nativeEnabled: false };
   const setEnabled = vi.fn(async (enabled: boolean): Promise<string | null> => {
     state = { ...state, nativeEnabled: enabled };
     return enabled ? 'session-1' : null;
@@ -146,5 +146,43 @@ describe('caller rule changes and authorization', () => {
     f.manager.close(); resolve();
     expect(await pending).toBe(false);
     expect(f.manager.rulesSnapshot().identified).toBe('name');
+  });
+});
+
+describe('separate locked/background caller announcement consent', () => {
+  it('requires supported native mode and phone-state permission independently of foreground alerts', async () => {
+    const f = fixture();
+    f.device.enableBackground = vi.fn(async () => 'native-session');
+    expect(await f.manager.enable(true)).toBe(false);
+    f.updateState({ backgroundSupported: true, phoneStateGranted: false });
+    expect(await f.manager.enable(true)).toBe(false);
+    expect(f.device.enableBackground).not.toHaveBeenCalled();
+    expect(await f.manager.enable()).toBe(true);
+    expect(f.manager.backgroundEnabled()).toBe(false);
+    await f.manager.disable();
+    f.updateState({ phoneStateGranted: true });
+    expect(await f.manager.enable(true)).toBe(true);
+    expect(f.device.enableBackground).toHaveBeenCalledWith(f.manager.rulesSnapshot());
+    expect(f.manager.backgroundEnabled()).toBe(true);
+    f.setForeground(false); f.manager.background(); f.emit('Mom', 'native-session');
+    expect(f.voice.speak).not.toHaveBeenCalled(); // no background JS TTS
+    f.setForeground(true); f.updateState({ nativeEnabled: true, backgroundEnabled: true, phoneStateGranted: false });
+    await f.manager.status();
+    expect(f.manager.enabled()).toBe(false);
+    expect(f.setEnabled).toHaveBeenLastCalledWith(false);
+  });
+
+  it('revokes a stale native grant after sign-out without touching another token', async () => {
+    const f = fixture();
+    f.updateState({ backgroundSupported: true, phoneStateGranted: true });
+    let resolve!: (token: string) => void;
+    f.device.enableBackground = vi.fn(() => new Promise<string>(r => { resolve = r; }));
+    f.device.revoke = vi.fn(async () => {});
+    const pending = f.manager.enable(true); await Promise.resolve();
+    f.manager.close();
+    resolve('old-native-token');
+    expect(await pending).toBe(false);
+    expect(f.device.revoke).toHaveBeenCalledExactlyOnceWith('old-native-token');
+    expect(f.manager.backgroundEnabled()).toBe(false);
   });
 });

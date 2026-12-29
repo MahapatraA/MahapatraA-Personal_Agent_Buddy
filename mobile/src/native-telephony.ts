@@ -1,6 +1,7 @@
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import type { IncomingCallDevice, CallStatus, CallResult } from './incoming-call-control';
+import type { CallerRules } from './caller-rules';
 import type { CallerDevice, CallerStatus } from './caller-announcements';
 import { isDialNumber, validContactName, validatedContacts } from './telephony';
 
@@ -15,8 +16,11 @@ type NativeTelephony = {
   openDialer(number: string): Promise<void>;
   callerStatus?(): Promise<unknown>;
   requestScreeningRole?(): Promise<void>;
+  callerWindowReady?(): Promise<boolean>;
   manageScreeningRole?(): Promise<void>;
   setCallerAnnouncements?(enabled: boolean): Promise<string | null>;
+  setBackgroundCallerAnnouncements?(rules: string): Promise<unknown>;
+  revokeCallerAnnouncement?(token: string): Promise<void>;
   addListener?(event: string, listener: (event: unknown) => void): { remove(): void };
 };
 
@@ -27,6 +31,10 @@ function native(): NativeTelephony | null {
 
 export const telephony = {
   available: () => native() !== null,
+  async contactsGranted() {
+    return native() !== null && AppState.currentState === 'active' &&
+      await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CONTACTS);
+  },
   async requestContacts() {
     if (!native() || AppState.currentState !== 'active') return false;
     const permission = PermissionsAndroid.PERMISSIONS.READ_CONTACTS;
@@ -37,7 +45,9 @@ export const telephony = {
   async findContacts(name: string) {
     const device = native();
     if (!device || !validContactName(name) || AppState.currentState !== 'active') throw Error('Contacts unavailable');
-    return validatedContacts(await device.findContacts(name), name);
+    const contacts = await device.findContacts(name);
+    if (AppState.currentState !== 'active') throw Error('Contact lookup interrupted');
+    return validatedContacts(contacts, name);
   },
   async openDialer(number: string) {
     const device = native();
@@ -64,7 +74,17 @@ export const callerNative: CallerDevice = {
     if (!raw || typeof raw !== 'object') throw Error('Invalid caller status');
     const state = raw as Partial<CallerStatus>;
     if (typeof state.available !== 'boolean' || typeof state.roleHeld !== 'boolean' || typeof state.contactsGranted !== 'boolean' || typeof state.nativeEnabled !== 'boolean') throw Error('Invalid caller status');
-    return { available: state.available, roleHeld: state.roleHeld, contactsGranted: state.contactsGranted, nativeEnabled: state.nativeEnabled };
+    return { available: state.available, roleHeld: state.roleHeld, contactsGranted: state.contactsGranted, nativeEnabled: state.nativeEnabled,
+      ...(typeof state.componentReady === 'boolean' ? { componentReady: state.componentReady } : {}),
+      ...(state.backgroundSupported === true && typeof device.setBackgroundCallerAnnouncements === 'function' ? {
+        backgroundSupported: true, phoneStateGranted: state.phoneStateGranted === true, backgroundEnabled: state.backgroundEnabled === true
+      } : {}) };
+  },
+  async windowReady() {
+    const device = callerModule();
+    return AppState.currentState === 'active' && !!device &&
+      (typeof device.callerWindowReady !== 'function' || await device.callerWindowReady() === true) &&
+      AppState.currentState === 'active';
   },
   async requestRole() {
     const device = callerModule();
@@ -82,6 +102,23 @@ export const callerNative: CallerDevice = {
     if (!device || (enabled && AppState.currentState !== 'active')) return null;
     const token = await device.setCallerAnnouncements(enabled);
     return typeof token === 'string' && token.length > 0 && token.length <= 80 ? token : null;
+  },
+  async requestPhoneState() {
+    if (!callerModule() || AppState.currentState !== 'active') return false;
+    const permission = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+    if (await PermissionsAndroid.check(permission)) return AppState.currentState === 'active';
+    if (AppState.currentState !== 'active') return false;
+    return await PermissionsAndroid.request(permission) === PermissionsAndroid.RESULTS.GRANTED;
+  },
+  async enableBackground(rules: CallerRules) {
+    const device = callerModule();
+    if (typeof device?.setBackgroundCallerAnnouncements !== 'function' || AppState.currentState !== 'active') return null;
+    const token = await device.setBackgroundCallerAnnouncements(JSON.stringify(rules));
+    return typeof token === 'string' && token.length > 0 && token.length <= 80 ? token : null;
+  },
+  async revoke(token) {
+    const device = callerModule();
+    if (typeof device?.revokeCallerAnnouncement === 'function') await device.revokeCallerAnnouncement(token);
   },
   subscribe(listener) {
     const subscription = callerModule()?.addListener('callerAnnouncement', listener);

@@ -3,7 +3,7 @@ import { isDialNumber, parseContactCommand, validContactName, validatedContacts 
 
 describe('device contact commands', () => {
   it('recognizes explicit typed and dictated commands with exact names', () => {
-    for (const input of ['Buddy, call Mom.', 'call Mom', 'Hey Buddy dial contact Mom', 'BUDDY CALL Mom', 'Please call Mom', 'Hey Buddy, could you please call Mom']) {
+    for (const input of ['Buddy, call Mom.', 'call Mom', 'Hey Buddy dial contact Mom', 'BUDDY CALL Mom', 'Please call Mom', 'Hey Buddy, could you please call Mom', 'Buddy make a call to Mom']) {
       expect(parseContactCommand(input)).toEqual({ kind: 'contact', name: 'Mom' });
     }
     expect(parseContactCommand('Buddy call Anish Mahapatra')).toEqual({ kind: 'contact', name: 'Anish Mahapatra' });
@@ -34,6 +34,8 @@ describe('device contact commands', () => {
     const two = { name: 'MOM', number: '5551234567' };
     expect(validatedContacts([one, two, one], 'mom')).toEqual([one, two]);
     expect(validatedContacts([], 'mom')).toEqual([]);
+    expect(validatedContacts([{ ...one, name: 'Café' }], 'Café')).toEqual([{ ...one, name: 'Café' }]);
+    expect(() => validatedContacts([{ ...one, name: 'Café' }], 'Cafe')).toThrow();
     expect(() => validatedContacts([{ ...one, name: 'Other' }], 'mom')).toThrow();
     expect(() => validatedContacts([{ ...one, number: '*123#' }], 'mom')).toThrow();
     expect(() => validatedContacts(Array(51).fill(one), 'mom')).toThrow();

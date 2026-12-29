@@ -18,6 +18,11 @@ internal object DialerPolicy {
       ?.groupValues?.get(1) ?: return null
     return if (action == "answer") "answer" else "reject"
   }
+  // A retry is only capture recovery under the same live grant, never
+  // a second Telecom dispatch or another automatic voice lease.
+  fun retryStartup(interruptedBeforeReady: Boolean, retries: Int, grantValid: Boolean): Boolean =
+    interruptedBeforeReady && retries == 0 && grantValid
+
   // Reject URI syntax, pauses, MMI/USSD and arbitrary intent parameters.
   fun number(text: String): String? = text.takeIf { Regex("^\\+?[0-9]{1,15}$").matches(it) }
 }

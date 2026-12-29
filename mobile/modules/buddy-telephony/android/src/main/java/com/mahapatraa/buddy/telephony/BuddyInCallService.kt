@@ -55,7 +55,8 @@ internal object IncomingCallControl {
   private var autoVoiceUntil = 0L
   fun automaticEnabled(context: Context): Boolean {
     if (!roleHeld(context) || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-      context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+      context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED ||
+      !BuddyCallNotifications.ready(context)) {
       autoVoiceUntil = 0L
       return false
     }
@@ -73,10 +74,16 @@ internal object IncomingCallControl {
   fun automaticForeground(activity: Activity?): Boolean =
     activity is BuddyCallActivity && !activity.isFinishing && !activity.isDestroyed &&
       activity.hasWindowFocus() && automaticEnabled(activity) && BuddyCallNotifications.ready(activity)
+  fun voiceValid(activity: Activity?, token: String, automatic: Boolean): Boolean =
+    activity is BuddyCallActivity &&
+      (if (automatic) automaticForeground(activity) else foreground(activity) && roleHeld(activity)) &&
+      activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+      BuddyCallNotifications.ready(activity) && service?.grantValid(token) == true
+
   fun beginAutomatic(activity: Activity?): Map<String, Any>? =
     if (automaticForeground(activity)) service?.beginAutomatic() else null
   fun performAutomatic(activity: Activity?, token: String, action: String): String {
-    if (!automaticForeground(activity)) { service?.cancel(token); return "unavailable" }
+    if (!voiceValid(activity, token, true)) { service?.cancel(token); return "unavailable" }
     return service?.perform(token, action) ?: "unavailable"
   }
 
@@ -93,7 +100,7 @@ internal object IncomingCallControl {
     if (activity is BuddyCallActivity && status(activity) == "ringing") service?.begin() else null
 
   fun perform(activity: Activity?, token: String, action: String): String {
-    if (activity !is BuddyCallActivity || status(activity) != "ringing") {
+    if (!voiceValid(activity, token, false)) {
       service?.cancel(token)
       return "unavailable"
     }
@@ -104,8 +111,7 @@ internal object IncomingCallControl {
 }
 
 class BuddyInCallService : InCallService() {
-  private data class Grant(val call: Call, val token: String, val expiresElapsed: Long)
-  private var grant: Grant? = null
+  private var grant: RingingVoiceLease<Call>? = null
   private val callbacks = IdentityHashMap<Call, Call.Callback>()
   private val attempted = IdentityHashMap<Call, Boolean>()
   private val automaticAttempted = IdentityHashMap<Call, Boolean>()
@@ -152,6 +158,7 @@ class BuddyInCallService : InCallService() {
       toneStops.keys.toList().forEach(::stopTone)
       runCatching { notifications.clear(); notifications.clearMissed() }
     } else {
+      if (!ready) cancel() else cancelIfIneligible()
       runCatching { notifications.sync(items()) }
     }
     if (lastReadiness != ready) {
@@ -325,11 +332,11 @@ class BuddyInCallService : InCallService() {
       override fun onStateChanged(call: Call, state: Int) {
         if (callbacks[call] !== this || destroyed) return
         if (state != Call.STATE_ACTIVE) stopTone(call)
-        cancel(); observeMissed(call); changed()
+        cancelIfIneligible(); observeMissed(call); changed()
       }
       override fun onDetailsChanged(call: Call, details: Call.Details) {
         if (callbacks[call] !== this || destroyed) return
-        cancel(); observeMissed(call); changed()
+        cancelIfIneligible(); observeMissed(call); changed()
       }
     }
     callbacks[call] = callback
@@ -405,8 +412,16 @@ class BuddyInCallService : InCallService() {
   internal fun begin(): Map<String, Any>? {
     val call = eligible() ?: return null
     val token = UUID.randomUUID().toString()
-    grant = Grant(call, token, SystemClock.elapsedRealtime() + CONTROL_WINDOW_MS)
+    grant = RingingVoiceLease(call, token, SystemClock.elapsedRealtime() + CONTROL_WINDOW_MS)
     return mapOf("token" to token, "expiresAt" to System.currentTimeMillis() + CONTROL_WINDOW_MS)
+  }
+
+  internal fun grantValid(token: String): Boolean =
+    grant?.let { it.token == token && it.valid(eligible(), SystemClock.elapsedRealtime()) } == true
+
+  private fun cancelIfIneligible() {
+    val current = grant ?: return
+    if (!current.valid(eligible(), SystemClock.elapsedRealtime())) cancel()
   }
 
   internal fun cancel(token: String? = null) {
@@ -418,15 +433,13 @@ class BuddyInCallService : InCallService() {
     val proof = grant ?: return "stale"
     if (proof.token != token) return "stale"
     grant = null // consume before dispatch, including errors
-    val call = eligible()
-    if (SystemClock.elapsedRealtime() >= proof.expiresElapsed || call !== proof.call ||
-      (action != "answer" && action != "reject")) return "stale"
-    attempted[proof.call] = true // no retry after an ambiguous Telecom outcome
-    ringingRequests[proof.call] = SystemClock.elapsedRealtime()
+    val call = proof.consume(eligible(), SystemClock.elapsedRealtime(), token, action) ?: return "stale"
+    attempted[call] = true // no retry after an ambiguous Telecom outcome
+    ringingRequests[call] = SystemClock.elapsedRealtime()
     return try {
-      if (action == "answer") proof.call.answer(VideoProfile.STATE_AUDIO_ONLY)
-      else if (Build.VERSION.SDK_INT >= 30) proof.call.reject(Call.REJECT_REASON_DECLINED)
-      else proof.call.reject(false, null)
+      if (action == "answer") call.answer(VideoProfile.STATE_AUDIO_ONLY)
+      else if (Build.VERSION.SDK_INT >= 30) call.reject(Call.REJECT_REASON_DECLINED)
+      else call.reject(false, null)
       "requested" // Telecom request, not proof that the call transitioned
     } catch (_: Exception) { "unknown" }
   }

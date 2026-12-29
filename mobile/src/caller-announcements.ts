@@ -1,14 +1,18 @@
 import { defaultCallerRules, evaluateCallerRules, validCallerLabel, validatedCallerRules, type CallerRules } from './caller-rules';
 // Native events are ephemeral device events, never chat messages or tools.
-export type CallerStatus = { available: boolean; roleHeld: boolean; contactsGranted: boolean; nativeEnabled: boolean };
+export type CallerStatus = { available: boolean; roleHeld: boolean; contactsGranted: boolean; nativeEnabled: boolean; componentReady?: boolean; backgroundSupported?: boolean; phoneStateGranted?: boolean; backgroundEnabled?: boolean };
 export type CallerDevice = {
   available(): boolean;
   isForeground(): boolean;
   status(): Promise<CallerStatus>;
   requestRole(): Promise<void>;
+  windowReady?(): Promise<boolean>;
   manageRole(): Promise<void>;
   requestContacts(): Promise<boolean>;
   setEnabled(enabled: boolean): Promise<string | null>;
+  enableBackground?(rules: CallerRules): Promise<string | null>;
+  requestPhoneState?(): Promise<boolean>;
+  revoke?(token: string): Promise<void>;
   subscribe(listener: (event: unknown) => void): () => void;
 };
 export type CallerVoice = {
@@ -32,9 +36,10 @@ export function callerText(event: unknown, session: string, now: number, notBefo
   return evaluateCallerRules(defaultCallerRules(), caller.label, date.getHours() * 60 + date.getMinutes()).text;
 }
 
-/** One controller per signed-in app session. No persistence, replay or background playback. */
+/** One controller per signed-in app session. No persistence or replay; background playback is separately authorized and native. */
 export class CallerAnnouncementsController {
   private session: string | null = null;
+  private nativeBackground = false;
   private generation = 0;
   private closed = false;
   private unsubscribe: () => void = () => {};
@@ -74,30 +79,37 @@ export class CallerAnnouncementsController {
     return true;
   }
   enabled() { return !this.closed && this.session !== null; }
+  backgroundEnabled() { return this.enabled() && this.nativeBackground; }
   async status() {
     const stamp = this.generation;
     const state = await this.device.status();
-    if (stamp === this.generation && this.enabled() && (!state.available || !state.roleHeld || !state.contactsGranted || !state.nativeEnabled)) await this.disable();
+    if (stamp === this.generation && this.enabled() && (!state.available || !state.roleHeld || !state.contactsGranted || !state.nativeEnabled ||
+      (this.nativeBackground && (!state.phoneStateGranted || !state.backgroundEnabled)))) await this.disable();
     return state;
   }
-  async enable() {
+  async enable(background = false) {
     if (this.closed || !this.listening || !this.device.available() || !this.device.isForeground()) return false;
     const stamp = ++this.generation;
     const state = await this.device.status();
-    if (stamp !== this.generation || this.closed || !this.device.isForeground() || !state.available || !state.roleHeld || !state.contactsGranted) return false;
+    if (stamp !== this.generation || this.closed || !this.device.isForeground() || !state.available || state.componentReady === false || !state.roleHeld || !state.contactsGranted ||
+      (background && (!state.backgroundSupported || !state.phoneStateGranted || !this.device.enableBackground))) return false;
     let session: string | null;
-    try { session = await this.device.setEnabled(true); }
+    try { session = background ? await this.device.enableBackground!(this.rulesSnapshot()) : await this.device.setEnabled(true); }
     catch (error) {
       if (stamp === this.generation && !this.closed) await this.disable().catch(() => undefined);
       throw error;
     }
-    if (stamp !== this.generation || this.closed) return false;
+    if (stamp !== this.generation || this.closed) {
+      if (session && this.device.revoke) await this.device.revoke(session).catch(() => undefined);
+      return false;
+    }
     if (!session || !this.device.isForeground()) { await this.disable(); return false; }
     this.session = session;
+    this.nativeBackground = background;
     return true;
   }
   async disable() {
-    this.generation++; this.session = null; this.voice.cancel();
+    this.generation++; this.session = null; this.nativeBackground = false; this.voice.cancel();
     if (this.device.available()) await this.device.setEnabled(false);
   }
   background() { this.backgroundAt = this.now(); this.voice.cancel(); }

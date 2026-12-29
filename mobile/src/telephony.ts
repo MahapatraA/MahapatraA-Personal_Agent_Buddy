@@ -9,7 +9,7 @@ export function validContactName(name: string): boolean {
 }
 
 export function parseContactCommand(input: string): ContactCommand {
-  const match = /^(?:(?:hey\s+)?buddy(?:,\s*|\s+))?(?:(?:can|could|would) you (?:please )?|please )?(?:call|dial)(?:\s+(?:contact\s+)?([\s\S]*))?$/iu.exec(input.trim());
+  const match = /^(?:(?:hey\s+)?buddy(?:,\s*|\s+))?(?:(?:can|could|would) you (?:please )?|please )?(?:call|dial|make a call to)(?:\s+(?:contact\s+)?([\s\S]*))?$/iu.exec(input.trim());
   if (!match) return { kind: 'chat' };
   const name = (match[1] ?? '').trim().replace(/\.$/, '');
   if (!validContactName(name) || /\b(?:and|then) (?:then )?(?:call|dial|send|email|show|check|read|summari[sz]e|search|find|schedule|remind|apply|submit)\b/i.test(name) || /^(?:me|a|an|the)(?:\s|$)/i.test(name)) return { kind: 'invalid' };
@@ -26,7 +26,7 @@ export function validatedContacts(value: unknown, query: string): DialContact[] 
   const results: DialContact[] = [];
   const seen = new Set<string>();
   for (const item of value) {
-    if (!item || typeof item.name !== 'string' || item.name.toLowerCase() !== query.toLowerCase() || !isDialNumber(item.number))
+    if (!item || typeof item.name !== 'string' || item.name.trim() !== item.name || item.name.normalize('NFC').toLowerCase() !== query.normalize('NFC').toLowerCase() || !isDialNumber(item.number))
       throw Error('Invalid contact result');
     if (seen.has(item.number)) continue;
     seen.add(item.number);

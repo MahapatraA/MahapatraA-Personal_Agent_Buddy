@@ -162,3 +162,12 @@ Record failures using the row ID, expected/observed behavior, platform/version, 
 - **Not release-ready by design:** full default-dialer preview, indefinite or unconfirmed lock-screen voice, production application submission without employer-authorized sandbox, public service without separate privacy/security gates.
 
 After these gates are reviewed, the maintainer can approve a stable candidate, production signing and a release tag. This milestone does not create them.
+
+
+F10 caller acceptance supplement: exercise foreground and separately authorized
+background/locked announcements, role/permission revocation, offline TTS
+availability, quiet hours and interrupted calls on the target device. Exercise
+the native call-bound voice grant through routine Telecom updates and startup
+retry in the debug-only dialer. These tests supplement the existing caller ID,
+hands-free and call-control cases; they do not change release gates or mark
+any physical-device case as passed.

@@ -27,8 +27,10 @@ import android.widget.Toast
 class BuddyDialerActivity : Activity() {
   private lateinit var body: LinearLayout
   private lateinit var number: EditText
+  private lateinit var readiness: TextView
   private var placing = false
   private var confirmation: AlertDialog? = null
+  private var consentGeneration = 0
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -37,6 +39,8 @@ class BuddyDialerActivity : Activity() {
     body = phoneBody()
     label("Buddy phone · developer preview")
     label("Use only on a spare device or emulator. Restore your original Phone app after testing.")
+    readiness = TextView(this).apply { textSize = 16f; setPadding(0, 8, 0, 12) }
+    body.addView(readiness)
     number = EditText(this).apply {
       inputType = InputType.TYPE_CLASS_PHONE
       hint = "Phone number"
@@ -54,9 +58,14 @@ class BuddyDialerActivity : Activity() {
     if (Build.VERSION.SDK_INT >= 34) button("Incoming full-screen notification access") {
       runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) }.onFailure { message("Open full-screen notification settings manually.") }
     }
+    button("Allow contact names (optional)") {
+      if (IncomingCallControl.foreground(this) && !CallerAnnouncements.contactsGranted(this))
+        requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2863)
+    }
     button("Choose Buddy as default Phone app") { requestRole() }
     button("Enable hands-free incoming commands for 15 min") { authorizeIncomingVoice() }
     button("Disable hands-free incoming commands") {
+      ++consentGeneration
       IncomingCallControl.setAutomaticVoice(this, false)
       message("Automatic incoming voice commands are off.")
     }
@@ -70,14 +79,32 @@ class BuddyDialerActivity : Activity() {
   }
 
   override fun onNewIntent(intent: Intent) {
+    ++consentGeneration
     confirmation?.dismiss(); confirmation = null
     super.onNewIntent(intent); setIntent(intent)
     if (::number.isInitialized) setNumberFromIntent(intent)
   }
 
-  override fun onResume() { super.onResume(); placing = false }
+  override fun onResume() {
+    super.onResume(); placing = false
+    updateReadiness()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) updateReadiness()
+  }
+
+  private fun updateReadiness() {
+    if (!::readiness.isInitialized || isFinishing) return
+    val role = if (IncomingCallControl.roleHeld(this)) "Buddy selected" else "Original Phone app selected"
+    val alerts = if (BuddyCallNotifications.ready(this)) "Call alerts ready" else "Call alert permissions incomplete"
+    val contacts = if (CallerAnnouncements.contactsGranted(this)) "Contact names allowed" else "Contact names off"
+    readiness.text = "$role · $alerts · $contacts"
+  }
 
   override fun onStop() {
+    ++consentGeneration
     confirmation?.dismiss(); confirmation = null
     super.onStop()
   }
@@ -97,7 +124,7 @@ class BuddyDialerActivity : Activity() {
     runCatching { getSystemService(TelecomManager::class.java)?.isInCall == false }.getOrDefault(false)
 
   private fun requestRole() {
-    if (!DIALER_UI_READY || !hasWindowFocus() || Build.VERSION.SDK_INT < 29) return
+    if (!DIALER_UI_READY || !IncomingCallControl.foreground(this) || Build.VERSION.SDK_INT < 29) return
     if (IncomingCallControl.roleHeld(this)) { message("Buddy is already selected."); return }
     if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
       requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), 2854)
@@ -135,7 +162,9 @@ class BuddyDialerActivity : Activity() {
       .setPositiveButton("Enable") { dialog, _ ->
         if (confirmationVisible(dialog)) {
           // Dialog currently owns focus; apply only once the original unlocked activity regains it.
+          val stamp = ++consentGeneration
           window.decorView.postDelayed({
+            if (stamp != consentGeneration) return@postDelayed
             if (IncomingCallControl.setAutomaticVoice(this, true)) message("Incoming voice enabled for 15 minutes.")
             else message("Incoming voice unavailable. Try again while unlocked.")
           }, 350L)
@@ -148,6 +177,7 @@ class BuddyDialerActivity : Activity() {
     val destination = DialerPolicy.number(number.text.toString()) ?: run { message("Enter a valid number."); return }
     if (!IncomingCallControl.roleHeld(this)) { message("Select a default Phone app before placing calls."); return }
     if (!BuddyCallNotifications.ready(this)) { message("Notifications are unavailable. Restore the original Phone app."); return }
+    if (!noCallInProgress()) { message("A call is in progress or phone state is unavailable."); return }
     if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
       requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 2853)
       message("Grant Phone permission, then tap again."); return
@@ -156,7 +186,7 @@ class BuddyDialerActivity : Activity() {
       .setMessage(destination).setNegativeButton("Cancel", null)
       .setPositiveButton("Call") { dialog, _ ->
         if (placing || confirmation !== dialog || DialerPolicy.number(number.text.toString()) != destination || !confirmationVisible(dialog) || !IncomingCallControl.roleHeld(this) ||
-          !BuddyCallNotifications.ready(this) || checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return@setPositiveButton
+          !BuddyCallNotifications.ready(this) || !noCallInProgress() || checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return@setPositiveButton
         placing = true
         confirmation = null
         // Android Telecom routes emergency calls to the preinstalled phone app.

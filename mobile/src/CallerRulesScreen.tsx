@@ -100,7 +100,7 @@ export default function CallerRulesScreen({ manager, openAnnouncements }: {
     </>}
 
     <Text accessibilityRole="header" style={{ fontWeight: '700', fontSize: 19 }}>Contact exceptions</Text>
-    <Text>Exact display-name rules override the default. Matching a name does not verify identity; different contacts may have the same label. Mark an exception as priority only if it may bypass Buddy's quiet hours. Android silent mode, lock and Do Not Disturb still apply.</Text>
+    <Text>Exact display-name rules override the default. Matching a name does not verify identity; different contacts may have the same label. Mark an exception as priority only if it may bypass Buddy's quiet hours. Android silent mode and Do Not Disturb still apply. Locked/background alerts require separate opt-in.</Text>
     {draft.overrides.map(rule => <View key={rule.label.normalize('NFC').toLowerCase()} style={{ gap: 6 }}>
       <Text>{rule.label}: {modeNames[rule.mode]}{rule.priority ? ' · Priority' : ''}</Text>
       <View style={{ flexDirection: 'row', gap: 8 }}>

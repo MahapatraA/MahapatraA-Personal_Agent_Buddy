@@ -142,3 +142,12 @@ Record build commit, APK variant, Android version, OEM/model, carrier or emulato
   ambiguous alternatives, permission and role loss, call replacement and
   consent expiry. Verify one automatic attempt per eligible call, no listening
   during active calls, and touch fallback. Do not enable the preview in release.
+
+
+### F10 caller identification and call voice reliability (physical device pending)
+
+- On the intended Android model, verify the caller-ID role is offered, and that denial or an unavailable role leaves the existing caller-ID app and Phone app intact. Test contact permission denial, revocation, duplicate labels, and exact normalized contact lookup; never select a number automatically in the unlocked contact picker.
+- Enable foreground alerts first; then separately opt into background/locked caller alerts with phone-state permission. With a consenting test caller, test foreground, locked, background, quiet hours, DND, silent mode, ringer stopped, a second call, permission/role loss and process restart. Without a compatible offline English TTS voice, a normal ringtone remains the fallback. Do not assume background announcements survive process termination. Check that disabled alerts cannot speak.
+- In an explicitly opted-in debug dialer build on a spare test phone, test incoming call voice authorization with routine Telecom detail/audio changes, recognizer startup delay and the one bounded retry. Verify stale callbacks, second calls, denied notifications, lost focus/role, expired grants and ambiguous speech cannot answer or decline. Test manual answering and rejection independently, and restore the original default Phone app after testing. Release builds retain the original Phone app.
+- Confirm locked calling still requires the separately authorized hands-free call mode, a unique contact and the existing call confirmation/permission gates. Test wake-word rearming after a call as described in F9. Never use an emergency number for testing.
+- Mobile regression tests and JVM policy tests cover logic only; the F10 native CI build and physical-device call tests must pass before release dialer enablement.
