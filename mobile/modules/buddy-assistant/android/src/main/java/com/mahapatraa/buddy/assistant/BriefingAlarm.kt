@@ -277,7 +277,9 @@ internal object BriefingAlarm {
       p.getLong("nextAt",0),p.getBoolean("snoozeUsed",false)) ?: return false
     check(p.edit().putLong("snoozeAt",due).putBoolean("snoozeUsed",true).putLong("activeUntil",0).commit())
     try {
-      alarms(c).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,due,requireNotNull(snoozePending(c,id,due,true)))
+      val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
+      val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
+      alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(due,show),requireNotNull(snoozePending(c,id,due,true)))
       notifications(c).cancel(ID)
       return true
     } catch (_: Exception) { dismiss(c,id); return false }
@@ -335,7 +337,7 @@ class BuddyBriefingAlarmActivity : Activity() {
       addView(TextView(context).apply { text = "Buddy briefing"; textSize = 32f; gravity = Gravity.CENTER })
       addView(TextView(context).apply { text = "Answer to listen and talk. Unlock required."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
       addView(Button(context).apply { text = "Answer"; setOnClickListener { accept() } })
-      addView(Button(context).apply { text = "Snooze 1 min"; setOnClickListener { if (BriefingAlarm.snooze(this@BuddyBriefingAlarmActivity,id)) finish() } })
+      addView(Button(context).apply { text = "Snooze 1 min"; setOnClickListener { if (BriefingAlarm.snooze(this@BuddyBriefingAlarmActivity,this@BuddyBriefingAlarmActivity.id)) finish() } })
       addView(Button(context).apply { text = "Dismiss"; setOnClickListener { reject() } })
     }
     setContentView(content)
