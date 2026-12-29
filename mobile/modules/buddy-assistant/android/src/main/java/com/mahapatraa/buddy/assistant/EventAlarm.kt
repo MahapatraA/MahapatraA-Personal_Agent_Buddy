@@ -25,7 +25,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Local, explicitly opted-in one-shot alarms. No event title, OAuth token, audio or chat text
- * is stored. Generic ringing is independent of Firebase, network and the briefing schedule. */
+ * is stored for Calendar alarms. Standalone labels are kept only in private app storage and never in notifications. Generic ringing is independent of Firebase, network and the briefing schedule. */
 internal object EventAlarm {
   private const val CHANNEL = "buddy_event_alarm"
   private const val RING = "buddy.event.RING"
@@ -34,9 +34,10 @@ internal object EventAlarm {
   private const val NOTIFICATION_ID = 3820
   private const val MAX = 32
   private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false, val scheduled: Boolean = false) {
-    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing).put("scheduled", scheduled)
-    fun view() = mapOf("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing, "scheduled" to scheduled)
+  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false, val scheduled: Boolean = false, val label: String? = null) {
+    val standalone get() = label != null
+    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing).put("scheduled", scheduled).put("label", label ?: JSONObject.NULL)
+    fun view() = mapOf<String, Any>("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing, "scheduled" to scheduled) + (label?.let { mapOf("label" to it) } ?: emptyMap())
   }
   private fun prefs(c: Context) = c.getSharedPreferences("buddy_event_alarms", Context.MODE_PRIVATE)
   private fun manager(c: Context) = requireNotNull(c.getSystemService(NotificationManager::class.java))
@@ -45,8 +46,8 @@ internal object EventAlarm {
   private fun fullscreen(c: Context) = Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()
   private fun channel(c: Context) {
     if (Build.VERSION.SDK_INT >= 26) manager(c).createNotificationChannel(
-      NotificationChannel(CHANNEL, "Buddy Calendar alarms", NotificationManager.IMPORTANCE_HIGH).apply {
-        description = "Alarm reminders that you explicitly set for Calendar events"
+      NotificationChannel(CHANNEL, "Buddy reminders and Calendar alarms", NotificationManager.IMPORTANCE_HIGH).apply {
+        description = "Calendar and standalone alarms you explicitly set"
         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         enableVibration(true)
         setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
@@ -62,7 +63,7 @@ internal object EventAlarm {
     val array = JSONArray(prefs(c).getString("entries", "[]") ?: "[]")
     return (0 until minOf(array.length(), MAX)).map { i ->
       val obj = array.getJSONObject(i)
-      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"), obj.optBoolean("scheduled"))
+      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"), obj.optBoolean("scheduled"), if (obj.isNull("label")) null else obj.getString("label"))
     }
   }
   private fun save(c: Context, entries: List<Entry>) {
@@ -98,6 +99,13 @@ internal object EventAlarm {
     check(prefs(c).edit().clear().commit())
     old.forEach { try { stop(c, it) } catch (_: Exception) { /* records are already invalidated */ } }
   }
+  fun clearCalendar(c: Context, owner: String) {
+    check(sessionOwner == owner && unlocked(c))
+    if (prefs(c).getString("owner", null) != owner) return
+    val old = entries(c)
+    save(c, old.filter { it.standalone })
+    old.filterNot { it.standalone }.forEach { stop(c, it) }
+  }
   private var sessionOwner: String? = null
   fun reconcile(c: Context, owner: String?) {
     sessionOwner = owner
@@ -126,7 +134,7 @@ internal object EventAlarm {
     }
   }
   fun status(c: Context, owner: String): Map<String, Any> {
-    val matching = prefs(c).getString("owner", null) == owner
+    val matching = sessionOwner == owner && unlocked(c) && prefs(c).getString("owner", null) == owner
     val allowed = canNotify(c)
     val now = System.currentTimeMillis()
     // Refresh can repair a failed registration without depending on a network request.
@@ -140,7 +148,15 @@ internal object EventAlarm {
   }
   fun add(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
     check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    require(!eventId.startsWith(STANDALONE_ALARM_PREFIX))
     return addAuthorized(c, owner, eventId, start, at)
+  }
+  fun addStandalone(c: Context, owner: String, id: String, label: String, at: Long): Map<String, Any> {
+    check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    check(manager(c).getNotificationChannel(CHANNEL)?.sound != null)
+    require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
+    require(validStandaloneAlarm(label, at, System.currentTimeMillis()))
+    return addAuthorized(c, owner, STANDALONE_ALARM_PREFIX + id, at, at, label)
   }
   // Only the live native voice service can use this path. Never exposed over the JS bridge.
   fun voiceReady(c: Context, owner: String): Boolean = runCatching {
@@ -153,16 +169,23 @@ internal object EventAlarm {
     check(session != null && session.owner == owner && session.token == wakeToken &&
       android.os.SystemClock.elapsedRealtime() < session.until &&
       PublicVoicePolicy.hasScope(session.publicVoice?.scopes ?: 0, PublicVoicePolicy.CALENDAR) && voiceReady(c, owner))
+    require(!eventId.startsWith(STANDALONE_ALARM_PREFIX))
     addAuthorized(c, owner, eventId, start, at)
   }
-  private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
+  private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long, label: String? = null): Map<String, Any> {
     require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
     if (prefs(c).getString("owner", null) != owner) clear(c) else restore(c)
     val old = entries(c)
     val previous = old.find { it.eventId == eventId }
+    // Repeated delivery of an already-approved occurrence returns its actual
+    // registration; never replace a ringing/snoozed standalone reminder.
+    if (label != null && previous != null) {
+      check(previous.label == label)
+      return status(c, owner)
+    }
     check(previous == null || !previous.ringing)
     check(old.size < MAX || previous != null)
-    val item = Entry(UUID.randomUUID().toString(), eventId, start, at)
+    val item = Entry(UUID.randomUUID().toString(), eventId, start, at, label = label)
     val next = old.filterNot { it.eventId == eventId } + item
     check(prefs(c).edit().putString("owner", owner).commit())
     save(c, next)
@@ -172,7 +195,7 @@ internal object EventAlarm {
     return status(c, owner)
   }
   fun cancel(c: Context, owner: String, id: String): Map<String, Any> {
-    check(prefs(c).getString("owner", null) == owner)
+    check(sessionOwner == owner && unlocked(c) && prefs(c).getString("owner", null) == owner)
     remove(c, id)
     return status(c, owner)
   }
@@ -186,14 +209,15 @@ internal object EventAlarm {
     it.id == id && it.ringing && eventAlarmRinging(it.at, System.currentTimeMillis())
   }
   fun valid(c: Context, id: String?, at: Long) = active(c, id)?.at == at
-  fun canSnooze(c: Context, id: String?) = active(c, id)?.let { eventAlarmSnooze(it.start, System.currentTimeMillis()) != null } == true
+  fun canSnooze(c: Context, id: String?) = active(c, id)?.let { alarmSnooze(it.standalone, it.start, System.currentTimeMillis()) != null } == true
+  fun standalone(c: Context, id: String?) = active(c, id)?.standalone == true
   fun dismiss(c: Context, id: String?) { if (active(c, id) != null && id != null) remove(c, id) }
   fun snooze(c: Context, id: String?) {
     val current = active(c, id) ?: return
-    val next = eventAlarmSnooze(current.start, System.currentTimeMillis()) ?: return
+    val next = alarmSnooze(current.standalone, current.start, System.currentTimeMillis()) ?: return
     if (!exact(c) || !canNotify(c)) return
     val old = entries(c)
-    val item = current.copy(at = next, ringing = false, scheduled = false)
+    val item = current.copy(start = if (current.standalone) next else current.start, at = next, ringing = false, scheduled = false)
     save(c, old.map { if (it.id == item.id) item else it })
     try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
     catch (_: Exception) { cancelRegistration(c, item); save(c, old); return }
@@ -229,7 +253,7 @@ internal object EventAlarm {
     val open = PendingIntent.getActivity(c, 0, intent, flags)
     val dismiss = pending(c, item.id, DISMISS, item.at)
     val builder = Notification.Builder(c, CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-      .setContentTitle("Buddy Calendar reminder").setContentText("You have a scheduled event. Open Buddy after unlocking for details.")
+      .setContentTitle(if (item.standalone) "Buddy reminder" else "Buddy Calendar reminder").setContentText("Unlock and open Buddy for details.")
       .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_ALARM)
       .setContentIntent(open).setDeleteIntent(dismiss).setTimeoutAfter((item.at + EVENT_ALARM_GRACE_MS - System.currentTimeMillis()).coerceAtLeast(1))
       .setAutoCancel(false).addAction(Notification.Action.Builder(null, "Dismiss", dismiss).build())
@@ -257,10 +281,17 @@ class BuddyEventAlarmActivity : Activity() {
     if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
     setContentView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32, 32, 32, 32)
-      addView(TextView(context).apply { text = "Buddy Calendar reminder"; textSize = 30f; gravity = Gravity.CENTER })
-      addView(TextView(context).apply { text = "You have a scheduled event. Unlock and open Buddy for details."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
+      addView(TextView(context).apply { text = if (EventAlarm.standalone(context, alarmId)) "Buddy reminder" else "Buddy Calendar reminder"; textSize = 30f; gravity = Gravity.CENTER })
+      addView(TextView(context).apply { text = "Unlock and open Buddy for details."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
       if (EventAlarm.canSnooze(context, alarmId)) addView(Button(context).apply {
         text = "Snooze 5 minutes"; setOnClickListener { if (EventAlarm.valid(context, alarmId, alarmAt)) EventAlarm.snooze(context, alarmId); if (!EventAlarm.valid(context, alarmId, alarmAt)) finish() }
+      })
+      addView(Button(context).apply {
+        text = "Open Buddy"
+        setOnClickListener {
+          if (EventAlarm.valid(context, alarmId, alarmAt)) packageManager.getLaunchIntentForPackage(packageName)?.let { startActivity(it) }
+          finish()
+        }
       })
       addView(Button(context).apply { text = "Dismiss"; setOnClickListener { reject() } })
     })

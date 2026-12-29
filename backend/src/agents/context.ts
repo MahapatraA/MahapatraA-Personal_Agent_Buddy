@@ -1,3 +1,4 @@
+import { stepReminderDraft, type ReminderDraft } from './reminder-draft';
 import type { GmailResultContext } from './tool-context';
 import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
@@ -143,7 +144,7 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
 /** Resolve an incomplete explicit event before ordinary chat, but do not
  * consume unrelated new tools or mixed-action requests as draft fields. */
 function contextualStep(message: string, prior: Command | null, draft: EventDraft | undefined,
-  precedingLocal: boolean, now: number, result?: GmailResultContext, sourceBinding?: string): { plan: RequestPlan; draft?: EventDraft; sourceBinding?: string } {
+  precedingLocal: boolean, now: number, result?: GmailResultContext, sourceBinding?: string, reminderDraft?: ReminderDraft): { plan: RequestPlan; draft?: EventDraft; sourceBinding?: string; reminderDraft?: ReminderDraft } {
   const text = normalized(message);
   if (message.length <= 350 && !/[\p{Cc}\p{Cf}]/u.test(message)) {
     if (/^(?:(?:show|read|summari[sz]e|summeri[sz]e|load) (?:me )?(?:the )?)?(?:more|next(?: batch of)?) (?:emails?|messages?|gmail results)$/i.test(text)) {
@@ -177,6 +178,14 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     }
   }
   const direct = planRequest(message);
+  // A standalone alarm draft is independent of Calendar. Only exact fresh user
+  // fields carry forward; a different explicit tool or mixed task clears it.
+  if (direct.kind !== 'batch' && !(direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'))) {
+    const candidate = stepReminderDraft(message, reminderDraft, now);
+    if (candidate?.kind === 'collect') return { plan: clarify(candidate.reply), reminderDraft: candidate.draft };
+    if (candidate?.kind === 'cancel') return { plan: clarify(candidate.reply) };
+    if (candidate?.kind === 'ready') return { plan: single({ kind: 'reminder', request: text, deviceAlarm: { title: candidate.title, when: candidate.when, dayEnteredAt: candidate.dayEnteredAt } }) };
+  }
   if (/^(?:(?:i want to )?(?:schedule|create|add|book|arrange|set up)|i (?:have|want to))\b/i.test(text)) sourceBinding = undefined;
   const separateTasks = direct.kind === 'batch' || (direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'));
   if (draft && direct.kind === 'single' && (direct.command.kind !== 'calendar' || (!direct.command.eventRequest && !direct.command.draftTitle)))
@@ -205,20 +214,22 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
 export function planWithContext(message: string, turns: ContextTurn[], now: Date): RequestPlan {
   let prior: Command | null = null;
   let draft: EventDraft | undefined;
+  let reminderDraft: ReminderDraft | undefined;
   let precedingLocal = false;
   let result: GmailResultContext | undefined;
   let sourceBinding: string | undefined;
   for (const turn of turns.slice(-CONTEXT_TURNS)) {
     const age = turn.finishedAt ? +now - +turn.finishedAt : Infinity;
     if (turn.status !== 'completed' || !turn.localCommand || age < 0 || age > CONTEXT_TTL_MS) {
-      prior = null; draft = undefined; result = undefined; sourceBinding = undefined;
+      prior = null; draft = undefined; reminderDraft = undefined; result = undefined; sourceBinding = undefined;
       precedingLocal = !!turn.localCommand;
       continue;
     }
-    const step = contextualStep(turn.content, prior, draft, precedingLocal, +(turn.createdAt ?? turn.finishedAt!), result, sourceBinding);
+    const step = contextualStep(turn.content, prior, draft, precedingLocal, +(turn.createdAt ?? turn.finishedAt!), result, sourceBinding, reminderDraft);
     const plan = step.plan;
     prior = plan.kind === 'single' && planMarker(plan) === turn.localCommand ? plan.command : null;
     draft = planMarker(plan) === turn.localCommand ? step.draft : undefined;
+    reminderDraft = planMarker(plan) === turn.localCommand ? step.reminderDraft : undefined;
     sourceBinding = draft ? step.sourceBinding : undefined;
     result = turn.localCommand === 'gmail' ? turn.toolContext ?? undefined : undefined;
     // Older explicit named drafts used a Calendar marker. Only reconstruct a
@@ -239,5 +250,5 @@ export function planWithContext(message: string, turns: ContextTurn[], now: Date
     }
     precedingLocal = !!turn.localCommand;
   }
-  return contextualStep(message, prior, draft, precedingLocal, +now, result, sourceBinding).plan;
+  return contextualStep(message, prior, draft, precedingLocal, +now, result, sourceBinding, reminderDraft).plan;
 }

@@ -5,7 +5,7 @@ import { rateLimit } from '../middleware/rate-limit.middleware';
 import { parse, userId } from '../controllers/conversation.controller';
 import { ApprovalRepository } from '../approvals/repository';
 
-const decisionSchema = z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), consent: z.literal(true) });
+const decisionSchema = z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), consent: z.literal(true), deviceAlarmConsent: z.literal(true).optional() });
 export function createApprovalsRouter(repository = new ApprovalRepository()) {
   const router = Router();
   router.use(authenticate, (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); },
@@ -14,8 +14,8 @@ export function createApprovalsRouter(repository = new ApprovalRepository()) {
   router.get('/:id', async (req, res) => res.json(await repository.get(userId(req), parse(z.uuid(), req.params.id))));
   for (const decision of ['approve', 'reject'] as const) {
     router.post('/:id/' + decision, async (req, res) => {
-      const { fingerprint } = parse(decisionSchema, req.body);
-      res.json(await repository.decide(userId(req), parse(z.uuid(), req.params.id), fingerprint, decision));
+      const { fingerprint, deviceAlarmConsent } = parse(decisionSchema, req.body);
+      res.json(await repository.decide(userId(req), parse(z.uuid(), req.params.id), fingerprint, decision, undefined, deviceAlarmConsent));
     });
   }
   return router;

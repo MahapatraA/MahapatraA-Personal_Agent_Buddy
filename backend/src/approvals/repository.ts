@@ -39,7 +39,7 @@ async function lockUser(tx: Transaction, userId: string) {
 }
 function validateSchedule(action: ApprovalAction, now: Date, enabled: () => boolean) {
   if (action.kind !== 'schedule_reminder') return;
-  if (!enabled()) throw new HttpError(503, 'Background jobs are disabled.');
+  if (!action.deviceAlarm && !enabled()) throw new HttpError(503, 'Background jobs are disabled.');
   const ms = new Date(action.scheduledAt).getTime() - now.getTime();
   if (!Number.isFinite(ms) || ms < 5000 || ms > 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
 }
@@ -92,7 +92,7 @@ export class ApprovalRepository {
     if (!row) throw missing();
     return view(row);
   }
-  async decide(userId: string, id: string, fingerprint: string, decision: 'approve' | 'reject', at?: Date) {
+  async decide(userId: string, id: string, fingerprint: string, decision: 'approve' | 'reject', at?: Date, deviceAlarmConsent = false) {
     const outcome = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       // Lock run before approval to keep ordering consistent with chat completion.
@@ -118,6 +118,7 @@ export class ApprovalRepository {
       const parsed = actionSchema.safeParse(row.payload);
       if (!parsed.success || parsed.data.kind !== row.kind || actionFingerprint(id, userId, row.runId, parsed.data) !== row.fingerprint) return finish('failed', null, 'invalid_preview');
       const action = parsed.data;
+      if (action.kind === 'schedule_reminder' && action.deviceAlarm && !deviceAlarmConsent) throw new HttpError(409, 'Review and approve this alarm on the updated Android app.');
       if (action.kind === 'calendar_create') {
         // Durable at-most-once dispatch claim. A process crash or uncertain network response
         // leaves an honest unknown outcome; neither client retries nor workers resend.
@@ -138,6 +139,10 @@ export class ApprovalRepository {
             const { kind: _kind, sources: _sources, ...input } = action;
             return (await configureMonitoringInTransaction(actionTx, userId, input, now, id)).revision;
           }
+          // For a device reminder the server grants the exact preview only.
+          // No push job is created; the mobile client still must register the
+          // alarm and verify the returned native registration status.
+          if (action.deviceAlarm) return id;
           return (await createReminderInTransaction(actionTx, userId, id, new Date(action.scheduledAt), now)).id;
         });
         return finish('executed', resultId);

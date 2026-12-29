@@ -7,8 +7,8 @@ import { parse, userId } from './conversation.controller';
 
 const runChat = boundedWork(8);
 const body = z.strictObject({
-  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional()
-});
+  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional(), briefingActionOnly: z.literal(true).optional()
+}).refine(input => !input.briefingActionOnly || (input.allowActions && !input.useMemory), 'Briefing actions require explicit action permission and memory off.');
 export function chatController(service: ChatService) {
   return async (req: Request, res: Response): Promise<void> => {
     const input = parse(body, req.body);

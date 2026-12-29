@@ -11,3 +11,12 @@ internal fun eventAlarmSnooze(start: Long, now: Long): Long? =
   (now + EVENT_ALARM_SNOOZE_MS).takeIf { it <= start }
 
 internal fun eventAlarmIdentity(id: String, at: Long) = "buddy-event-alarm:$id:$at"
+
+
+internal const val STANDALONE_ALARM_PREFIX = "buddy-reminder:"
+internal fun validStandaloneAlarm(label: String, at: Long, now: Long) =
+  label.isNotBlank() && label == label.trim() && label.length <= 100 &&
+    label.none { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() } &&
+    at > now && at - now >= 1000L && at - now <= 30L * 86400000L
+internal fun alarmSnooze(standalone: Boolean, start: Long, now: Long): Long? =
+  if (standalone) now + EVENT_ALARM_SNOOZE_MS else eventAlarmSnooze(start, now)

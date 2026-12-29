@@ -30,7 +30,7 @@ describe('natural spoken/typed routing regression corpus', () => {
     ['Help me find new backend developer vacancies in Kolkata', { kind: 'jobs', query: 'backend developer', location: 'Kolkata', newOnly: true }],
     ['Are there any software engineer roles in India?', { kind: 'jobs', query: 'software engineer', location: 'India' }],
     ['Show me new listed jobs for SDE in Bengaluru', { kind: 'jobs', query: 'SDE', location: 'Bengaluru', newOnly: true }],
-    ['Set a reminder in 20 minutes', { kind: 'reminder', request: 'Remind me in 20 minutes' }],
+    ['Schedule a generic reminder in 20 minutes', { kind: 'reminder', request: 'Schedule a generic reminder in 20 minutes' }],
     ['Look up Taj Mahal', { kind: 'web', query: 'Taj Mahal' }],
     ['What is the latest news about cricket?', { kind: 'web', query: 'What is the latest news about cricket' }],
     ['India vs Sri Lanka cricket score', { kind: 'web', query: 'India vs Sri Lanka cricket score' }]

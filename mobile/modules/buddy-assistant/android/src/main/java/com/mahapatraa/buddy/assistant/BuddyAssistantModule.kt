@@ -167,6 +167,15 @@ class BuddyAssistantModule : Module() {
       check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
       EventAlarm.add(requireNotNull(appContext.reactContext), owner, eventId, start.toLong(), at.toLong())
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addStandaloneAlarm") { owner: String, id: String, label: String, at: Double ->
+      check(at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.addStandalone(requireNotNull(appContext.reactContext), owner, id, label, at.toLong())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearCalendarAlarms") { owner: String ->
+      EventAlarm.clearCalendar(requireNotNull(appContext.reactContext), owner)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("cancelEventAlarm") { owner: String, id: String ->
       EventAlarm.cancel(requireNotNull(appContext.reactContext), owner, id)
     }.runOnQueue(Queues.MAIN)

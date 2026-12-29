@@ -14,7 +14,7 @@ describe('unified request planner', () => {
     ['Are push notifications configured?', { kind: 'notifications' }],
     ['Search the web for Taj Mahal', { kind: 'web', query: 'Taj Mahal' }],
     ['Search the web for cats and dogs', { kind: 'web', query: 'cats and dogs' }],
-    ['Remind me in 30 minutes', { kind: 'reminder', request: 'Remind me in 30 minutes' }],
+    ['Schedule a generic reminder in 30 minutes', { kind: 'reminder', request: 'Schedule a generic reminder in 30 minutes' }],
     ['Schedule OA tomorrow at 6 pm remind me 15 minutes before', { kind: 'calendar', eventRequest: 'Schedule OA tomorrow at 6 pm remind me 15 minutes before' }],
     ['Schedule OA tomorrow at 6 pm, remind me 15 minutes before', { kind: 'calendar', eventRequest: 'Schedule OA tomorrow at 6 pm, remind me 15 minutes before' }],
     ['Schedule OA tomorrow at 6 pm and remind me 15 minutes before', { kind: 'calendar', eventRequest: 'Schedule OA tomorrow at 6 pm remind me 15 minutes before' }],

@@ -41,3 +41,18 @@ describe('briefing follow-up routing', () => {
     expect(await briefingFollowup(item, 'Question', true, f)).toEqual({kind:'unavailable'});
   });
 });
+
+describe('R2 interactive briefing action mode', () => {
+  it('sends only the exact utterance to the scoped local route, not briefing content or memory', async () => {
+    const f = fixture();
+    f.chat.mockResolvedValueOnce({ ...result, run: { ...result.run, id: 'action-run' } });
+    expect(await briefingFollowup(item, 'Remind me to check interview in 30 minutes', false, f, true)).toEqual({kind:'action',text:'Hello',runId:'action-run'});
+    expect(f.chat).toHaveBeenCalledExactlyOnceWith({conversationId:'conversation',requestId:'request',message:'Remind me to check interview in 30 minutes',useMemory:false,allowActions:true,deviceTimezone:'Asia/Kolkata',briefingActionOnly:true});
+    expect(JSON.stringify(f.chat.mock.calls)).not.toContain('Private subject');
+    expect(await briefingFollowup(item, 'End briefing', false, f, true)).toEqual({kind:'stop'});
+  });
+  it('does not expose late results after the action session ends', async () => {
+    const f=fixture();f.chat.mockImplementationOnce(async()=>{f.current.mockReturnValue(false);return result;});
+    expect(await briefingFollowup(item,'Set an alarm in 30 minutes',false,f,true)).toEqual({kind:'stale'});
+  });
+});
