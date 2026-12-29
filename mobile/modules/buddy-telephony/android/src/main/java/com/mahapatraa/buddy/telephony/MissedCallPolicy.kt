@@ -1,6 +1,11 @@
 package com.mahapatraa.buddy.telephony
 
 internal object MissedCallPolicy {
+  // The Assistant role is eligible for call-log authorization without replacing
+  // the default Phone app; independent candidate, foreground and permission
+  // checks still apply. This must not be used for call-control capabilities.
+  fun eligibleRole(phone: Boolean, assistant: Boolean) = phone || assistant
+
   fun status(candidate: Boolean, supported: Boolean, foreground: Boolean, roleAvailable: Boolean, roleHeld: Boolean, permission: Boolean): String = when {
     !supported -> "unsupported"
     !candidate -> "candidateRequired"

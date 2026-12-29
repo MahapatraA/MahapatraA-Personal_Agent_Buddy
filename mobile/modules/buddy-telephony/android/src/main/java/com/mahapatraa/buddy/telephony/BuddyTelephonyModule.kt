@@ -1,6 +1,7 @@
 package com.mahapatraa.buddy.telephony
 
 import android.Manifest
+import android.app.Activity
 import android.app.role.RoleManager
 import android.os.Build
 import android.provider.Settings
@@ -12,6 +13,18 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+
+// Only local call-history authorization may use either eligible system role.
+// IncomingCallControl retains its independent Phone-role-only production gate.
+private fun historyRole(activity: Activity?, held: Boolean): Boolean {
+  if (!BuildConfig.BUDDY_DIALER_PREVIEW || Build.VERSION.SDK_INT < 29 ||
+      !IncomingCallControl.foreground(activity)) return false
+  val manager = activity?.getSystemService(RoleManager::class.java) ?: return false
+  fun eligible(role: String) = runCatching {
+    manager.isRoleAvailable(role) && (!held || manager.isRoleHeld(role))
+  }.getOrDefault(false)
+  return MissedCallPolicy.eligibleRole(eligible(RoleManager.ROLE_DIALER), eligible(RoleManager.ROLE_ASSISTANT))
+}
 
 /** Device-only lookup and explicit handoff to system Phone or a debug-only native preview. */
 class BuddyTelephonyModule : Module() {
@@ -110,22 +123,19 @@ class BuddyTelephonyModule : Module() {
     AsyncFunction("missedCallStatus") {
       val activity = appContext.currentActivity
       val supported = Build.VERSION.SDK_INT >= 29
-      val roleAvailable = if (supported && DIALER_UI_READY && IncomingCallControl.foreground(activity))
-        runCatching { activity?.getSystemService(RoleManager::class.java)?.isRoleAvailable(RoleManager.ROLE_DIALER) == true }.getOrDefault(false)
-      else false
-      MissedCallPolicy.status(DIALER_UI_READY, supported, IncomingCallControl.foreground(activity), roleAvailable,
-        IncomingCallControl.roleHeld(activity),
+      MissedCallPolicy.status(DIALER_UI_READY, supported, IncomingCallControl.foreground(activity), historyRole(activity, false),
+        historyRole(activity, true),
         activity?.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("missedCallCapability") {
       val activity = appContext.currentActivity
-      BuildConfig.BUDDY_DIALER_PREVIEW && IncomingCallControl.roleHeld(activity) && IncomingCallControl.foreground(activity)
+      BuildConfig.BUDDY_DIALER_PREVIEW && historyRole(activity, true) && IncomingCallControl.foreground(activity)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("readMissedCalls") { from: Double, to: Double ->
       val activity = requireNotNull(appContext.currentActivity)
-      fun authorized() = MissedCallPolicy.allowed(BuildConfig.BUDDY_DIALER_PREVIEW, IncomingCallControl.roleHeld(activity),
+      fun authorized() = MissedCallPolicy.allowed(BuildConfig.BUDDY_DIALER_PREVIEW, historyRole(activity, true),
         IncomingCallControl.foreground(activity),
         activity.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
       require(from.isFinite() && to.isFinite() && from > 0 && to > from && to - from <= 7 * 86400000.0)

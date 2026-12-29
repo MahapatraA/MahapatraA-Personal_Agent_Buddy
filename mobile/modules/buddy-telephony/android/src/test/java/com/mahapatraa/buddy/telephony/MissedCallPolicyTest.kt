@@ -11,6 +11,14 @@ class MissedCallPolicyTest {
     assertFalse(MissedCallPolicy.allowed(true,true,false,true))
     assertFalse(MissedCallPolicy.allowed(true,true,true,false))
   }
+  @Test fun assistantCanAuthorizeHistoryWithoutGrantingPhoneRoleOrBypassingCandidate() {
+    assertTrue(MissedCallPolicy.eligibleRole(false,true))
+    assertTrue(MissedCallPolicy.eligibleRole(true,false))
+    assertFalse(MissedCallPolicy.eligibleRole(false,false))
+    assertTrue(MissedCallPolicy.allowed(true,MissedCallPolicy.eligibleRole(false,true),true,true))
+    assertFalse(MissedCallPolicy.allowed(false,MissedCallPolicy.eligibleRole(false,true),true,true))
+    assertFalse(MissedCallPolicy.allowed(true,MissedCallPolicy.eligibleRole(false,true),true,false))
+  }
   @Test fun reportsOnlyEligibleRoleSetupAndPermission() {
     assertEquals("candidateRequired",MissedCallPolicy.status(false,true,true,true,true,true))
     assertEquals("unsupported",MissedCallPolicy.status(true,false,true,true,true,true))

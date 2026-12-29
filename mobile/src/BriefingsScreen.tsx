@@ -12,6 +12,7 @@ import { collectLocalBriefing, configureLocalCalls, localCallsEnabled } from './
 import { contextualRead, readSelection, type BriefingSelection } from './briefing-context';
 import { authorizedSnapshot, resolveBriefingMeaning, semanticContext, snapshotKey, type SelectionHistory } from './briefing-semantic';
 import { missedCallDevice, telephony, dialerPreview } from './native-telephony';
+import { assistantNative } from './native-assistant';
 import { preferenceOrigin } from './session';
 import { applyQueryResult,queryIntent,isQueryPage,bareOrdinalIndex,latestOrdinal,type QueryKind,type QuerySources } from './briefing-query-context';
 import { briefingFollowup } from './briefing-followup';
@@ -498,13 +499,15 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     <View style={styles.row}><Text>Include pending reminders and device alarms</Text><Switch accessibilityLabel="Include reminders and alarms" value={!!settings.includeReminders} disabled={busy} onValueChange={includeReminders=>setSettings(s=>({...s,includeReminders}))}/></View>
     <View style={styles.row}><Text>Include local missed calls</Text><Switch accessibilityLabel="Include local missed calls" value={localCalls} disabled={busy} onValueChange={enabled=>{
       if(!enabled){void action(async()=>{await configureLocalCalls(owner,preferenceOrigin(),false,foreground);setLocalCalls(false);stopVoice();});return;}
-      Alert.alert('Include device missed calls?','Read missed calls from the past 24 hours only on this unlocked phone. Names and numbers stay local. Available only in the explicitly opted-in dialer preview or controlled candidate with Android role and permission.',[{text:'Cancel',style:'cancel'},{text:'Authorize',onPress:()=>void action(async()=>{
+      Alert.alert('Include device missed calls?','Read missed calls from the past 24 hours only on this unlocked phone. Names and numbers stay local. Available only in the explicitly opted-in controlled candidate with eligible Android Assistant or Phone role and call-log permission.',[{text:'Cancel',style:'cancel'},{text:'Authorize',onPress:()=>void action(async()=>{
         const allowed=await configureLocalCalls(owner,preferenceOrigin(),true,foreground);if(!foreground())return;setLocalCalls(allowed);
         if(!allowed){
           const status=await missedCallDevice.status();if(!foreground())return;
           if(status==='roleRequired'){
-            Alert.alert('Phone role required on the test device','Buddy cannot read call history without the qualified Phone role. Open the existing controlled candidate setup? It requires separate confirmation in Android; do not replace the Phone app on your daily device.',[
-              {text:'Cancel',style:'cancel'},{text:'Open test setup',onPress:()=>void (async()=>{if(foreground())try{await dialerPreview.open();}catch{setError('Phone setup unavailable. Check Recents in your system Phone app.');}})()}
+            const assistant=await assistantNative.status();if(!foreground())return;
+            Alert.alert('Qualified role required on the test device','Use the Android Assistant role if available, without replacing the Phone app. The separate Phone candidate option is only for controlled testing. Both need an installer-allowed call-log permission and separate Android confirmation.',[
+              {text:'Cancel',style:'cancel'},...(assistant.roleAvailable&&!assistant.roleHeld&&assistant.unlocked?[{text:'Choose Assistant',onPress:()=>void (async()=>{if(foreground())try{await assistantNative.requestRole();}catch{setError('Assistant setup unavailable. Check Recents in your system Phone app.');}})()}]:[]),
+              {text:'Phone test setup',onPress:()=>void (async()=>{if(foreground())try{await dialerPreview.open();}catch{setError('Phone setup unavailable. Check Recents in your system Phone app.');}})()}
             ]);
           }else setError(status==='permissionRequired'?'Call-log permission was not granted. Android may restrict it to installer-allowlisted apps. Check Recents in your Phone app.':
             status==='candidateRequired'?'Ordinary distribution does not request call-log access. Use Phone Recents; the controlled candidate must be separately qualified.':
