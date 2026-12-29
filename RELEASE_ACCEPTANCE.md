@@ -88,3 +88,19 @@ Status definitions: **Implemented** means source and regression coverage support
 - Local verification: backend typecheck/build/migration metadata check and 514 unit tests; mobile typecheck and 252 unit tests; 28 script tests (unit/synthetic, no device); native config metadata/autolinking checks passed (not a native compilation). PostgreSQL/Redis integration, deployment, native compilation and real device/provider evidence must come from CI and physical testing; never mark these as done without results.
 - Merge review order: #89 has merged into main; this separate follow-up depends on its changes to mobile files and targets main. Rerun checks against this exact head. Do not merge automatically.
 - Next work follows these original F IDs: collect F12/F13/F15/F16/F17/F18 device evidence, finish F19 and independent F20, then F21. No more renumbered R tasks and no stable release prep on the basis of green unit tests alone.
+
+## Expanded F4/F5/F9 acceptance checklist (implementation baseline 2dbdc03)
+
+This checklist is recorded before source changes. PR #91 is merged; historical statuses above retain their original baseline. No new implementation is presumed complete.
+
+- [ ] G1: oldest unread within scope, configurable bounded batches, durable account/binding checkpoint and cross-run deduplication; distinguish new vs already summarized.
+- [ ] G2: deterministic interview, assessment, deadline and actionable priority; historical dates, sender filters, pagination, read-only secondary OAuth; no automatic read marking; compact context and honest partial/failure status.
+- [ ] C1: permission-gated native missed-call history, name/number where permitted, time/count, local new-vs-seen history; unknown/denied/unavailable; reusable interface; no ordinary dialer enablement.
+- [ ] R1: today's/upcoming Calendar, deadlines/conflicts, pending Buddy reminders and standalone alarms; recurring/all-day/cancelled/timezone; existing write approval.
+- [ ] B1: four-source structured briefing, concurrent independent reads, cross-source deduplication, urgency/relevance/time ordering and grounded narration.
+- [ ] B2: multiple schedules, fresh on-demand, alarm delivery/notification/snooze/dismissal, independent source failures.
+- [ ] F1: ongoing authorized session; detail interview, missed callers, next meeting, second email, other unread, relative interview alarm, Calendar creation, callback; stable reference resolution and reusable lock-screen boundary.
+- [ ] F2: existing LLM semantic routing; deterministic schema-validated permission-checked execution; exact explicit approval for writes/calls; no raw private content in model.
+- [ ] S1: account isolation, OAuth, Memory/Actions consent, injection resistance, expired/revoked credentials, retries/partial results, idempotency, mic/alarm/notification regression.
+- [ ] T1: unit/integration/regression for all new paths, backend/mobile/database/native/deployment CI; distinguish physical/live validation.
+- [ ] D1: evidence and limitations, separate unmerged PR, monolith, no new paid dependencies, job applications/S3/unrelated changes or local APK required.
