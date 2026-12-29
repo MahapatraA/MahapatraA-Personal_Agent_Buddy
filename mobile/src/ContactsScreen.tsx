@@ -14,6 +14,7 @@ export default function ContactsScreen({ initialName = '' }: { initialName?: str
   const focused = useRef(false);
   const generation = useRef(0);
   const lock = useRef(false);
+  const initialLookup = useRef<string | undefined>(undefined);
   const available = telephony.available();
 
   useFocusEffect(useCallback(() => {
@@ -22,8 +23,28 @@ export default function ContactsScreen({ initialName = '' }: { initialName?: str
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') clear();
     });
+    // A fresh voice/typed call command already names the contact. With existing
+    // permission, look it up once instead of requiring another Find tap.
+    // Still never pick a number, request a new permission, or dial automatically.
+    if (initialName && initialLookup.current !== initialName && validContactName(initialName) && available && !lock.current) {
+      initialLookup.current = initialName;
+      setName(initialName); setResults(null); setNotice('');
+      const epoch = ++generation.current;
+      lock.current = true; setBusy(true);
+      const current = () => focused.current && AppState.currentState === 'active' && generation.current === epoch;
+      void (async () => {
+        try {
+          const granted = await telephony.contactsGranted();
+          if (!current()) return;
+          if (!granted) { setNotice('Tap Find contact to authorize contacts access.'); return; }
+          const matches = await telephony.findContacts(initialName);
+          if (current()) setResults(matches);
+        } catch { if (current()) setNotice('Could not look up this contact. Tap Find contact to retry.'); }
+        finally { lock.current = false; if (focused.current) setBusy(false); }
+      })();
+    }
     return () => { focused.current = false; generation.current++; subscription.remove(); setResults(null); setNotice(''); };
-  }, []));
+  }, [initialName, available]));
 
   const active = () => focused.current && AppState.currentState === 'active';
   const search = async () => {

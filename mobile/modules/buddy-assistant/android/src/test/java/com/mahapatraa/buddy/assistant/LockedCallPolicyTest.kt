@@ -10,6 +10,9 @@ class LockedCallPolicyTest {
       assertEquals("Maa", LockedCallPolicy.contact(command))
     }
     assertTrue(LockedCallPolicy.nameMatches("Maa", "MAA"))
+    assertTrue(LockedCallPolicy.nameMatches("Café", "Café"))
+    assertFalse(LockedCallPolicy.nameMatches("Cafe", "Café"))
+    assertNull(LockedCallPolicy.contact("Call Maa and summarize emails"))
     assertFalse(LockedCallPolicy.nameMatches("Maa", "Maa office"))
     for (command in listOf("Call 1234567890", "Call *123#", "Call Maa and then send email", "Call me", "Answer call", "Confirm call")) {
       assertTrue(command, LockedCallPolicy.handles(command))

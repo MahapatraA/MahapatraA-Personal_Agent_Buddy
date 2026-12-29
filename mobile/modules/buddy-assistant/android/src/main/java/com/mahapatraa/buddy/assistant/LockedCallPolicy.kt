@@ -1,6 +1,7 @@
 package com.mahapatraa.buddy.assistant
 
 import java.util.Locale
+import java.text.Normalizer
 
 /** Local, deterministic grammar. Neither a model reply nor a network result can dial. */
 internal object LockedCallPolicy {
@@ -17,10 +18,11 @@ internal object LockedCallPolicy {
     val name = request.matchEntire(clean(text))?.groupValues?.get(1)?.trim() ?: return null
     if (name.length !in 1..80 || !Regex("^[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N} .’'_-]*$").matches(name) ||
       !Regex("\\p{L}").containsMatchIn(name) || Regex("\\s{2,}").containsMatchIn(name) ||
-      Regex("^(?:me|a|an|the)(?:\\s|$)|\\b(?:and|then) (?:then )?(?:call|dial|send|email|show|check|read|search|find|schedule|remind|apply|submit)\\b", RegexOption.IGNORE_CASE).containsMatchIn(name)) return null
+      Regex("^(?:me|a|an|the)(?:\\s|$)|\\b(?:and|then) (?:then )?(?:call|dial|send|email|show|check|read|summari[sz]e|search|find|schedule|remind|apply|submit)\\b", RegexOption.IGNORE_CASE).containsMatchIn(name)) return null
     return name
   }
-  fun nameMatches(name: String, saved: String) = name.trim().lowercase(Locale.ROOT) == saved.trim().lowercase(Locale.ROOT)
+  fun nameMatches(name: String, saved: String) = Normalizer.normalize(name.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT) ==
+    Normalizer.normalize(saved.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
   fun number(value: String): String? {
     if (!Regex("^[+0-9 ().-]{7,40}$").matches(value)) return null
     return value.filter { it == '+' || it in '0'..'9' }.takeIf { Regex("^\\+?[0-9]{7,15}$").matches(it) }

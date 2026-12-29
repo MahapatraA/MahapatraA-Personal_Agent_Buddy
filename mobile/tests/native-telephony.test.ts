@@ -8,9 +8,10 @@ const mocked = vi.hoisted(() => ({
 }));
 vi.mock('react-native', () => ({
   AppState: mocked.appState, Platform: mocked.platform,
-  PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
+  PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS', READ_PHONE_STATE: 'android.permission.READ_PHONE_STATE' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: mocked.native }));
+import { defaultCallerRules } from '../src/caller-rules';
 import { telephony, callerNative, dialerPreview } from '../src/native-telephony';
 
 beforeEach(() => {
@@ -103,5 +104,26 @@ describe('debug native dialer preview adapter', () => {
     available.mockImplementationOnce(async () => { mocked.appState.currentState = 'background'; return true; });
     await expect(dialerPreview.open()).rejects.toThrow();
     expect(open).toHaveBeenCalledOnce();
+  });
+});
+
+describe('native background announcement adapter', () => {
+  it('passes only validated local-rule snapshot and capability, not call data', async () => {
+    const background = vi.fn(async () => 'native-session');
+    const revoke = vi.fn(async () => {});
+    mocked.native.mockReturnValue({
+      callerStatus: vi.fn(async () => ({ available: true, roleHeld: true, contactsGranted: true, nativeEnabled: false,
+        componentReady: true, backgroundSupported: true, phoneStateGranted: true, backgroundEnabled: false })),
+      requestScreeningRole: vi.fn(), manageScreeningRole: vi.fn(), setCallerAnnouncements: vi.fn(),
+      setBackgroundCallerAnnouncements: background, revokeCallerAnnouncement: revoke, addListener: vi.fn()
+    });
+    expect((await callerNative.status()).backgroundSupported).toBe(true);
+    expect(await callerNative.enableBackground!(defaultCallerRules())).toBe('native-session');
+    expect(background).toHaveBeenCalledExactlyOnceWith(JSON.stringify(defaultCallerRules()));
+    mocked.appState.currentState = 'background';
+    expect(await callerNative.enableBackground!(defaultCallerRules())).toBeNull();
+    await callerNative.revoke!('native-session');
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('native-session');
+    expect(await callerNative.requestPhoneState!()).toBe(false);
   });
 });

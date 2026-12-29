@@ -52,15 +52,24 @@ class BuddyTelephonyModule : Module() {
       val context = requireNotNull(appContext.reactContext)
       mapOf(
         "available" to CallerAnnouncements.roleAvailable(context),
+        "componentReady" to CallerAnnouncements.componentReady(context),
+        "backgroundSupported" to CallerAnnouncements.componentReady(context),
+        "phoneStateGranted" to CallerAnnouncements.phoneStateGranted(context),
+        "backgroundEnabled" to CallerAnnouncements.backgroundEnabled(),
         "roleHeld" to CallerAnnouncements.roleHeld(context),
         "contactsGranted" to CallerAnnouncements.contactsGranted(context),
         "nativeEnabled" to CallerAnnouncements.enabled()
       )
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("callerWindowReady") {
+      IncomingCallControl.foreground(appContext.currentActivity)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("requestScreeningRole") {
       val activity = requireNotNull(appContext.currentActivity)
-      check(Build.VERSION.SDK_INT >= 29 && !activity.isFinishing && !activity.isDestroyed && CallerAnnouncements.roleAvailable(activity)) { "Android caller screening is unavailable on this device." }
+      check(Build.VERSION.SDK_INT >= 29 && IncomingCallControl.foreground(activity) &&
+        CallerAnnouncements.componentReady(activity) && CallerAnnouncements.roleAvailable(activity)) { "Android caller screening is unavailable on this device." }
       val roles = requireNotNull(activity.getSystemService(RoleManager::class.java))
       if (!roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
         // The caller checks the actual role on resume; a launched prompt is not consent.
@@ -80,9 +89,19 @@ class BuddyTelephonyModule : Module() {
         null
       } else {
         val activity = requireNotNull(appContext.currentActivity)
-        check(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus())
-        CallerAnnouncements.enable(activity) { payload -> sendEvent("callerAnnouncement", payload) }
+        check(IncomingCallControl.foreground(activity))
+        CallerAnnouncements.enable(activity, { payload -> sendEvent("callerAnnouncement", payload) })
       }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("setBackgroundCallerAnnouncements") { rules: String ->
+      val activity = requireNotNull(appContext.currentActivity)
+      check(IncomingCallControl.foreground(activity))
+      CallerAnnouncements.enable(activity, { payload -> sendEvent("callerAnnouncement", payload) }, rules)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("revokeCallerAnnouncement") { token: String ->
+      CallerAnnouncements.disable(token)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("findContacts") { name: String ->
@@ -96,10 +115,12 @@ class BuddyTelephonyModule : Module() {
         uri, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null
       ) ?: error("Contacts unavailable")
       cursor.use {
+        var scanned = 0
         while (it.moveToNext()) {
+          check(++scanned <= 500) { "Too many matching contacts" }
           val displayName = it.getString(0)?.trim() ?: continue
           // The provider may return partial or phone-number matches; never select those.
-          if (!displayName.equals(name.trim(), ignoreCase = true)) continue
+          if (CallerAlertPolicy.key(displayName) != CallerAlertPolicy.key(name.trim())) continue
           val number = it.getString(1)?.trim() ?: continue
           if (!Regex("^[+0-9 ().-]{3,40}$").matches(number)) continue
           val normalized = number.filter { ch -> ch == '+' || ch in '0'..'9' }

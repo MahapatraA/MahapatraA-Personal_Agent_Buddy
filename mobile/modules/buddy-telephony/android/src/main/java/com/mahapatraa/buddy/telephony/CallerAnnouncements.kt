@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
@@ -18,6 +19,9 @@ import android.provider.ContactsContract.PhoneLookup
 import android.telecom.Call
 import android.telecom.CallScreeningService
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
+import java.util.Calendar
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -34,6 +38,44 @@ internal object CallerAnnouncements {
   private var deliver: ((Map<String, Any?>) -> Unit)? = null
   private var lastAt = -5000L
   private var activeSignal: CancellationSignal? = null
+  private var backgroundRules: CallerAlertPolicy.Rules? = null
+  private var backgroundSpeech: BackgroundCallerSpeech? = null
+
+  fun componentReady(context: Context): Boolean = runCatching {
+    @Suppress("DEPRECATION")
+    val service = context.packageManager.getServiceInfo(ComponentName(context, BuddyCallScreeningService::class.java), 0)
+    service.enabled && service.exported && service.permission == Manifest.permission.BIND_SCREENING_SERVICE
+  }.getOrDefault(false)
+
+  fun phoneStateGranted(context: Context) =
+    context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+
+  @Suppress("DEPRECATION")
+  private fun callState(context: Context): Int? =
+    if (!phoneStateGranted(context)) null
+    else runCatching { context.getSystemService(TelephonyManager::class.java)?.callState }.getOrNull()
+
+  @Synchronized
+  fun backgroundEnabled() = token != null && backgroundRules != null
+
+  private fun decodeRules(raw: String): CallerAlertPolicy.Rules {
+    require(raw.length in 1..12000)
+    val json = JSONObject(raw)
+    fun string(obj: JSONObject, key: String) = obj.get(key) as? String ?: error("Invalid caller rule")
+    val quiet = if (json.has("quiet") && json.isNull("quiet")) null else json.getJSONObject("quiet").let {
+      CallerAlertPolicy.Quiet(requireNotNull(CallerAlertPolicy.minute(string(it, "start"))),
+        requireNotNull(CallerAlertPolicy.minute(string(it, "end"))))
+    }
+    val entries = json.getJSONArray("overrides")
+    require(entries.length() <= 20)
+    val rules = CallerAlertPolicy.Rules(string(json, "identified"), string(json, "unidentified"), quiet,
+      (0 until entries.length()).map {
+        val item = entries.getJSONObject(it)
+        CallerAlertPolicy.Rule(string(item, "label"), string(item, "mode"), item.get("priority") as? Boolean ?: error("Invalid caller rule"))
+      })
+    require(CallerAlertPolicy.valid(rules))
+    return rules
+  }
 
   fun roleAvailable(context: Context): Boolean = Build.VERSION.SDK_INT >= 29 &&
     runCatching { context.getSystemService(RoleManager::class.java)?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true }.getOrDefault(false)
@@ -45,38 +87,61 @@ internal object CallerAnnouncements {
     context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
   @Synchronized
-  fun foreground(value: Boolean) { foreground = value; epoch++; if (!value) activeSignal?.cancel() }
+  fun foreground(value: Boolean) {
+    if (foreground == value) return
+    foreground = value
+    if (backgroundRules == null) {
+      epoch++
+      if (!value) activeSignal?.cancel()
+    } else if (value) backgroundSpeech?.stop()
+  }
 
   @Synchronized
   fun enabled(): Boolean = token != null
 
   @Synchronized
-  fun enable(context: Context, callback: (Map<String, Any?>) -> Unit): String {
-    check(roleHeld(context) && contactsGranted(context))
-    epoch++
+  fun enable(context: Context, callback: (Map<String, Any?>) -> Unit, rawRules: String? = null): String {
+    check(roleHeld(context) && componentReady(context) && contactsGranted(context))
+    val rules = rawRules?.let {
+      check(phoneStateGranted(context))
+      decodeRules(it)
+    }
+    disable()
     foreground = true
     deliver = callback
+    backgroundRules = rules
+    if (rules != null) backgroundSpeech = BackgroundCallerSpeech(context)
+    lastAt = -5000L
     return UUID.randomUUID().toString().also { token = it }
   }
 
   @Synchronized
-  fun disable() { epoch++; token = null; deliver = null; foreground = false; activeSignal?.cancel() }
+  fun disable(expected: String? = null) {
+    if (expected != null && token != expected) return
+    epoch++; token = null; deliver = null; foreground = false
+    activeSignal?.cancel()
+    backgroundRules = null; backgroundSpeech?.close(); backgroundSpeech = null
+  }
 
   // Do not override the user's sound, lock-screen, DND or ongoing-call settings.
+  private fun foregroundVisible(context: Context): Boolean = foreground &&
+    context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+    context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
   private fun permitted(context: Context): Boolean = runCatching {
     val audio = context.getSystemService(AudioManager::class.java) ?: return@runCatching false
     val notification = context.getSystemService(NotificationManager::class.java) ?: return@runCatching false
-    foreground && token != null && roleHeld(context) && contactsGranted(context) &&
-      context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
-      context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
+    token != null && roleHeld(context) && contactsGranted(context) &&
+      (if (backgroundRules != null) phoneStateGranted(context) else foregroundVisible(context)) &&
       audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+      audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) > 0 &&
       (audio.mode == AudioManager.MODE_NORMAL || audio.mode == AudioManager.MODE_RINGTONE) &&
       notification.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
   }.getOrDefault(false)
 
   private fun safeName(value: String?): String? {
     val name = value?.trim()?.replace(Regex("\\s+"), " ") ?: return null
-    return name.takeIf { it.length in 1..80 && Regex("^[\\p{L}\\p{M} .’'_-]+$").matches(it) && Regex("\\p{L}").containsMatchIn(it) }
+    return name.takeIf(CallerAlertPolicy::validName)
   }
 
   private fun lookup(context: Context, number: String?, signal: CancellationSignal): String? {
@@ -100,14 +165,21 @@ internal object CallerAnnouncements {
   /** Called only after the screening service has allowed the call. */
   @Synchronized
   fun incoming(context: Context, number: String?) {
+    // A newer incoming call must invalidate an older pending announcement,
+    // even if it falls within the anti-repeat window.
+    if (backgroundRules != null) {
+      epoch++
+      activeSignal?.cancel()
+      backgroundSpeech?.stop()
+    }
     if (!permitted(context)) return
     val now = SystemClock.elapsedRealtime()
     if (now - lastAt < 5000L) return
     val stamp = epoch
     val authorization = token ?: return
-    lastAt = now
     // Keep the number only in the lookup closure; never emit, store or log it.
     if (activeSignal != null) return
+    lastAt = now
     val signal = CancellationSignal()
     activeSignal = signal
     val timeout = Runnable { signal.cancel() }
@@ -121,7 +193,19 @@ internal object CallerAnnouncements {
             if (activeSignal === signal) activeSignal = null
             if (!signal.isCanceled && epoch == stamp && token == authorization &&
                 SystemClock.elapsedRealtime() - now <= 2000L && permitted(context)) {
-              runCatching { deliver?.invoke(mapOf("session" to authorization, "name" to name, "createdAt" to System.currentTimeMillis())) }
+              if (foregroundVisible(context)) {
+                runCatching { deliver?.invoke(mapOf("session" to authorization, "name" to name, "createdAt" to System.currentTimeMillis())) }
+              } else {
+                val rules = backgroundRules
+                val speech = backgroundSpeech
+                val local = Calendar.getInstance()
+                val minute = local.get(Calendar.HOUR_OF_DAY) * 60 + local.get(Calendar.MINUTE)
+                val text = rules?.let { CallerAlertPolicy.text(it, name, minute) }
+                if (text != null && speech != null) speech.announce(text, now, permitted = {
+                  epoch == stamp && token == authorization && backgroundRules === rules &&
+                    !foregroundVisible(context) && permitted(context)
+                }, callState = { callState(context) })
+              }
             }
           }
         }
