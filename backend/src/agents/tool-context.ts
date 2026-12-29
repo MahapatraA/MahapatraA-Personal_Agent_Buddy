@@ -34,7 +34,9 @@ export type GmailResultContext = {
   fresh?: { revision: string; digest: Pick<GmailDigest, 'from'|'to'|'scanned'|'complete'|'counts'|'highlights'|'actionCount'> };
 };
 export type CalendarResultContext = {kind:'calendar';bindingId:string;fresh:{revision:string;events:CalendarEvent[];truncated:boolean;window:{from:string;to:string;label:string;next:string|null}}};
-export type ToolResultContext=GmailResultContext|CalendarResultContext;
+// A completed/failed fresh attempt with no authorized data still supersedes the old list.
+export type UnavailableQueryContext={kind:'fresh-unavailable';source:'gmail'|'calendar';fresh?:never};
+export type ToolResultContext=GmailResultContext|CalendarResultContext|UnavailableQueryContext;
 export function freshGmailContext(context:GmailResultContext,digest:GmailDigest,revision:string):GmailResultContext{
   const {from,to,scanned,complete,counts,highlights,actionCount}=digest;
   return {...context,fresh:{revision,digest:{from,to,scanned,complete,counts,highlights:highlights.slice(0,10),actionCount}}};

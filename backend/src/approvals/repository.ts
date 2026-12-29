@@ -43,6 +43,13 @@ function validateSchedule(action: ApprovalAction, now: Date, enabled: () => bool
   const ms = new Date(action.scheduledAt).getTime() - now.getTime();
   if (!Number.isFinite(ms) || ms < 5000 || ms > 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
 }
+
+function verifiedRetainedSemantic(row:{id:string;runId:string;fingerprint:string;payload:unknown},owner:string){
+  const parsed=actionSchema.safeParse(row.payload);
+  return parsed.success&&actionFingerprint(row.id,owner,row.runId,parsed.data)===row.fingerprint?
+    semanticActionFingerprint(row.id,owner,parsed.data):null;
+}
+
 export class ApprovalRepository {
   constructor(private readonly database: () => Database = getDatabase, private readonly jobsEnabled = () => !!jobsConfig(),
     private readonly calendar = new CalendarService(database), private readonly writesEnabled = calendarWritesEnabled, private readonly jobSources = discoveryConfig) {}
@@ -92,7 +99,7 @@ export class ApprovalRepository {
             inArray(approvals.status,['pending','executed','failed']),gt(approvals.createdAt,new Date(+now-31*86400000))))
           .orderBy(desc(approvals.createdAt)).limit(501);
         if(recent.length>500||recent.some(row=>(row.status!=='failed'||row.error==='calendar_outcome_unknown')&&(row.fingerprint===actionFingerprint(row.id,userId,row.runId,action)||
-          (row.semantic??(row.payload?semanticActionFingerprint(row.id,userId,row.payload):null))===semanticActionFingerprint(row.id,userId,action)||
+          (row.semantic??verifiedRetainedSemantic(row,userId))===semanticActionFingerprint(row.id,userId,action)||
           !row.semantic&&!row.payload&&legacyEquivalentFingerprint(row.id,userId,row.runId,row.fingerprint,action))))
           throw new HttpError(409,'An identical action or equivalent action may already exist. Check Approvals before proposing it again.');
       }

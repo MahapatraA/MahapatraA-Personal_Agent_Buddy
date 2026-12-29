@@ -139,7 +139,7 @@ export class ChatService {
     const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
-      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext);
+      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext,freshQuery);
       telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
         { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
       return {...saved,...(freshQuery?{freshQuery}:{})};

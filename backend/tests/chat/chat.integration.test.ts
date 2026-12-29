@@ -479,7 +479,12 @@ describe('M5 chat and conversations', () => {
     const view=(runId:string,auth=a.auth,conversationId=id)=>request(app).post('/api/chat/result').set('Authorization',auth).send({conversationId,runId});
     const first=await send('Show my interview emails from recruiter@example.test yesterday');
     expect(first.body.freshQuery).toBe('email');
-    const firstId=first.body.run.id,shown=await view(firstId).expect(200);
+    expect(first.body.run.localCommand).toBe('gmail');
+    expect(first.body.message.content).toContain('First interview');
+    const firstId=first.body.run.id;
+    const [stored]=await db.select().from(agentToolContexts).where(eq(agentToolContexts.runId,firstId));
+    expect(stored.context).toMatchObject({kind:'gmail',bindingId,fresh:{revision}});
+    const shown=await view(firstId).expect(200);
     expect(shown.body.digest.highlights).toHaveLength(2);
     expect(JSON.stringify(shown.body)).not.toMatch(/PRIVATE_ID|PRIVATE_CURSOR|bindingId|messageId/);
     expect(first.body.message.content).toMatch(/1\. /);
@@ -489,7 +494,7 @@ describe('M5 chat and conversations', () => {
     expect(read).toHaveBeenCalledWith(a.userId,'second_PRIVATE_ID',expect.any(AbortSignal),bindingId);
     const cal=await send('Show my calendar');
     expect(cal.body.freshQuery).toBe('event');
-    expect((await view(cal.body.run.id).expect(200)).body.events[0].title).toBe('New meeting');
+    expect((await view(cal.body.run.id).expect(200)).body.events[0]).toMatchObject({title:'New meeting',id:'PRIVATE_EVENT'});
     const page=await send('More emails',{queryContinuation:firstId});
     expect(page.body.freshQuery).toBe('email');
     expect(scanInbox.mock.calls[1]![1]).toMatchObject({cursor:{pageToken:'PRIVATE_CURSOR'},expectedBinding:bindingId,filters:{sender:'recruiter@example.test'}});
@@ -500,6 +505,14 @@ describe('M5 chat and conversations', () => {
     const rejected=await send('Schedule that interview',{allowActions:true,briefingReference:{queryRunId:firstId,kind:'email',index:0}});
     expect(rejected.body.message.content).toContain('unavailable');
     expect(propose).toHaveBeenCalledOnce();
+    // A later provider failure must invalidate the previously selected list
+    // without losing independently authorized Calendar results.
+    scanInbox.mockRejectedValueOnce(new Error('provider unavailable'));
+    const unavailable=await send('Show my interview emails yesterday');
+    expect(unavailable.body.freshQuery).toBe('email');
+    expect(unavailable.body.message.content).toContain('unavailable');
+    await view(page.body.run.id).expect(409);
+    await view(cal.body.run.id).expect(200);
     await db.update(briefingPreferences).set({includeGmail:false,revision:randomUUID()}).where(eq(briefingPreferences.userId,a.userId));
     await view(page.body.run.id).expect(409);
     await request(app).post('/api/chat/result/email').set('Authorization',a.auth).send({conversationId:id,runId:page.body.run.id,index:0}).expect(409);

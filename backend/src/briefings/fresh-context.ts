@@ -1,9 +1,10 @@
 // Bounded selectable query results, tied to the original conversation, source
-// binding and revision of the owner's saved briefing consent. No provider IDs
-// or cursor leave this boundary; no model reads this table.
-import { and, eq, gt, isNotNull } from 'drizzle-orm';
+// binding and revision of the owner's saved briefing consent. Gmail IDs and
+// provider cursors never leave; Calendar IDs stay on the authorized client for
+// exact alarm linkage. No model reads this table.
+import { and, eq, gt, isNotNull, or,sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../db/client';
-import { agentRuns, agentToolContexts, briefingPreferences, calendarConnections, conversations, googleConnections } from '../db/schema';
+import { agentRuns, agentToolContexts, briefingPreferences, calendarConnections, conversations, googleConnections,messages } from '../db/schema';
 import type { ToolResultContext } from '../agents/tool-context';
 import { planBriefingReference,planEventReference,freshActionReference } from './reference';
 import type { RequestPlan } from '../agents/planner';
@@ -12,7 +13,7 @@ import { z } from 'zod';
 export const freshKey=z.strictObject({conversationId:z.uuid(),runId:z.uuid()});
 
 export async function freshAuthorized(db:DatabaseExecutor,userId:string,context:ToolResultContext){
-  if(!context.fresh)return null;
+  if(context.kind==='fresh-unavailable'||!context.fresh)return null;
   const [pref]=await db.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
   if(!pref?.enabled||pref.revision!==context.fresh.revision)return null;
   if(context.kind==='gmail'){
@@ -27,21 +28,25 @@ export async function freshAuthorized(db:DatabaseExecutor,userId:string,context:
   return pref;
 }
 export async function getFreshContext(db:DatabaseExecutor,userId:string,conversationId:string,runId:string,now=new Date()){
-  const [row]=await db.select({context:agentToolContexts.context,expiresAt:agentToolContexts.expiresAt,createdAt:agentRuns.createdAt})
+  const [row]=await db.select({context:agentToolContexts.context,expiresAt:agentToolContexts.expiresAt,sequence:messages.sequence})
     .from(agentToolContexts).innerJoin(agentRuns,eq(agentRuns.id,agentToolContexts.runId))
     .innerJoin(conversations,eq(conversations.id,agentRuns.conversationId))
+    .innerJoin(messages,and(eq(messages.runId,agentRuns.id),eq(messages.role,'user')))
     .where(and(eq(agentRuns.id,runId),eq(conversations.id,conversationId),eq(conversations.userId,userId),
       eq(agentRuns.status,'completed'),isNotNull(agentRuns.briefingReferenceHash),gt(agentToolContexts.expiresAt,now)));
-  if(!row)return null;
+  if(!row||row.context.kind==='fresh-unavailable')return null;
   // A newer result for the same source supersedes the older list, even if
-  // the newer page is empty. Cross-source turns do not invalidate another list.
+  // the newer page is empty. Use the exact conversation sequence: PostgreSQL
+  // timestamp microseconds cannot be compared safely with JS Date milliseconds.
+  // Cross-source turns do not invalidate another list.
   const [newer]=await db.select({id:agentRuns.id}).from(agentRuns)
     .innerJoin(agentToolContexts,eq(agentToolContexts.runId,agentRuns.id))
-    .where(and(eq(agentRuns.conversationId,conversationId),eq(agentRuns.localCommand,row.context.kind),
-      eq(agentRuns.status,'completed'),gt(agentRuns.createdAt,row.createdAt))).limit(1);
+    .innerJoin(messages,and(eq(messages.runId,agentRuns.id),eq(messages.role,'user')))
+    .where(and(eq(agentRuns.conversationId,conversationId),or(and(eq(agentRuns.localCommand,row.context.kind),eq(agentRuns.status,'completed')),sql`${agentToolContexts.context}->>'source' = ${row.context.kind}`),
+      gt(messages.sequence,row.sequence))).limit(1);
   if(newer)return null;
   const pref=await freshAuthorized(db,userId,row.context);
-  return pref?{...row,pref}:null;
+  return pref?{...row,context:row.context,pref}:null;
 }
 export function publicFreshView(row:NonNullable<Awaited<ReturnType<typeof getFreshContext>>>,runId:string){
   const context=row.context;
@@ -51,8 +56,8 @@ export function publicFreshView(row:NonNullable<Awaited<ReturnType<typeof getFre
     const highlights=digest.highlights.map(({category,subject,excerpt,actionCue,actions})=>({category,subject,excerpt,actionCue,actions}));
     return {kind:'email' as const,runId,digest:{...digest,highlights},expiresAt:row.expiresAt.toISOString()};
   }
-  if(context.kind==='calendar')return {kind:'event' as const,runId,events:context.fresh.events.map((e,index)=>({
-    id:'query-'+runId+'-'+index,title:e.title,start:e.start,end:e.end,allDay:e.allDay
+  if(context.kind==='calendar')return {kind:'event' as const,runId,events:context.fresh.events.map(e=>({
+    id:e.id,title:e.title,start:e.start,end:e.end,allDay:e.allDay
   })),truncated:context.fresh.truncated,expiresAt:row.expiresAt.toISOString()};
   return null;
 }

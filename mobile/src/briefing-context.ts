@@ -195,21 +195,27 @@ export function priorityTimeline(item:Briefing,now=Date.now()){
   }
   for(const r of item.reminders??[])if(Date.parse(r.at)>=now)add('Buddy reminder',Date.parse(r.at),Date.parse(r.at)-now<=3600000?0:2,'Buddy reminder','reminder:'+r.id);
   for(const [i,c] of (item.local?.calls.groups??[]).entries())if(c.newCount)add(c.name,c.lastAt,c.count>1?1:3,'missed call ('+c.count+')','call:'+i);
-  for(const [i,h] of (item.gmailDigest?.highlights??[]).entries())if(h.actionCue||h.category==='career'){
+  const highlights=item.gmailDigest?.highlights??[];
+  const links=highlights.map(h=>{
+    const eventCues=(h.actions??[]).filter(a=>a.kind==='interview'||a.kind==='assessment');
+    const cue=eventCues.length===1?eventCues[0]:undefined,when=literalTiming(cue?.timing);
+    if(!when?.clock||!cue||!(cue.kind==='interview'||cue.kind==='assessment'))return [];
+    const kind=cue.kind;
+    return events.filter(e=>{
+      const event=/^(\d{4}-\d{2}-\d{2})T(\d{2}:[0-5]\d)/.exec(e.start);
+      const timeMatches=when.at!==undefined?Date.parse(e.start)===when.at:event?.[1]===when.day&&event?.[2]===when.clock;
+      return !e.allDay&&timeMatches&&entityMatch(h.subject,e.title,kind)!=='none';
+    });
+  });
+  for(const [i,h] of highlights.entries())if(h.actionCue||h.category==='career'){
     const actions=h.actions??[];
     const deadline=actions.find(a=>deadlineCue(a.kind,a.timing));
     const eventCues=actions.filter(a=>a.kind==='interview'||a.kind==='assessment');
     const eventCue=eventCues.length===1?eventCues[0]:undefined;
     const timing=deadline?.timing??eventCue?.timing??actions.find(a=>a.timing)?.timing;
     const when=literalTiming(timing);
-    const eventWhen=literalTiming(eventCue?.timing);
-    const candidates=eventWhen?.clock?events.filter(e=>{
-      const event=/^(\d{4}-\d{2}-\d{2})T(\d{2}:[0-5]\d)/.exec(e.start);
-      const timeMatches=eventWhen.at!==undefined?Date.parse(e.start)===eventWhen.at:event?.[1]===eventWhen.day&&event?.[2]===eventWhen.clock;
-      return !e.allDay&&timeMatches&&!!eventCue&&
-        (eventCue.kind==='interview'||eventCue.kind==='assessment')&&entityMatch(h.subject,e.title,eventCue.kind)!=='none';
-    }):[];
-    const existing=candidates.length===1&&eventCue&&(eventCue.kind==='interview'||eventCue.kind==='assessment')&&
+    const candidates=links[i]??[];
+    const existing=candidates.length===1&&links.filter(group=>group.some(event=>event.id===candidates[0]!.id)).length===1&&eventCue&&(eventCue.kind==='interview'||eventCue.kind==='assessment')&&
       entityMatch(h.subject,candidates[0]!.title,eventCue.kind)==='strong'?entries.get('event:'+candidates[0]!.id):undefined;
     if(existing){
       existing.sources=[...new Set([...existing.sources,'possibly related email: '+clean(h.subject)+' (verify)'])];

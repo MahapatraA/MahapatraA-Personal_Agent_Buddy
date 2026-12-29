@@ -35,4 +35,5 @@ it('requires strong reciprocal identity, including rounds and distinguishing num
  const item={events:[{id:'1',title:'Acme tech screen R2',start,end:'2031-01-03T10:00:00+05:30',allDay:false}],gmailDigest:{highlights:[{subject:'Acme technical interview round 2',actionCue:true,actions:[{kind:'interview',timing:'on 2031-01-03 at 09:00 AM'}]}]}} as unknown as Briefing;
  expect(priorityTimeline(item,now)).toHaveLength(1);
  expect(priorityTimeline({...item,events:[...item.events,{...item.events[0]!,id:'2'}]},now)).toHaveLength(3);
+ expect(priorityTimeline({...item,gmailDigest:{...item.gmailDigest!,highlights:[...item.gmailDigest!.highlights,...item.gmailDigest!.highlights]}},now)).toHaveLength(3);
 });
