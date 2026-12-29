@@ -61,7 +61,12 @@ class HandsFreeWakePolicyTest {
   @Test fun extendedDurationHasPowerSpecificLimits() {
     assertEquals(15 * 60_000L, HandsFreeWakePolicy.durationMs(15, false) ?: -1L)
     assertEquals(30 * 60_000L, HandsFreeWakePolicy.durationMs(30, false) ?: -1L)
-    assertNull(HandsFreeWakePolicy.durationMs(60, false))
+    assertEquals(480 * 60_000L, HandsFreeWakePolicy.durationMs(480, false) ?: -1L)
+    assertEquals(480 * 60_000L, HandsFreeWakePolicy.durationMs(480, true) ?: -1L)
+    assertNull(HandsFreeWakePolicy.durationMs(481, false))
+    assertEquals(57_600, HandsFreeWakePolicy.attemptBudget(480 * 60_000L))
+    assertFalse(HandsFreeWakePolicy.leaseValid(100, 200, 0, true, false))
+    assertFalse(HandsFreeWakePolicy.leaseValid(200, 200, 0, false, false))
     assertEquals(240 * 60_000L, HandsFreeWakePolicy.durationMs(240, true) ?: -1L)
     assertNull(HandsFreeWakePolicy.durationMs(241, true))
     assertNull(HandsFreeWakePolicy.durationMs(-1, true))

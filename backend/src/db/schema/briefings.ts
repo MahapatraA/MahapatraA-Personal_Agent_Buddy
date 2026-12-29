@@ -16,6 +16,7 @@ export const briefingPreferences = pgTable('briefing_preferences', {
   push: boolean('push').notNull(),
   includeGmail: boolean('include_gmail').notNull().default(true),
   includeGmailDigest: boolean('include_gmail_digest').notNull().default(false),
+  includeExtendedGmailDigest: boolean('include_extended_gmail_digest').notNull().default(false),
   includeJobs: boolean('include_jobs').notNull().default(false),
   includeCalendar: boolean('include_calendar').notNull().default(false),
   revision: uuid('revision').notNull().defaultRandom(),

@@ -1,0 +1,1 @@
+ALTER TABLE "briefing_preferences" ADD COLUMN "include_extended_gmail_digest" boolean DEFAULT false NOT NULL;

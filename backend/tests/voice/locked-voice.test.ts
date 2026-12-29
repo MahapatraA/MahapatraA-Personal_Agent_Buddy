@@ -77,9 +77,9 @@ describe('public voice capability', () => {
     f.service.revoke(f.token);
   });
   it('allows only explicitly selected duration and power combinations', () => {
-    for (const [minutes, chargingOnly] of [[15, false], [30, false], [60, true], [240, true]] as const)
+    for (const [minutes, chargingOnly] of [[15, false], [30, false], [60, false], [120, false], [240, false], [480, false], [60, true], [240, true], [480, true]] as const)
       expect(validVoiceLease({ autoRearm: true, minutes, chargingOnly })).toBe(true);
-    expect(validVoiceLease({ autoRearm: true, minutes: 240, chargingOnly: false })).toBe(false);
+    expect(validVoiceLease({ autoRearm: true, minutes: 481, chargingOnly: false })).toBe(false);
     expect(validVoiceLease({ autoRearm: false, minutes: 60, chargingOnly: true })).toBe(false);
     expect(validVoiceLease({ autoRearm: true, minutes: 0, chargingOnly: true })).toBe(false);
   });
@@ -127,6 +127,15 @@ describe('public voice capability', () => {
     await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 429 });
     expect(f.generate).not.toHaveBeenCalled();
     f.service.revoke(token);
+  });
+  it('expires an eight-hour lease without extending it during reset', async () => {
+    const f = fixture();
+    const {token,expiresInSeconds}=f.service.issue('owner','family',{autoRearm:true,minutes:480,chargingOnly:true});
+    expect(expiresInSeconds).toBe(28800);
+    f.advance(28799999);
+    await f.service.resetConversation(token);
+    f.advance(2);
+    await expect(f.service.answer(token,'Question')).rejects.toMatchObject({status:401});
   });
   it('enforces conversation turn limit separately from persistent quota', async () => {
     const f = fixture();

@@ -259,7 +259,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if (!foreground()) return;
       const finish = briefingAlarm.beginUpdate();
       try {
-        const updated = await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest);
+        const updated = await api.configureBriefing({ ...settings, time: [...times].sort()[0]!, times: [...times].sort(), voiceCall: !!settings.voiceCall && settings.push }, settings.enabled, settings.enabled && !!settings.includeGmailDigest, settings.enabled && !!settings.includeExtendedGmailDigest);
         // Disable immediately after a successful server update even if refresh/history fails.
         if (!updated.enabled) await briefingAlarm.clear(owner);
         finish();
@@ -271,7 +271,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       await refresh();
     });
     if (!settings.enabled) return persist();
-    Alert.alert('Enable daily briefing?', 'Buddy will read and store selected sources at ' + [...times].sort().join(', ') + ' (' + settings.timezone + ') each day: ' + [settings.includeGmail ? (settings.includeGmailDigest ? 'a local digest of up to 25 inbox messages (subjects and short snippets, with up to ten highlights)' : 'up to five Gmail headers') : '', settings.includeCalendar ? 'up to ten upcoming Calendar event titles and times' : '', settings.includeJobs ? 'up to five newly saved jobs from your discovery history' : ''].filter(Boolean).join(' and ') + '. Data is retained for 30 days. No full email bodies, event descriptions or AI provider disclosure. Local digest categories and action cues are keyword estimates. Optional notifications contain no private details. A voice invitation never reads private data aloud until you answer.', [
+    Alert.alert('Enable daily briefing?', 'Buddy will read and store selected sources at ' + [...times].sort().join(', ') + ' (' + settings.timezone + ') each day: ' + [settings.includeGmail ? (settings.includeGmailDigest ? 'a local digest of up to ' + (settings.includeExtendedGmailDigest ? '250' : '25') + ' inbox messages (subjects and short snippets, with up to ten highlights)' : 'up to five Gmail headers') : '', settings.includeCalendar ? 'up to ten upcoming Calendar event titles and times' : '', settings.includeJobs ? 'up to five newly saved jobs from your discovery history' : ''].filter(Boolean).join(' and ') + '. Data is retained for 30 days. No full email bodies, event descriptions or AI provider disclosure. Local digest categories and action cues are keyword estimates. Optional notifications contain no private details. A voice invitation never reads private data aloud until you answer.', [
       { text: 'Cancel', style: 'cancel' }, { text: 'Authorize', onPress: persist }
     ]);
   };
@@ -283,10 +283,13 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     <Text>Choose Gmail headers or an optional private inbox digest from the previous 24 hours, Calendar events in the next 24 hours, and recently saved job matches.</Text>
     {!available && <Text>Background jobs are unavailable.</Text>}
     <View style={styles.row}><Text>Enable briefing</Text><Switch accessibilityLabel="Enable daily briefing" value={settings.enabled} disabled={busy || (!available && !settings.enabled)} onValueChange={enabled => setSettings(s => ({ ...s, enabled }))} /></View>
-    <View style={styles.row}><Text>Include Gmail</Text><Switch accessibilityLabel="Include Gmail" value={settings.includeGmail} disabled={busy} onValueChange={includeGmail => setSettings(s => ({ ...s, includeGmail, includeGmailDigest: includeGmail && !!s.includeGmailDigest }))} /></View>
+    <View style={styles.row}><Text>Include Gmail</Text><Switch accessibilityLabel="Include Gmail" value={settings.includeGmail} disabled={busy} onValueChange={includeGmail => setSettings(s => ({ ...s, includeGmail, includeGmailDigest: includeGmail && !!s.includeGmailDigest, includeExtendedGmailDigest: includeGmail && !!s.includeExtendedGmailDigest }))} /></View>
     {settings.includeGmail && <>
-      <View style={styles.row}><Text>Intelligent Gmail digest (local)</Text><Switch accessibilityLabel="Include local Gmail digest" value={!!settings.includeGmailDigest} disabled={busy} onValueChange={includeGmailDigest => setSettings(s => ({ ...s, includeGmailDigest }))} /></View>
-      {settings.includeGmailDigest && <Text>Reviews up to 25 inbox messages, including read and unread mail. Saves category counts and short highlights without sharing email data with an AI provider.</Text>}
+      <View style={styles.row}><Text>Intelligent Gmail digest (local)</Text><Switch accessibilityLabel="Include local Gmail digest" value={!!settings.includeGmailDigest} disabled={busy} onValueChange={includeGmailDigest => setSettings(s => ({ ...s, includeGmailDigest, includeExtendedGmailDigest: includeGmailDigest && !!s.includeExtendedGmailDigest }))} /></View>
+      {settings.includeGmailDigest && <>
+        <View style={styles.row}><Text>Expanded inbox coverage</Text><Switch accessibilityLabel="Review up to 250 messages" value={!!settings.includeExtendedGmailDigest} disabled={busy} onValueChange={includeExtendedGmailDigest => setSettings(s => ({ ...s, includeExtendedGmailDigest }))} /></View>
+        <Text>Reviews up to {settings.includeExtendedGmailDigest ? 250 : 25} inbox messages, including read and unread mail. Saves category counts and up to ten short highlights without sharing email data with an AI provider. Larger inboxes or timeouts may produce a partial digest.</Text>
+      </>}
     </>}
     <View style={styles.row}><Text>Include Calendar</Text><Switch accessibilityLabel="Include Calendar" value={settings.includeCalendar} disabled={busy} onValueChange={includeCalendar => setSettings(s => ({ ...s, includeCalendar }))} /></View>
     <View style={styles.row}><Text>Include recently saved jobs</Text><Switch accessibilityLabel="Include saved jobs" value={!!settings.includeJobs} disabled={busy} onValueChange={includeJobs => setSettings(s => ({ ...s, includeJobs }))} /></View>

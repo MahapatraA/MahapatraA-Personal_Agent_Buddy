@@ -130,3 +130,24 @@ describe('R3 consolidated historical inbox scan', () => {
     expect(JSON.stringify(b)).not.toContain('Interview invitation');
   });
 });
+
+
+it('carries a typed Gmail interview cue into a standalone alarm draft, requiring explicit time, same binding and approval', async () => {
+  const previous = turn('Show my interview emails', 'gmail', {toolContext: makeResult()});
+  const request = 'Remind me about that interview';
+  const draft = planWithContext(request,[previous],now);
+  expect(draft).toMatchObject({kind:'clarify',content:expect.stringContaining('When should the alarm ring')});
+  const completed = planWithContext('In 20 minutes',[previous,turn(request,planMarker(draft))],now);
+  expect(completed).toMatchObject({kind:'single',command:{kind:'reminder',sourceBinding:bindingId,deviceAlarm:{title:'Check interview',when:'in 20 minutes'}}});
+  expect(planWithContext(request,[],now).kind).toBe('clarify');
+  if (completed.kind !== 'single' || completed.command.kind !== 'reminder') throw Error('Expected reminder');
+  const propose=vi.fn().mockResolvedValue(undefined), currentBinding=vi.fn().mockResolvedValue(bindingId);
+  const router=new CommandRouter({now:()=>now,gmail:{status:vi.fn(),currentBinding},approvals:{propose}});
+  const run={id:'run',allowActions:false,deviceTimezone:'Asia/Kolkata'};
+  expect(await router.execute(completed.command,'owner',undefined,run)).toContain('Enable action proposals');
+  currentBinding.mockResolvedValueOnce('changed');
+  expect(await router.execute(completed.command,'owner',undefined,{...run,allowActions:true})).toContain('connection changed');
+  expect(propose).not.toHaveBeenCalled();
+  expect(await router.execute(completed.command,'owner',undefined,{...run,allowActions:true})).toContain('No alarm was scheduled yet');
+  expect(propose).toHaveBeenCalledOnce();
+});

@@ -50,3 +50,42 @@ export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'a
   }
   return sections.join(' ').slice(0,3900);
 }
+
+/** Read-only questions against the already accepted snapshot. Never infer that
+ * an omitted highlight means no matching mail in the actual inbox. */
+export function briefingEmailFollowup(item: Briefing, question: string): string | null {
+  const q = question.toLowerCase().trim().replace(/^(?:hey )?buddy[, :]+/, '').replace(/[.!?]+$/, '');
+  const remaining = /^(?:read|tell me about|show) (?:the )?(?:remaining|other|next) (?:email|gmail) highlights$/.test(q);
+  const numbered = /^(?:read|tell me about|show) (?:the )?(?:email|gmail) highlight (10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)$/.exec(q);
+  const topic = /^(?:any|are there any|do i have any|which|show me|tell me about) (?:my )?(interview|assessment|job offer|career|actionable) emails?(?: today| in (?:my|the) briefing)?$/.exec(q);
+  const action = /^(?:which emails (?:need|require) (?:a reply|action|a response)|what emails need (?:a reply|action)|what emails should i reply to)$/.test(q);
+  if (!remaining && !numbered && !topic && !action) return null;
+  if (!item.gmailDigest || item.sourceStatus !== 'available')
+    return 'This saved briefing has no available Gmail digest. Ask for a fresh inbox digest after unlocking or open Gmail.';
+  const d = item.gmailDigest;
+  const highlights = d.highlights;
+  const words = ['one','two','three','four','five','six','seven','eight','nine','ten'];
+  let selected = highlights;
+  if (remaining) selected = highlights.slice(5);
+  else if (numbered) {
+    const index = /^\d+$/.test(numbered[1]) ? Number(numbered[1]) - 1 : words.indexOf(numbered[1]);
+    selected = highlights.slice(index, index + 1);
+  } else if (action) selected = highlights.filter(h => h.actionCue);
+  else if (topic) {
+    const kind = topic[1];
+    selected = highlights.filter(h => {
+      if (kind === 'career') return h.category === 'career';
+      if (kind === 'actionable') return h.actionCue;
+      if (kind === 'job offer') return h.category === 'career' && /\b(?:job offer|offer letter|employment offer)\b/i.test(h.subject + ' ' + h.excerpt);
+      return h.category !== 'security' && (h.actions?.some(a => a.kind === kind) || new RegExp('\\b' + kind + 's?\\b', 'i').test(h.subject + ' ' + h.excerpt));
+    });
+  }
+  const spoken = selected.slice(0, 5).map(h => {
+    const timing = h.actions?.find(a => a.timing)?.timing;
+    return (h.actionCue ? 'Possible action: ' : '') + clean(h.subject) + '. ' + clean(h.excerpt, 220) +
+      (timing ? ' Email mentions ' + clean(timing) + '. Verify in Gmail.' : '');
+  });
+  return ['From the saved briefing, ' + d.scanned + ' messages were reviewed.',
+    ...(spoken.length ? spoken : ['No matching saved highlight.']),
+    'These are saved highlights, not a fresh inbox search. Other messages may match. Check Gmail before acting.'].join(' ').slice(0, 3900);
+}
