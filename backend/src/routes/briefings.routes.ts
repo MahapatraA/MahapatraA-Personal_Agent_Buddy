@@ -16,12 +16,14 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
     rateLimit({ max: 30, windowMs: 60000, key: req => req.user!.id }));
   router.get('/settings', async (req, res) => res.json({ available: enabled(), ...await repository.settings(userId(req)) }));
   router.put('/settings', async (req, res) => {
-    const { consent, digestConsent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+    const { consent, digestConsent, extendedDigestConsent, ...settings } = parse(z.strictObject({ enabled: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
       times: z.array(z.string().refine(validTime)).min(1).max(MAX_BRIEFING_TIMES).refine(v => new Set(v).size === v.length).optional(), voiceCall: z.boolean().optional(),
-      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), includeJobs: z.boolean().optional(), includeGmailDigest: z.boolean().optional(), consent: z.boolean(), digestConsent: z.boolean().optional() }), req.body);
+      timezone: z.string().max(64).refine(validTimezone), push: z.boolean(), includeGmail: z.boolean().optional().default(true), includeCalendar: z.boolean().optional().default(false), includeJobs: z.boolean().optional(), includeGmailDigest: z.boolean().optional(), includeExtendedGmailDigest: z.boolean().optional(), extendedDigestConsent: z.boolean().optional(), consent: z.boolean(), digestConsent: z.boolean().optional() }), req.body);
     if (settings.voiceCall && !settings.push) throw new HttpError(400, 'Voice briefing invitations require push notifications.');
     if (settings.includeGmailDigest && !settings.includeGmail) throw new HttpError(400, 'Select Gmail to enable its digest.');
+    if (settings.includeExtendedGmailDigest && (!settings.includeGmail || !settings.includeGmailDigest)) throw new HttpError(400, 'Select the Gmail digest before enabling expanded coverage.');
     if (settings.enabled) {
+      if (settings.includeExtendedGmailDigest && extendedDigestConsent !== true) throw new HttpError(400, 'Explicit expanded daily Gmail digest consent is required.');
       if (settings.includeGmailDigest && digestConsent !== true) throw new HttpError(400, 'Explicit daily Gmail digest consent is required.');
       if (!consent) throw new HttpError(400, 'Explicit briefing consent is required.');
       if (!enabled()) throw new HttpError(503, 'Background jobs are disabled.');

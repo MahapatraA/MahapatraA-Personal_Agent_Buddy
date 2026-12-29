@@ -151,6 +151,19 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
       return { plan: result?.next ? single({ kind: 'gmail', continuation: result }) :
         clarify('No resumable Gmail search in the latest result. Start a new inbox search. No email was accessed.') };
     }
+    const alarmReference = /^(?:remind me (?:about|to check)|set (?:an? )?alarm for) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
+    if (alarmReference) {
+      const kind = alarmReference[2].toLowerCase() === 'interview' ? 'interview' : 'assessment';
+      const matches = result?.events.flatMap(event => event.filter(cue => cue.kind === kind)) ?? [];
+      const index = alarmReference[1] ? ['first','second','third','fourth','fifth'].indexOf(alarmReference[1].toLowerCase()) : 0;
+      if (!result || index >= matches.length || (!alarmReference[1] && matches.length !== 1))
+        return { plan: clarify('Show the relevant email in a fresh digest first, and identify the interview or assessment unambiguously. Nothing was scheduled.') };
+      const title = kind === 'interview' ? 'Check interview' : 'Check assessment';
+      const step = stepReminderDraft('Remind me to ' + title + text.slice(alarmReference[0].length), undefined, now);
+      if (step?.kind === 'collect') return { plan: clarify(step.reply), reminderDraft: step.draft, sourceBinding: result.bindingId };
+      if (step?.kind === 'ready') return { plan: single({kind:'reminder', request:text, sourceBinding: result.bindingId, deviceAlarm: {title: step.title, when: step.when, dayEnteredAt: step.dayEnteredAt}}) };
+      return { plan: clarify('Give an explicit future alarm time, for example “Remind me about that interview in 20 minutes”. Nothing was scheduled.') };
+    }
     const reference = /^(?:schedule|add|create|book) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
     if (reference) {
       const kind = reference[2].toLowerCase() === 'interview' ? 'interview' : 'assessment';
@@ -182,9 +195,12 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
   // fields carry forward; a different explicit tool or mixed task clears it.
   if (direct.kind !== 'batch' && !(direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'))) {
     const candidate = stepReminderDraft(message, reminderDraft, now);
-    if (candidate?.kind === 'collect') return { plan: clarify(candidate.reply), reminderDraft: candidate.draft };
+    // Only a continuation of that same draft retains the Gmail binding; a new
+    // explicit reminder is independent, with its own user-authored title.
+    const reminderBinding = reminderDraft && !/^(?:remind me|(?:set|create|schedule) (?:an? )?(?:buddy |device |ringing )?(?:alarm|reminder))\b/i.test(text) ? sourceBinding : undefined;
+    if (candidate?.kind === 'collect') return { plan: clarify(candidate.reply), reminderDraft: candidate.draft, ...(reminderBinding ? { sourceBinding: reminderBinding } : {}) };
     if (candidate?.kind === 'cancel') return { plan: clarify(candidate.reply) };
-    if (candidate?.kind === 'ready') return { plan: single({ kind: 'reminder', request: text, deviceAlarm: { title: candidate.title, when: candidate.when, dayEnteredAt: candidate.dayEnteredAt } }) };
+    if (candidate?.kind === 'ready') return { plan: single({ kind: 'reminder', request: text, ...(reminderBinding ? { sourceBinding: reminderBinding } : {}), deviceAlarm: { title: candidate.title, when: candidate.when, dayEnteredAt: candidate.dayEnteredAt } }) };
   }
   if (/^(?:(?:i want to )?(?:schedule|create|add|book|arrange|set up)|i (?:have|want to))\b/i.test(text)) sourceBinding = undefined;
   const separateTasks = direct.kind === 'batch' || (direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'));
@@ -230,7 +246,7 @@ export function planWithContext(message: string, turns: ContextTurn[], now: Date
     prior = plan.kind === 'single' && planMarker(plan) === turn.localCommand ? plan.command : null;
     draft = planMarker(plan) === turn.localCommand ? step.draft : undefined;
     reminderDraft = planMarker(plan) === turn.localCommand ? step.reminderDraft : undefined;
-    sourceBinding = draft ? step.sourceBinding : undefined;
+    sourceBinding = draft || reminderDraft ? step.sourceBinding : undefined;
     result = turn.localCommand === 'gmail' ? turn.toolContext ?? undefined : undefined;
     // Older explicit named drafts used a Calendar marker. Only reconstruct a
     // matching legacy draft that would have requested details before F3.

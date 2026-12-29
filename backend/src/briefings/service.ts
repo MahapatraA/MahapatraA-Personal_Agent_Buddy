@@ -23,8 +23,8 @@ export class BriefingService {
     if (settings.includeGmail) {
       try {
         if (settings.includeGmailDigest) {
-          const summary = await this.digest.summarize(job.userId, { from: new Date(job.scheduledAt.getTime() - 86400000), to: job.scheduledAt },
-            AbortSignal.timeout(25000), async () => !!await this.repository.active(job));
+          const summary = await this.digest.summarize(job.userId, { from: new Date(job.scheduledAt.getTime() - 86400000), to: job.scheduledAt, ...(settings.includeExtendedGmailDigest ? { aggregate: true as const } : {}) },
+            AbortSignal.timeout(settings.includeExtendedGmailDigest ? 36_000 : 25_000), async () => !!await this.repository.active(job));
           const { next: _next, bindingId: _binding, ...publicSummary } = summary;
           data.gmailDigest = publicSummary;
           data.sourceStatus = 'available';

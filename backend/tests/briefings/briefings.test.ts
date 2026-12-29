@@ -79,6 +79,21 @@ describe('briefing scheduling', () => {
     expect(await service.run(job)).toBe('failed');
     expect(digest.summarize).toHaveBeenCalledOnce();
   });
+  it('expands scheduled coverage only with the saved separate opt-in, never stores a page cursor or binding', async () => {
+    const repo = new BriefingRepository();
+    vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: false,
+      includeGmail: true, includeGmailDigest: true, includeExtendedGmailDigest: true, includeCalendar: false });
+    const store = vi.spyOn(repo, 'store').mockResolvedValue(true);
+    const summary = { from: new Date(+now-86400000).toISOString(), to: now.toISOString(), scanned: 60, complete: true,
+      counts: { career: 12, action: 3, security: 0, finance: 0, updates: 0, other: 45 }, highlights: [],
+      bindingId: 'private', next: {pageToken: 'private-page', skip: 0} };
+    const digest = { summarize: vi.fn().mockResolvedValue(summary) };
+    expect(await new BriefingService(repo, {search: vi.fn()}, {sendUpdate: vi.fn()}, () => now, {list: vi.fn()}, digest).run(job)).toBe('completed');
+    expect(digest.summarize).toHaveBeenCalledWith(userId, {from: new Date(+now-86400000), to: now, aggregate: true}, expect.any(AbortSignal), expect.any(Function));
+    expect(store.mock.calls[0][2].gmailDigest?.scanned).toBe(60);
+    expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('bindingId');
+    expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('next');
+  });
   it('stores late history without sending an expired scheduled notification', async () => {
     const repo = new BriefingRepository();
     vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true, voiceCall: true,
@@ -121,6 +136,11 @@ describe('briefing scheduling', () => {
     expect(configure).toHaveBeenLastCalledWith(userId, { ...settings, includeGmailDigest: true });
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,times:['08:00','08:00']})).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,voiceCall:true})).status).toBe(400);
+    const expanded = {...settings, includeGmailDigest: true, includeExtendedGmailDigest: true};
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...expanded,consent:true,digestConsent:true})).status).toBe(400);
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...expanded,includeGmailDigest:false,consent:true,extendedDigestConsent:true})).status).toBe(400);
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...expanded,consent:true,digestConsent:true,extendedDigestConsent:true})).status).toBe(200);
+    expect(configure).toHaveBeenLastCalledWith(userId,expanded);
     const multi = {...settings,push:true,voiceCall:true,times:['08:00','18:00'],includeJobs:true};
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...multi,consent:true})).status).toBe(200);
     expect(configure).toHaveBeenLastCalledWith(userId,multi);

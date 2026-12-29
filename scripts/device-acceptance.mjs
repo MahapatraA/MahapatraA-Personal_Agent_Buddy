@@ -27,7 +27,7 @@ export const CASES = [
   ['13', 'voice', 'In-chat wake, unrelated speech and navigation cancellation'],
   ['14', 'lockedVoice', 'Basic wake-only locked alert, then unlock-first fallback'],
   ['15', 'lockedVoice', 'Single-utterance wake-prefixed public question plus standalone wake; no-prefix ignored'],
-  ['16', 'lockedVoice', 'Screen-off/charging, battery mode, repeated turns, rearm, timeout and Stop'],
+  ['16', 'lockedVoice', 'Screen-off/charging, explicitly armed eight-hour overnight session, battery mode, repeated turns, rearm, timeout and Stop'],
   ['17', 'lockedVoice', 'Permission revocation, session expiry, sign-out, reboot, unplug and no unintended rearm'],
   ['18', 'lockedCalls', 'Exact saved contact, spoken confirmation and native outgoing call while locked'],
   ['19', 'lockedCalls', 'Cancel, expired confirmation, ambiguous contacts, unknown name, unsafe dialing rejected without actual emergency call'],
@@ -41,8 +41,8 @@ export const CASES = [
   ['27', 'lockedVoice+calendar', 'Locked single-utterance Calendar preview and voice confirmation; actual local alarm; denial/cancel causes no write'],
   ['28', 'lockedVoice+web', 'Locked single-utterance web search, scoped sources and disabled-tool rejection'],
   ['29', 'lockedVoice', 'Locked standalone alarms without Calendar: draft, exact confirmation, ringing after network loss, snooze/dismiss, cancel and permission denial'],
-  ['30', 'gmail', 'Historical range longer than one year and consolidated inbox scan over 25 messages, accurate partial continuation and account binding'],
-  ['31', 'briefing', 'Same answered briefing conversation: private local topics, optional AI, optional memory and reviewed Calendar/standalone alarm proposals; resume speaking after approval'],
+  ['30', 'gmail', 'Historical range longer than one year, consolidated recent/history scans over 25 messages, 60-message extended scheduled digest with separate consent, partial continuation and account binding'],
+  ['31', 'briefing', 'Same answered briefing conversation: private local topics, numbered/remaining email and action highlights, optional AI, optional memory and reviewed Calendar/standalone alarm proposals; resume speaking after approval'],
   ['32', 'lockedVoice', 'Repeated native mic interruption and bounded recovery within original consent; no replayed action or unexpected rearm after disarm'], 
 ];
 const sha40 = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);

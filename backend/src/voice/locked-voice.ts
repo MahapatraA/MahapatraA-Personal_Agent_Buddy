@@ -24,7 +24,7 @@ const defaultOptions: VoiceLeaseOptions = { autoRearm: false, minutes: 15, charg
 export function validVoiceLease(options: VoiceLeaseOptions): boolean {
   if (options.tools && !validLockedTools(options.tools)) return false;
   return options.autoRearm
-    ? (options.chargingOnly ? [15, 60, 240] : [15, 30]).includes(options.minutes)
+    ? (options.chargingOnly ? [15, 60, 240, 480] : [15, 30, 60, 120, 240, 480]).includes(options.minutes)
     : options.minutes === 15;
 }
 interface Lease {

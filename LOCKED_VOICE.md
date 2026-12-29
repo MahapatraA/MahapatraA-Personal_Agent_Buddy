@@ -24,7 +24,7 @@ recommended; a compatible Android on-device speech recognizer is the fallback.
 
 Default public voice is a single opt-in, in-memory 15-minute session with
 at most 12 accepted questions. With automatic rearming enabled, choose 15
-or 30 minutes on battery/charger, or 15, 60 or 240 minutes charging-only.
+or 30, 60, 120, 240 or 480 minutes on battery/charger, or 15, 60, 240 or 480 minutes charging-only. Eight-hour sessions are explicitly armed, never silently renewed, and can consume significant battery. Physical overnight validation is required.
 A conversation ending normally, two missed utterances, or its 12-question
 limit triggers a scoped server context reset, then local wake listening
 resumes without opening the screen. A separate total server-question budget of
