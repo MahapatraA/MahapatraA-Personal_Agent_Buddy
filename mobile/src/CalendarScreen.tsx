@@ -34,11 +34,21 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
   const [preview, setPreview] = useState<{ event: CalendarPreview; requestId: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const lock = useRef(false);
+  const focused = useRef(false);
+  const queued = useRef(false);
+  const refreshLatest = useRef<() => void>(() => {});
+  const clearEvents = () => { setItems([]); setNext(null); setWindow(null); setPreview(null); };
   const action = async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
-    try { await work(); } catch (e) { setError(e instanceof ApiError || e instanceof Error ? e.message : 'Unable to manage Calendar.'); }
-    finally { lock.current = false; setBusy(false); }
+    try { await work(); } catch (e) {
+      if (e instanceof ApiError && [401, 409, 503].includes(e.status)) clearEvents();
+      setError(e instanceof ApiError && e.status === 409 ? 'Calendar access or the request could not be confirmed. Refresh, review Google Calendar, and reconnect if needed.' : e instanceof Error ? e.message : 'Unable to manage Calendar.');
+    }
+    finally {
+      lock.current = false; setBusy(false);
+      if (queued.current && focused.current && AppState.currentState === 'active' && isCurrentOwner()) { queued.current = false; refreshLatest.current(); }
+    }
   };
   const load = async (more = false) => {
     const current = more && window ? window : { from: new Date().toISOString(), to: new Date(Date.now() + 7 * 86400000).toISOString() };
@@ -47,24 +57,25 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
     setItems(old => more ? [...old, ...page.items.filter(item => !old.some(o => o.id === item.id))] : page.items);
   };
   const refresh = async () => {
+    setStatus(null); clearEvents();
     setAlarms(await eventAlarm.status(owner).catch(() => null));
     const value = await api.calendarStatus(); setStatus(value);
-    setItems([]); setNext(null); setWindow(null);
-    if (value.connected) await load();
+    if (value.configured && value.connected) await load();
   };
+  refreshLatest.current = () => { if (!isCurrentOwner()) return; if (lock.current) queued.current = true; else void action(refresh); };
   useFocusEffect(useCallback(() => {
-    void action(refresh);
-    let focused = true;
+    focused.current = true; refreshLatest.current();
     const sub = AppState.addEventListener('change', state => {
-      if (state === 'active' && isCurrentOwner()) void eventAlarm.status(owner).then(value => {
-        if (focused && isCurrentOwner()) setAlarms(value);
-      }).catch(() => undefined);
+      if (state === 'active' && focused.current) refreshLatest.current();
     });
-    return () => { focused = false; sub.remove(); };
+    return () => { focused.current = false; queued.current = false; sub.remove(); };
   }, [api, owner]));
   const disconnect = () => Alert.alert('Disconnect Calendar?', 'This removes the stored Calendar token, cancels Buddy Calendar alarms on this device and disables Calendar in future briefings. Existing briefing history can be deleted separately.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void action(async () => {
-      const result = await api.calendarDisconnect(); await eventAlarm.clear(owner); setPreview(null); await refresh();
+      const result = await api.calendarDisconnect(); setStatus(null); clearEvents(); setProof('');
+      const cleared = await eventAlarm.clear(owner).then(() => true, () => false);
+      await refresh();
+      if (!cleared) setNotice('Calendar disconnected. Local alarm removal could not be confirmed; check Buddy alarm settings.');
       if (!result.revoked) setError('Disconnected locally. Revoke access in Google Account settings.');
     }) }
   ]);

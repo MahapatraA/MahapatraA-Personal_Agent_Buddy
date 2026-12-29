@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, FlatList, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, AppState, FlatList, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Button, Text, TextInput, Notice, Busy, PageScroll } from './ui';
 import { palette } from './ux';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,22 +22,42 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const focused = useRef(false);
+  const queued = useRef(false);
+  const refreshLatest = useRef<() => void>(() => {});
+  const clearMailbox = () => { setEnabled(false); setHasSearched(false); setMessages([]); setSelected(null); setNext(null); clearIntelligence(); };
   const perform = async (fn: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
     try { await fn(); }
-    catch (e) { setError(e instanceof ApiError ? e.message : 'Could not complete this action. Try again.'); }
-    finally { lock.current = false; setBusy(false); }
+    catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 409 || e.status === 503)) clearMailbox();
+      setError(e instanceof ApiError && e.status === 409 ? 'Gmail access could not be confirmed. Refresh, or disconnect and reconnect the intended Google account.' : e instanceof ApiError ? e.message : 'Could not complete this action. Try again.');
+    }
+    finally {
+      lock.current = false; setBusy(false);
+      if (queued.current && focused.current && AppState.currentState === 'active') { queued.current = false; refreshLatest.current(); }
+    }
   };
   const refresh = async () => {
+    setStatus(null); clearMailbox();
     const current = await api.googleStatus();
     setStatus(current);
-    setEnabled(false);
-    clearIntelligence();
-    if (!current.connected) { setHasSearched(false); setMessages([]); setSelected(null); setNext(null); }
-    else setEnabled((await api.emailIntelligenceStatus()).enabled);
+    if (current.configured && current.connected) setEnabled((await api.emailIntelligenceStatus()).enabled);
   };
-  useFocusEffect(useCallback(() => { void perform(refresh); }, [api]));
+  refreshLatest.current = () => { if (lock.current) queued.current = true; else void perform(refresh); };
+  useFocusEffect(useCallback(() => {
+    focused.current = true; refreshLatest.current();
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active' && focused.current) refreshLatest.current(); });
+    return () => { focused.current = false; queued.current = false; subscription.remove(); };
+  }, [api]));
+  const disconnect = () => Alert.alert('Disconnect Google?', 'Buddy will remove its stored Gmail token and request Google revocation when available. Future Gmail briefings are disabled.', [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void perform(async () => {
+      const result = await api.googleDisconnect(); setStatus(null); clearMailbox(); setProof('');
+      await refresh();
+      if (!result.revoked) setError('Disconnected locally. Revoke access in your Google Account settings.');
+    }) }
+  ]);
   const search = (more = false) => perform(async () => {
     const q = more ? searched : query.trim();
     const page = await api.gmailSearch(q, more ? next ?? undefined : undefined);
@@ -53,7 +73,7 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
   </>;
   const connection = <>
     {!status ? (!busy && !error ? <Text>Connection status unavailable. Refresh to retry.</Text> : null) :
-      !status.configured ? <Text>Google OAuth is not configured on the backend.</Text> :
+      !status.configured ? <><Text>Google OAuth is not configured on the backend.</Text><Button tone="danger" title="Remove stored Gmail connection" disabled={busy} onPress={disconnect} /></> :
       !status.connected ? <>
         <Button tone="primary" title="Connect Google" disabled={busy} onPress={() => void perform(async () => { setProof(''); await Linking.openURL(await api.googleStart()); })} />
         <Text>After granting read-only access in your browser, paste the one-time code shown on the callback page.</Text>
@@ -62,13 +82,8 @@ export default function GmailScreen({ api }: { api: BuddyApi }) {
           const code = proof.trim(); setProof(''); await api.googleComplete(code); await refresh();
         })} />
       </> : <>
-        <Text style={styles.muted}>{status.email}</Text>
-        <Button tone="danger" title="Disconnect Google" disabled={busy} onPress={() => Alert.alert('Disconnect Google?', 'Buddy will delete its stored token and request Google revocation.', [
-          { text: 'Cancel', style: 'cancel' }, { text: 'Disconnect', style: 'destructive', onPress: () => void perform(async () => {
-            const result = await api.googleDisconnect(); setStatus(null); setHasSearched(false); setMessages([]); setSelected(null); setNext(null); clearIntelligence(); await refresh();
-            if (!result.revoked) setError('Disconnected locally. Revoke access in your Google Account settings.');
-          }) }
-        ])} />
+        <Text style={styles.muted}>Stored connection: {status.email}. Access is checked when Gmail is used.</Text>
+        <Button tone="danger" title="Disconnect Google" disabled={busy} onPress={disconnect} />
       </>}
   </>;
   const searchControls = <>

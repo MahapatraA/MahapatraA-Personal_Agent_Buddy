@@ -77,7 +77,6 @@ export class GoogleService {
     return result;
   }
   async disconnect(userId: string) {
-    const cfg = this.configuration(), client = this.clientFactory(cfg);
     return this.database().transaction(async tx => {
       await lockUser(tx, userId);
       await tx.delete(googleOAuthAttempts).where(eq(googleOAuthAttempts.userId, userId));
@@ -85,7 +84,7 @@ export class GoogleService {
       const [connection] = await tx.delete(googleConnections).where(eq(googleConnections.userId, userId)).returning();
       if (!connection) return { disconnected: true, revoked: true };
       let revoked = false;
-      try { revoked = await client.revoke(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh'))); } catch { /* local disconnect still succeeds */ }
+      try { const cfg = this.configuration(); revoked = await this.clientFactory(cfg).revoke(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh'))); } catch { /* local disconnect still succeeds even when OAuth config is missing */ }
       return { disconnected: true, revoked };
     });
   }

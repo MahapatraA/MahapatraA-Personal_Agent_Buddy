@@ -9,3 +9,14 @@ const store: TokenStore = {
 export function createApi(onExpired: () => void) {
   return new BuddyApi(validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__), store, onExpired);
 }
+
+const preferencesKey = 'buddy.preferences.v1';
+export const preferenceStorage = {
+  read: () => SecureStore.getItemAsync(preferencesKey),
+  write: (value: string) => SecureStore.setItemAsync(preferencesKey, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
+  clear: () => SecureStore.deleteItemAsync(preferencesKey)
+};
+export function preferenceOrigin() {
+  try { return validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__); }
+  catch { return ''; }
+}

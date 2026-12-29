@@ -5,7 +5,8 @@ import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
 import { ApiError, type Account, type BuddyApi, type ChatInput, type Conversation, type Message } from './api';
-import { createApi } from './session';
+import { createApi, preferenceStorage, preferenceOrigin } from './session';
+import { PreferencesController, defaultPreferences, type ChatPreferences, type PreferenceState } from './preferences';
 import GmailScreen from './GmailScreen';
 import { PushManager } from './push-manager';
 import { pushNative, createPushStorage } from './native-push';
@@ -179,11 +180,15 @@ function Tools({ navigation }: NativeStackScreenProps<Routes, 'Tools'>) {
   </PageScroll>;
 }
 
-function Settings({ user, logout, navigation }: { user: Account; logout: () => Promise<void> } & NativeStackScreenProps<Routes, 'Settings'>) {
+function Settings({ user, logout, navigation, preferences, update }: { user: Account; logout: () => Promise<void>; preferences: PreferenceState; update: (patch: Partial<ChatPreferences>) => void } & NativeStackScreenProps<Routes, 'Settings'>) {
   return <PageScroll>
     <Text style={styles.subheading} accessibilityRole="header">Account</Text>
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
+    <Text>Saved on this device until sign-out. Applies to new chat messages, not unattended voice or existing approvals.</Text>
+    <Notice text={preferences.error} /><Busy visible={preferences.busy} label="Saving preferences…" />
+    <View style={styles.row}><Text style={{ flex: 1 }}>Use saved memories</Text><Switch accessibilityLabel="Use saved memories" value={preferences.prefs.useMemory} disabled={preferences.busy} onValueChange={value => update({ useMemory: value })} /></View>
+    <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (approval required)</Text><Switch accessibilityLabel="Allow action proposals" value={preferences.prefs.allowActions} disabled={preferences.busy} onValueChange={value => update({ allowActions: value })} /></View>
     <NavRow title="Hands-free assistant" detail="Optional system shortcut and charging mode" onPress={() => navigation.navigate('HandsFree')} />
     {Platform.OS === 'android' && <NavRow title="Incoming call voice control" detail="Answer or decline with a local voice command (activation pending)" onPress={() => navigation.navigate('IncomingCallControl')} />}
     {Platform.OS === 'android' && <NavRow title="Caller management rules" detail="Choose quiet hours, priority labels and voice alerts" onPress={() => navigation.navigate('CallerRules')} />}
@@ -199,7 +204,7 @@ function Settings({ user, logout, navigation }: { user: Account; logout: () => P
   </PageScroll>;
 }
 
-function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; prefs: { useMemory: boolean; allowActions: boolean }; setPrefs: (prefs: { useMemory: boolean; allowActions: boolean }) => void } & NativeStackScreenProps<Routes, 'Chat'>) {
+function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }: { api: BuddyApi; prefs: ChatPreferences; prefsBusy: boolean; prefsError: string; setPrefs: (prefs: Partial<ChatPreferences>) => void } & NativeStackScreenProps<Routes, 'Chat'>) {
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
@@ -221,14 +226,14 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   const [next, setNext] = useState<number | null>(null);
   const [draft, setDraft] = useState(route.params.initialDraft ?? '');
   const { allowActions, useMemory } = prefs;
-  const setAllowActions = (value: boolean) => setPrefs({ ...prefs, allowActions: value });
-  const setUseMemory = (value: boolean) => setPrefs({ ...prefs, useMemory: value });
+  const setAllowActions = (value: boolean) => setPrefs({ allowActions: value });
+  const setUseMemory = (value: boolean) => setPrefs({ useMemory: value });
   const [pending, setPending] = useState<ChatInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
   const [voiceInfo, setVoiceInfo] = useState<VoiceCapabilities | null>(null);
-  const [voiceLanguage, setVoiceLanguageChoice] = useState<'device' | 'en-IN' | 'en-US' | 'en-GB'>('device');
+  const voiceLanguage = prefs.voiceLanguage;
   const voiceLaunch = useRef(0);
   const [voiceLaunchNotice, setVoiceLaunchNotice] = useState('');
   useEffect(() => {
@@ -385,7 +390,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
   const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
-    if (lock.current || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
+    if (lock.current || (!pending && prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
@@ -512,14 +517,14 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
     setConnections([]);
     void Promise.allSettled([api.googleStatus(), api.calendarStatus(), api.discoveryStatus(), api.briefingSettings(), api.notificationStatus()] as const).then(([g, c, j, b, n]) => {
       if (!active) return;
-      const connection = (r: typeof g | typeof c) => r.status === 'rejected' ? 'Unavailable' : !r.value.configured ? 'Not configured' : r.value.connected ? 'Connected' : 'Not connected';
+      const connection = (r: typeof g | typeof c) => r.status === 'rejected' ? 'Unavailable' : !r.value.configured ? 'Not configured' : r.value.connected ? 'Connection saved' : 'Not connected';
       setConnections([connection(g), connection(c), j.status === 'fulfilled' ? (j.value.configured ? 'Available' : 'Not configured') : 'Unavailable',
         b.status === 'fulfilled' ? (!b.value.available ? 'Unavailable' : b.value.enabled ? 'Scheduled' : 'Not scheduled') : 'Unavailable',
         n.status === 'fulfilled' ? (n.value.enabled ? 'Backend enabled' : 'Not configured') : 'Unavailable']);
     });
     return () => { active = false; };
   }, [api, panel]);
-  const openPanel = (value: 'options' | 'voice' | 'tools') => { voiceLaunch.current++; setVoiceLaunchNotice(''); Keyboard.dismiss(); if (value === 'voice') setVoiceLanguage(voiceLanguage); setPanel(value); };
+  const openPanel = (value: 'options' | 'voice' | 'tools') => { voiceLaunch.current++; setVoiceLaunchNotice(''); Keyboard.dismiss(); setPanel(value); };
   const openTool = (screen: 'Gmail' | 'Calendar' | 'JobDiscovery' | 'Briefings' | 'Notifications' | 'Approvals' | 'JobMonitoring' | 'Applications' | 'Tools') => {
     charging.stop(); wake.stop(); conversation.end(); Keyboard.dismiss(); setPanel(null); navigation.navigate(screen);
   };
@@ -609,10 +614,10 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           <Button title="Voice" disabled={busy} onPress={() => openPanel('voice')} />
           <Button title="Options" disabled={busy} onPress={() => openPanel('options')} />
         </View>}
-        <Text style={styles.consent} accessibilityLiveRegion="polite">{consentSummary(pending ? !!pending.useMemory : conversationActive ? false : useMemory, pending ? !!pending.allowActions : conversationActive ? conversationState.allowActions : allowActions)}</Text>
+        <Text style={styles.consent} accessibilityLiveRegion="polite">{prefsBusy ? "Saving preferences… · " : ""}{consentSummary(pending ? !!pending.useMemory : conversationActive ? false : useMemory, pending ? !!pending.allowActions : conversationActive ? conversationState.allowActions : allowActions)}</Text>
         {!conversationActive && !wakeActive && <View style={styles.composerRow}>
           <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={value => { voiceLaunch.current++; setVoiceLaunchNotice(''); setDraft(value); }} />
-          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
+          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || (!pending && prefsBusy) || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
         </View>}
       </View>
       </View>
@@ -636,8 +641,7 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           <Text>English language</Text>
           <View style={styles.row}>{(['device', 'en-IN', 'en-US', 'en-GB'] as const).map(language => <Button key={language}
             title={language === 'device' ? 'Device default' : language === 'en-IN' ? 'India' : language === 'en-US' ? 'US' : 'UK'}
-            tone={voiceLanguage === language ? 'primary' : undefined} disabled={voiceBusy || conversationActive || wakeActive}
-            onPress={() => { setVoiceLanguageChoice(language); setVoiceLanguage(language); }} />)}</View>
+            tone={voiceLanguage === language ? 'primary' : undefined} disabled={voiceBusy || conversationActive || wakeActive || prefsBusy} onPress={() => setPrefs({ voiceLanguage: language })} />)}</View>
           <Text style={styles.muted}>For an installed English (India) offline model, choose India. Offline listening never switches to internet recognition automatically.</Text>
           {assistantNative.available() && <Button title="Charging mode (optional)" disabled={chargingState.phase !== 'off' || busy || voiceBusy || conversationActive || wakeActive}
             onPress={() => { afterVoicePanel(enableCharging); }} />}
@@ -673,12 +677,14 @@ function Chat({ api, route, navigation, prefs, setPrefs }: { api: BuddyApi; pref
           }} />
         </>}
         {panel === 'options' && <>
-          <Text>Preferences stay on across chats during this sign-in. They reset on sign-out or app restart. Turn them off anytime. Actions still require individual approval. Continuous voice turns have separate consent.</Text>
+          <Text>Preferences are saved securely on this device for this signed-in account and survive app restarts. Sign-out clears them. Actions only permit proposals; each action still requires approval. Continuous voice and locked-screen permissions remain separate.</Text>
+          <Notice text={prefsError} />
+          <Busy visible={prefsBusy} label="Saving preferences…" />
           <View style={styles.options}>
             <View style={styles.row}><Text style={{ flex: 1 }}>Use matching saved memories (shared with the configured AI provider)</Text>
-              <Switch accessibilityLabel="Use saved memories during this sign-in" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending} onValueChange={setUseMemory} /></View>
+              <Switch accessibilityLabel="Use saved memories" value={pending ? !!pending.useMemory : useMemory} disabled={busy || !!pending || prefsBusy} onValueChange={setUseMemory} /></View>
             <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (review required)</Text>
-              <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending} onValueChange={setAllowActions} /></View>
+              <Switch accessibilityLabel="Allow action proposals" value={pending ? !!pending.allowActions : allowActions} disabled={busy || !!pending || prefsBusy} onValueChange={setAllowActions} /></View>
           </View>
           <Button title="Review approvals" onPress={() => openTool('Approvals')} />
           <Button title="Refresh messages" disabled={busy} onPress={() => { setPanel(null); void load(); }} />
@@ -700,20 +706,21 @@ export default function App() {
   const lastRouteKey = useRef<string | undefined>(undefined);
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
-  const [chatPrefs, setChatPrefs] = useState<{ owner: string; useMemory: boolean; allowActions: boolean } | null>(null);
+  const [chatPrefs, setChatPrefs] = useState<PreferenceState>({ owner: null, prefs: defaultPreferences(), busy: false, error: '' });
+  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); }));
   const callerRef = useRef<CallerAnnouncementsController | null>(null);
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
+    try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }); }
     catch { return null; }
   });
   useEffect(() => {
     if (!api) { setReady(true); return; }
-    void api.restore().then(setUser).catch(e => setError(errorText(e))).finally(() => setReady(true));
+    void api.restore().then(async account => { if (account) await preferences.open(account.id, true); setUser(account); }).catch(e => setError(errorText(e))).finally(() => setReady(true));
   }, [api]);
   useEffect(() => {
-    if (!api || !user) { setPush(null); setChatPrefs(null); return; }
+    if (!api || !user) { setPush(null); return; }
     const manager = new PushManager(api, createPushStorage(user.id), pushNative, user.id, event => {
       if (event?.kind === 'test') return;
       if (event?.kind !== 'briefing_voice') { if (!event?.opened) Alert.alert('Buddy', 'You have a Buddy notification.'); return; }
@@ -820,6 +827,7 @@ export default function App() {
     callerRef.current?.close();
     entryAccount.current = null;
     setReady(false);
+    const clearingPreferences = preferences.close().then(() => true, () => false);
     try {
       await assistantNative.reconcileWake(null).catch(() => undefined);
       await eventAlarm.reconcile(null).catch(() => undefined);
@@ -827,7 +835,8 @@ export default function App() {
       const stopping = pushRef.current?.signOut();
       const revoked = await api.logout();
       if (stopping) await Promise.race([stopping, new Promise<void>(resolve => setTimeout(resolve, 5000))]);
-      setError(revoked ? '' : 'Signed out locally; server revocation could not be confirmed. Disable alerts in device settings if needed.');
+      const cleared = await clearingPreferences;
+      setError(!cleared ? 'Signed out, but device preference cleanup failed. New sign-in starts with memory and actions off.' : revoked ? '' : 'Signed out locally; server revocation could not be confirmed. Disable alerts in device settings if needed.');
     }
     catch { setError('Secure storage could not be cleared. Check device settings before signing in again.'); }
     finally { setUser(null); setReady(true); }
@@ -836,7 +845,7 @@ export default function App() {
     <StatusBar barStyle="dark-content" />
     {!ready ? <SafeAreaView style={styles.center}><ActivityIndicator accessibilityLabel="Restoring session" /></SafeAreaView> :
      !api ? <SafeAreaView style={styles.center}><Notice text="Configure EXPO_PUBLIC_API_URL and restart the app. Release builds require HTTPS." /></SafeAreaView> :
-     !user ? <Auth api={api} onLogin={u => { setError(''); setUser(u); }} initialError={error} /> :
+     !user ? <Auth api={api} onLogin={u => { setReady(false); setError(''); void preferences.open(u.id, false).then(() => { setUser(u); setReady(true); }); }} initialError={error} /> :
       <NavigationContainer ref={nav} onReady={() => { lastRouteKey.current = nav.getCurrentRoute()?.key; void openAssistantEntry(); }}
         onStateChange={() => {
           const key = nav.getCurrentRoute()?.key;
@@ -859,7 +868,7 @@ export default function App() {
           <Stack.Screen name="CallerRules" options={{ title: "Caller management rules" }}>{({ navigation }) => caller ? <CallerRulesScreen manager={caller} openAnnouncements={() => navigation.navigate('CallerAnnouncements')} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="CallerAnnouncements" options={{ title: "Caller announcements" }}>{() => caller ? <CallerAnnouncementsScreen manager={caller} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Contacts" options={{ title: "Call contacts" }}>{({ route }) => <ContactsScreen initialName={route.params?.initialName} />}</Stack.Screen>
-          <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} />}</Stack.Screen>
+          <Stack.Screen name="Settings">{props => <Settings {...props} user={user} logout={logout} preferences={chatPrefs.owner === user.id ? chatPrefs : { owner: null, prefs: defaultPreferences(), busy: true, error: "" }} update={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
           <Stack.Screen name="Notifications">{() => push ? <NotificationsScreen manager={push} /> : <ActivityIndicator />}</Stack.Screen>
           <Stack.Screen name="Approvals">{() => <ApprovalsScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Memory" options={{ title: "Saved memory" }}>{() => <MemoryScreen api={api} />}</Stack.Screen>
@@ -875,7 +884,7 @@ export default function App() {
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
           <Stack.Screen name="Calendar">{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} />}</Stack.Screen>
-          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs?.owner === user.id ? chatPrefs : { useMemory: false, allowActions: false }} setPrefs={prefs => setChatPrefs({ owner: user.id, ...prefs })} />}</Stack.Screen>
+          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs.owner === user.id ? chatPrefs.prefs : defaultPreferences()} prefsBusy={chatPrefs.owner !== user.id || chatPrefs.busy} prefsError={chatPrefs.owner === user.id ? chatPrefs.error : ''} setPrefs={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}
   </SafeAreaProvider>;
