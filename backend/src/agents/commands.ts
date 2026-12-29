@@ -24,7 +24,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; window?: 'today' | 'tomorrow' } | { kind: 'briefing' } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -124,7 +124,7 @@ export class CommandRouter {
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean; deviceTimezone?: string; onContext?: (context: GmailResultContext) => void }): Promise<string> {
-    const broadInbox = command.kind === 'gmail' && (!!command.history || !!command.allHistory || !!command.continuation?.window.aggregate);
+    const broadInbox = command.kind === 'gmail' && (!!command.continuation?.window.aggregate || (!command.continuation && !!command.scope && !command.limit));
     const timeout = AbortSignal.timeout(broadInbox ? 39_000 : 15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
@@ -151,6 +151,8 @@ export class CommandRouter {
               : 'Push is not configured on the backend. Open Notifications for setup status. No notification was sent.';
           case 'reminder': {
             if (!run?.allowActions) return 'Enable action proposals in chat Options and repeat the request. No reminder was scheduled.';
+            if (command.sourceBinding && await gmail.currentBinding?.(userId) !== command.sourceBinding)
+              return 'The original Gmail connection changed. Start with a fresh inbox digest. No alarm was scheduled.';
             const zone = await commandZone();
             if (command.deviceAlarm) {
               const { title, when, dayEnteredAt } = command.deviceAlarm;
@@ -195,7 +197,7 @@ export class CommandRouter {
             const from = historical?.from ?? (latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
               today ? localDayStart(timezone, to) : new Date(+to - (command.period === 'week' ? 7 : 1) * 86400000));
             signal.throwIfAborted();
-            const aggregate = !command.limit && (!!command.history || command.allHistory === true);
+            const aggregate = !command.limit;
             const window = { from, to, unreadOnly: unread,
               ...(aggregate ? { aggregate: true as const } : {}),
               ...(command.limit || latest ? { limit: command.limit ?? (aggregate ? 250 : 25), ...(latest ? { latest: true } : {}) } : {}),

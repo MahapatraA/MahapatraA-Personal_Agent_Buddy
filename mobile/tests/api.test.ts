@@ -306,6 +306,22 @@ describe('daily briefings', () => {
     expect((await f.api.configureBriefing(settings, true, true)).includeGmailDigest).toBe(true);
     expect((await f.api.listBriefings()).items[0].gmailDigest).toEqual(gmailDigest);
   });
+  it('accepts expanded digest coverage and sends separate explicit consent', async () => {
+    const settings = { enabled:true,time:'08:00',timezone:'Asia/Kolkata',push:false,includeGmail:true,includeCalendar:false,includeGmailDigest:true,includeExtendedGmailDigest:true };
+    const gmailDigest = {from:'2031-01-01T00:00:00Z',to:'2031-01-02T00:00:00Z',scanned:60,complete:true,
+      counts:{career:12,action:3,security:0,finance:0,updates:0,other:45}, highlights:[]};
+    const f = fixture((path,init) => {
+      if (path.endsWith('/login')) return json({user,...pair(1)});
+      if (path.endsWith('/settings')) {
+        expect(JSON.parse(String(init?.body))).toEqual({...settings,consent:true,digestConsent:true,extendedDigestConsent:true});
+        return json({...settings,nextRunAt:null});
+      }
+      return json({items:[{localDate:'2031-01-02',generatedAt:'2031-01-02T00:00:00Z',sourceStatus:'available',emails:[],truncated:false,gmailDigest}]});
+    });
+    await f.api.signIn(user.email,'password');
+    expect((await f.api.configureBriefing(settings,true,true,true)).includeExtendedGmailDigest).toBe(true);
+    expect((await f.api.listBriefings()).items[0].gmailDigest?.scanned).toBe(60);
+  });
   it('sends explicit consent and validates authenticated history', async () => {
     const settings = { enabled: true, time: '08:00', timezone: 'Asia/Kolkata', push: false, includeGmail: true, includeCalendar: false };
     const f = fixture((path, init) => {

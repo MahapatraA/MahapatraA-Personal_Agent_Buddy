@@ -6,9 +6,9 @@ import java.util.concurrent.atomic.AtomicReference
 internal object HandsFreeWakePolicy {
   const val SESSION_MS = 15 * 60 * 1000L
   fun durationMs(minutes: Int, chargingOnly: Boolean): Long? =
-    if (minutes in (if (chargingOnly) setOf(15, 60, 240) else setOf(15, 30))) minutes * 60_000L else null
+    if (minutes in (if (chargingOnly) setOf(15, 60, 240, 480) else setOf(15, 30, 60, 120, 240, 480))) minutes * 60_000L else null
   // Bound even a broken engine that produces results almost instantly.
-  fun attemptBudget(durationMs: Long): Int = (durationMs / 500L).toInt().coerceIn(1, 28_800)
+  fun attemptBudget(durationMs: Long): Int = (durationMs / 500L).toInt().coerceIn(1, 57_600)
   fun retryDelay(failures: Int): Long = if (failures <= 0) 750L else (1200L shl (failures - 1).coerceIn(0, 3)).coerceAtMost(10_000L)
   const val ENTRY_MS = 60 * 1000L
   const val MAX_ATTEMPTS = 180

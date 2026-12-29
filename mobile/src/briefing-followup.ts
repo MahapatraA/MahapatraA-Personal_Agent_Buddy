@@ -1,5 +1,5 @@
 import type { Briefing, ChatInput, ChatResult } from './api';
-import { briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
+import { briefingEmailFollowup, briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 
 export type BriefingFollowup = { kind: 'stop' | 'unavailable' | 'stale' } |
   { kind: 'local' | 'draft' | 'ai'; text: string } | { kind: 'action'; text: string; runId: string };
@@ -19,6 +19,8 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
   if (!port.current()) return { kind: 'stale' };
   const text = question.trim();
   if (isBriefingStop(text)) return { kind: 'stop' };
+  const detail = briefingEmailFollowup(item, text);
+  if (detail !== null) return { kind: 'local', text: detail };
   const topic = briefingTopic(text);
   if (topic) return { kind: 'local', text: briefingNarration(item, topic) };
   if ((!aiEnabled && !actionMode) || !text) return { kind: 'draft', text };

@@ -8,10 +8,10 @@ import type { BackgroundJob } from '../jobs/repository';
 import { HttpError } from '../errors/http-error';
 import { localDate, nextOccurrence, normalizeTimes } from './schedule';
 
-type Settings = { enabled: boolean; time: string; times?: string[]; voiceCall?: boolean; timezone: string; push: boolean; includeGmail?: boolean; includeGmailDigest?: boolean; includeCalendar?: boolean; includeJobs?: boolean };
-const defaults = { enabled: false, time: '08:00', times: ['08:00'], voiceCall: false, timezone: 'UTC', push: false, includeGmail: true, includeGmailDigest: false, includeCalendar: false, includeJobs: false };
+type Settings = { enabled: boolean; time: string; times?: string[]; voiceCall?: boolean; timezone: string; push: boolean; includeGmail?: boolean; includeGmailDigest?: boolean; includeExtendedGmailDigest?: boolean; includeCalendar?: boolean; includeJobs?: boolean };
+const defaults = { enabled: false, time: '08:00', times: ['08:00'], voiceCall: false, timezone: 'UTC', push: false, includeGmail: true, includeGmailDigest: false, includeExtendedGmailDigest: false, includeCalendar: false, includeJobs: false };
 const publicSettings = (row?: typeof briefingPreferences.$inferSelect): Settings & { includeGmailDigest: boolean; includeGmail: boolean; includeCalendar: boolean; nextRunAt: Date | null } => row ?
-  { enabled: row.enabled, time: row.time, times: normalizeTimes(row.time, row.times), voiceCall: row.voiceCall, timezone: row.timezone, push: row.push, includeGmail: row.includeGmail, includeGmailDigest: row.includeGmailDigest, includeCalendar: row.includeCalendar, includeJobs: row.includeJobs, nextRunAt: row.nextRunAt } : { ...defaults, nextRunAt: null };
+  { enabled: row.enabled, time: row.time, times: normalizeTimes(row.time, row.times), voiceCall: row.voiceCall, timezone: row.timezone, push: row.push, includeGmail: row.includeGmail, includeGmailDigest: row.includeGmailDigest, includeExtendedGmailDigest: row.includeExtendedGmailDigest, includeCalendar: row.includeCalendar, includeJobs: row.includeJobs, nextRunAt: row.nextRunAt } : { ...defaults, nextRunAt: null };
 export class BriefingRepository {
   constructor(private readonly database: () => Database = getDatabase) {}
   async settings(userId: string) {
@@ -38,7 +38,7 @@ export class BriefingRepository {
       try { times = normalizeTimes(input.time, input.times); } catch { throw new HttpError(400, 'Choose one to six distinct HH:MM times.'); }
       if (input.voiceCall && !input.push) throw new HttpError(400, 'Voice briefing invitations require push notifications.');
       const next = input.enabled ? nextOccurrence(times, input.timezone, now) : null;
-      const values = { ...input, time: times[0]!, times, voiceCall: !!input.voiceCall && input.push, nextSlot: next?.slot ?? null, includeJobs: !!input.includeJobs, includeGmail, includeGmailDigest: includeGmail && !!input.includeGmailDigest, includeCalendar, revision: randomUUID(), nextRunAt: next?.at ?? null };
+      const values = { ...input, time: times[0]!, times, voiceCall: !!input.voiceCall && input.push, nextSlot: next?.slot ?? null, includeJobs: !!input.includeJobs, includeGmail, includeGmailDigest: includeGmail && !!input.includeGmailDigest, includeExtendedGmailDigest: input.enabled && includeGmail && !!input.includeGmailDigest && !!input.includeExtendedGmailDigest, includeCalendar, revision: randomUUID(), nextRunAt: next?.at ?? null };
       const [row] = await tx.insert(briefingPreferences).values({ userId, ...values }).onConflictDoUpdate({ target: briefingPreferences.userId, set: values }).returning();
       await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: now }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
       return publicSettings(row);
@@ -62,7 +62,7 @@ export class BriefingRepository {
       }
     });
   }
-  async active(job: BackgroundJob): Promise<{ day: string; slot?: string; revision: string; push: boolean; voiceCall?: boolean; includeGmail: boolean; includeGmailDigest: boolean; includeCalendar: boolean; includeJobs?: boolean } | null> {
+  async active(job: BackgroundJob): Promise<{ day: string; slot?: string; revision: string; push: boolean; voiceCall?: boolean; includeGmail: boolean; includeGmailDigest: boolean; includeExtendedGmailDigest?: boolean; includeCalendar: boolean; includeJobs?: boolean } | null> {
     if (!job.userId || !job.scheduleKey) return null;
     const [row] = await this.database().select().from(briefingPreferences).where(and(eq(briefingPreferences.userId, job.userId), eq(briefingPreferences.enabled, true)));
     if (!row) return null;
@@ -70,7 +70,7 @@ export class BriefingRepository {
     const slot = normalizeTimes(row.time, row.times).find(time => job.scheduleKey === 'briefing-' + row.userId + '-' + day + '-' + time + '-' + row.revision);
     // Pre-migration queued jobs do not authorize new sends; scheduler resumes future times.
     if (!slot) return null;
-    return { day, slot, voiceCall: row.voiceCall, revision: row.revision, push: row.push, includeGmail: row.includeGmail, includeGmailDigest: row.includeGmailDigest, includeCalendar: row.includeCalendar, includeJobs: row.includeJobs };
+    return { day, slot, voiceCall: row.voiceCall, revision: row.revision, push: row.push, includeGmail: row.includeGmail, includeGmailDigest: row.includeGmailDigest, includeExtendedGmailDigest: row.includeExtendedGmailDigest, includeCalendar: row.includeCalendar, includeJobs: row.includeJobs };
   }
   async recentJobs(userId: string, scheduledAt: Date) {
     const recent = await this.database().select({ title: discoveredJobs.title, company: discoveredJobs.company, location: discoveredJobs.location })
@@ -101,7 +101,7 @@ export class BriefingRepository {
     // Disable and invalidate pending work atomically before erasing snapshots.
     await this.database().transaction(async tx => {
       await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-      await tx.update(briefingPreferences).set({ enabled: false, includeGmailDigest: false, voiceCall: false, nextSlot: null, revision: randomUUID(), nextRunAt: null }).where(eq(briefingPreferences.userId, userId));
+      await tx.update(briefingPreferences).set({ enabled: false, includeGmailDigest: false, includeExtendedGmailDigest: false, voiceCall: false, nextSlot: null, revision: randomUUID(), nextRunAt: null }).where(eq(briefingPreferences.userId, userId));
       await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: new Date() }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
       await tx.delete(dailyBriefings).where(eq(dailyBriefings.userId, userId));
     });
@@ -116,6 +116,6 @@ export async function disableBriefingSource(tx: Transaction, userId: string, sou
   const includeGmail = source === 'gmail' ? false : row.includeGmail;
   const includeCalendar = source === 'calendar' ? false : row.includeCalendar;
   const enabled = row.enabled && (includeGmail || includeCalendar || row.includeJobs);
-  await tx.update(briefingPreferences).set({ includeGmail, includeGmailDigest: includeGmail && row.includeGmailDigest, includeCalendar, enabled, voiceCall: enabled && row.voiceCall, nextSlot: enabled ? row.nextSlot : null, nextRunAt: enabled ? row.nextRunAt : null, revision: randomUUID() }).where(eq(briefingPreferences.userId, userId));
+  await tx.update(briefingPreferences).set({ includeGmail, includeGmailDigest: includeGmail && row.includeGmailDigest, includeExtendedGmailDigest: enabled && includeGmail && row.includeGmailDigest && row.includeExtendedGmailDigest, includeCalendar, enabled, voiceCall: enabled && row.voiceCall, nextSlot: enabled ? row.nextSlot : null, nextRunAt: enabled ? row.nextRunAt : null, revision: randomUUID() }).where(eq(briefingPreferences.userId, userId));
   await tx.update(backgroundJobs).set({ status: 'cancelled', finishedAt: now }).where(and(eq(backgroundJobs.userId, userId), eq(backgroundJobs.kind, 'briefing'), eq(backgroundJobs.status, 'queued')));
 }

@@ -83,12 +83,12 @@ describe('explicit local commands', () => {
     expect(command).toEqual({ kind: 'gmail', scope: 'today' });
     const result = await f.router.execute(command!, userId);
     expect(f.digest.summarize).toHaveBeenCalledWith(userId, {
-      from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: false
+      from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: false, aggregate: true
     }, expect.any(AbortSignal));
     expect(result).toContain('Today (Asia/Kolkata)');
     expect(result).toContain('Interview invitation');
     await f.router.execute({ kind: 'gmail', scope: 'unreadToday' }, userId);
-    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true }, expect.any(AbortSignal));
+    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true, aggregate: true }, expect.any(AbortSignal));
     f.digest.summarize.mockClear();
     await f.router.execute({ kind: 'gmail' }, userId);
     expect(f.digest.summarize).not.toHaveBeenCalled();
