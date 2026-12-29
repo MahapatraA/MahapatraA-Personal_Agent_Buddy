@@ -48,6 +48,17 @@ describe('Google persistence', () => {
     expect(revoke).toHaveBeenCalledWith('refresh-token');
     expect(await service.status(a)).toMatchObject({ connected: false });
   });
+  it('removes stored credentials even when OAuth configuration is unavailable', async () => {
+    const a = await account();
+    const { service, revoke } = make();
+    const state = new URL((await service.start(a)).authorizationUrl).searchParams.get('state')!;
+    await service.complete(a, await service.callback(state, 'code'));
+    const offline = new GoogleService(getDatabase, () => { throw new Error('missing configuration'); }, () => { throw new Error('must not construct client'); }, () => false);
+    expect(await offline.disconnect(a)).toEqual({ disconnected: true, revoked: false });
+    expect(revoke).not.toHaveBeenCalled();
+    expect(await service.status(a)).toMatchObject({ connected: false });
+    expect(await offline.disconnect(a)).toEqual({ disconnected: true, revoked: true });
+  });
   it('rejects expired and superseded states and consumes a failed exchange attempt', async () => {
     const a = await account();
     const { service, exchange } = make();
