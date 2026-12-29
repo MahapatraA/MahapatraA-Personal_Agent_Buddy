@@ -35,11 +35,11 @@ export default function IncomingCallControlScreen() {
   return <PageScroll>
     <Text>Android voice call control</Text>
     {available ? <>
-      <Notice text="Developer preview only. Use a spare test device or emulator; do not replace your everyday Phone app. Android requires explicit default Phone selection." />
-      <Text>Open the native phone preview to configure call notifications and choose Buddy in Android settings. During one eligible incoming audio call, unlock the phone, tap the voice control and say “Buddy, answer call” or “Buddy, reject call”. Touch controls remain available.</Text>
+      <Notice text="Controlled dialer test build only. Use a spare test device or emulator; do not replace your everyday Phone app. Android requires explicit default Phone selection." />
+      <Text>Open the native phone preview to configure call notifications and choose Buddy in Android settings. During one eligible incoming audio call, unlock the phone, tap the voice control and say “Buddy, answer call” or “Buddy, reject call”. You may also opt in to automatic Hey Buddy answer/reject while the ringing screen is visible, for 15 minutes, one hour, or eight hours. Touch controls remain available.</Text>
       <Button title="Open native phone preview" tone="primary" disabled={busy} onPress={() => void open()} />
-    </> : <Notice text="Default-phone control is disabled in this build. Continue using your existing Phone app. An explicitly opted-in debug build is required for device testing." />}
-    <Text>No background listening, call recording, or backend voice processing. The native phone interface works independently of Buddy's account session and internet connection.</Text>
+    </> : <Notice text="Default-phone control is disabled in this build. Continue using your existing Phone app. Use the separately opted-in debug preview or non-debuggable dialer candidate on a spare test device." />}
+    <Text>No microphone listening outside the visible ringing screen, call recording, or backend voice processing. The native phone interface works independently of Buddy's account session and internet connection.</Text>
     <Notice text={message} />
     <Button title="Refresh status" disabled={busy} onPress={() => void refresh()} />
   </PageScroll>;

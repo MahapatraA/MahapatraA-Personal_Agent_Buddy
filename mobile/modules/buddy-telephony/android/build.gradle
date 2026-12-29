@@ -6,8 +6,10 @@ plugins {
 group = 'com.mahapatraa.buddy'
 version = '1.0.0'
 
-// Release builds never receive preview permissions, role components or readiness.
+// Ordinary release builds never receive replacement-dialer components.
+// A separately opted-in, non-debuggable candidate exists for controlled device testing only.
 def dialerPreview = providers.gradleProperty('buddyDialerPreview').orNull == 'true'
+def dialerCandidate = providers.gradleProperty('buddyDialerCandidate').orNull == 'true'
 
 android {
   buildFeatures { buildConfig = true }
@@ -16,11 +18,15 @@ android {
       buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', dialerPreview.toString()
     }
     release {
-      buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', 'false'
+      buildConfigField 'boolean', 'BUDDY_DIALER_PREVIEW', dialerCandidate.toString()
     }
   }
   if (dialerPreview) {
     sourceSets.debug.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'
+  }
+
+  if (dialerCandidate) {
+    sourceSets.release.manifest.srcFile 'src/dialerPreview/AndroidManifest.xml'
   }
 
   namespace 'com.mahapatraa.buddy.telephony'

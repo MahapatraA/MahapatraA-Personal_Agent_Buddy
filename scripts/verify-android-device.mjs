@@ -28,7 +28,7 @@ export function inspectBadging(raw, expectedVersion) {
 
 // aapt2 xmltree displays the binary manifest with E: element and A: attribute
 // lines. Only attributes before the first nested element belong to a component.
-export function inspectManifest(raw) {
+export function inspectManifest(raw, { dialerCandidate = false } = {}) {
   const components = new Map();
   let current;
   for (const line of raw.split(/\r?\n/)) {
@@ -68,9 +68,17 @@ export function inspectManifest(raw) {
   for (const name of ['BuddyBriefingAlarmReceiver', 'BuddyEventAlarmReceiver']) privateComponent(ASSISTANT + name, 'receiver');
   const screening = component(PHONE + 'BuddyCallScreeningService', 'service');
   requireThat(trueValue(screening.exported) && screening.permission === 'android.permission.BIND_SCREENING_SERVICE', 'APK screening service is not protected.');
-  const phone = privateComponent(PHONE + 'BuddyInCallService', 'service');
-  requireThat(falseValue(phone.enabled) && phone.permission === 'android.permission.BIND_INCALL_SERVICE', 'APK enables the debug-only default dialer.');
-  for (const name of ['BuddyDialerActivity', 'BuddyCallActivity', 'BuddyCallActionReceiver']) requireThat(!components.has(PHONE + name), 'APK contains debug-only phone UI.');
+  const phone = component(PHONE + 'BuddyInCallService', 'service');
+  requireThat(phone.permission === 'android.permission.BIND_INCALL_SERVICE', 'APK in-call service is not protected.');
+  if (dialerCandidate) {
+    requireThat(trueValue(phone.enabled) && trueValue(phone.exported), 'Candidate has no enabled protected dialer service.');
+    requireThat(trueValue(component(PHONE + 'BuddyDialerActivity', 'activity').exported), 'Candidate has no exported dial activity.');
+    privateComponent(PHONE + 'BuddyCallActivity', 'activity');
+    privateComponent(PHONE + 'BuddyCallActionReceiver', 'receiver');
+  } else {
+    requireThat(falseValue(phone.enabled) && falseValue(phone.exported), 'Ordinary APK enables replacement dialer.');
+    for (const name of ['BuddyDialerActivity', 'BuddyCallActivity', 'BuddyCallActionReceiver']) requireThat(!components.has(PHONE + name), 'Ordinary APK contains phone candidate UI.');
+  }
 }
 
 export function selectDevice(raw) {
@@ -102,8 +110,8 @@ function argsFrom(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
-    requireThat(['--apk', '--sdk', '--build-tools', '--apk-only', '--record'].includes(flag) && !Object.hasOwn(options, flag), 'Invalid or repeated argument.');
-    if (flag === '--apk-only' || flag === '--record') options[flag] = true;
+    requireThat(['--apk', '--sdk', '--build-tools', '--apk-only', '--record', '--dialer-candidate'].includes(flag) && !Object.hasOwn(options, flag), 'Invalid or repeated argument.');
+    if (flag === '--apk-only' || flag === '--record' || flag === '--dialer-candidate') options[flag] = true;
     else {
       const value = argv[++i];
       requireThat(value && !value.startsWith('--'), 'Missing argument value.');
@@ -112,6 +120,7 @@ function argsFrom(argv) {
   }
   requireThat(options['--apk'], 'Usage: node scripts/verify-android-device.mjs --apk <path> [--sdk <path>] [--build-tools <version>] [--apk-only | --record]');
   requireThat(!(options['--record'] && options['--apk-only']), 'Recording requires actual installed-byte verification, not --apk-only.');
+  requireThat(!(options['--record'] && options['--dialer-candidate']), 'Phone candidate cannot satisfy the ordinary release record.');
   return options;
 }
 function findTools(options) {
@@ -136,7 +145,8 @@ async function main(argv) {
   const expected = JSON.parse(readFileSync(new URL('../mobile/app.json', import.meta.url), 'utf8')).expo.version;
   command(tools.java, ['-jar', tools.signer, 'verify', '--verbose', apk], 'APK signature verification');
   const meta = inspectBadging(command(tools.aapt, ['dump', 'badging', apk], 'APK badging'), expected);
-  inspectManifest(command(tools.aapt, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], 'APK manifest'));
+  inspectManifest(command(tools.aapt, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], 'APK manifest'), { dialerCandidate: !!options['--dialer-candidate'] });
+  if (options['--dialer-candidate']) console.log('Controlled phone candidate only; not ordinary V1 release evidence.');
   const digest = await sha256(apk);
   console.log('PASS: APK signature, package/version, release manifest and native component safety.');
   console.log('Version: ' + meta.version + ' (code ' + meta.versionCode + ')');

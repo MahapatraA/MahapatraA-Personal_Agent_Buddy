@@ -75,6 +75,8 @@ export const callerNative: CallerDevice = {
     const state = raw as Partial<CallerStatus>;
     if (typeof state.available !== 'boolean' || typeof state.roleHeld !== 'boolean' || typeof state.contactsGranted !== 'boolean' || typeof state.nativeEnabled !== 'boolean') throw Error('Invalid caller status');
     return { available: state.available, roleHeld: state.roleHeld, contactsGranted: state.contactsGranted, nativeEnabled: state.nativeEnabled,
+      ...(typeof state.dialerHeld === 'boolean' ? { dialerHeld: state.dialerHeld } : {}),
+      ...(typeof state.screeningAvailable === 'boolean' ? { screeningAvailable: state.screeningAvailable } : {}),
       ...(typeof state.componentReady === 'boolean' ? { componentReady: state.componentReady } : {}),
       ...(state.backgroundSupported === true && typeof device.setBackgroundCallerAnnouncements === 'function' ? {
         backgroundSupported: true, phoneStateGranted: state.phoneStateGranted === true, backgroundEnabled: state.backgroundEnabled === true

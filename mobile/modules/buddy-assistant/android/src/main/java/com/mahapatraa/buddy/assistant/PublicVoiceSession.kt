@@ -71,6 +71,7 @@ internal class PublicVoiceSession(
   private var reminderConfirmationPending = false
   private var discardDraftOnNextRequest = false
   private var pendingCall: LockedCallPolicy.Pending? = null
+  private var pendingChoices: LockedCallPolicy.Choices? = null
   private var tts: TextToSpeech? = null
   private var recognizer: SpeechRecognizer? = null
   private var model: OfflineWakeEngine? = null
@@ -156,6 +157,7 @@ internal class PublicVoiceSession(
     // A recognition failure is not confirmation; never carry a pending
     // call or event approval across an interrupted capture.
     pendingCall = null
+    pendingChoices = null
     confirmationPending = false
     reminderConfirmationPending = false
     discardDraftOnNextRequest = true
@@ -249,7 +251,9 @@ internal class PublicVoiceSession(
     val discardDraft = discardDraftOnNextRequest
     discardDraftOnNextRequest = true
     val priorCall = pendingCall
+    val priorChoices = pendingChoices
     pendingCall = null
+    pendingChoices = null
     if (question.isEmpty() || question.length > 350) {
       if (++misses >= 2) endConversation("No speech detected. Public voice ended.")
       else speak("I didn't catch that. Try again.", ::listen)
@@ -262,11 +266,11 @@ internal class PublicVoiceSession(
       PublicVoicePolicy.SpokenEnd.NONE -> {}
     }
     turns++
-    if (priorCall != null && LockedCallPolicy.cancels(question)) {
+    if ((priorCall != null || priorChoices != null) && LockedCallPolicy.cancels(question)) {
       speak("Call cancelled.", ::listen); return
     }
-    if (LockedCallPolicy.handles(question)) {
-      handleCall(question, priorCall); return
+    if (LockedCallPolicy.handles(question) || priorChoices != null || priorCall != null) {
+      handleCall(question, priorCall, priorChoices); return
     }
     val calendarAllowed = PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.CALENDAR)
     if (PublicVoicePolicy.confirmsEvent(question) && (!calendarAllowed || !confirmed)) {
@@ -319,47 +323,66 @@ internal class PublicVoiceSession(
     }, "BuddyPublicVoiceRequest").start()
     main.postDelayed({ if (live(request)) finish("Voice request timed out. Check Calendar before retrying a confirmed event.") }, 45_000L)
   }
-  private fun handleCall(question: String, prior: LockedCallPolicy.Pending?) {
+  private fun handleCall(question: String, prior: LockedCallPolicy.Pending?, choices: LockedCallPolicy.Choices?) {
     if (!PublicVoicePolicy.hasScope(grant.scopes, PublicVoicePolicy.CALL) || !LockedCall.ready(context)) {
-      speak("Locked phone calls are not authorized or available. Unlock Buddy to use your phone.", ::listen); return
+      speak("Voice phone calls are not authorized or available. Unlock Buddy to use your phone.", ::listen); return
     }
     val confirming = LockedCallPolicy.confirms(question)
-    val name = if (confirming) prior?.contact?.name else LockedCallPolicy.contact(question)
-    if (confirming && (prior == null || SystemClock.elapsedRealtime() >= prior.expires)) {
-      speak("No active call confirmation. Ask me to call the contact again.", ::listen); return
+    val choosing = LockedCallPolicy.selectionIntent(question) || (choices != null && LockedCallPolicy.choice(question) != null)
+    val name = when {
+      confirming -> prior?.contact?.name
+      choosing -> choices?.options?.firstOrNull()?.name
+      else -> LockedCallPolicy.contact(question)
+    }
+    val now = SystemClock.elapsedRealtime()
+    if (confirming && (prior == null || now >= prior.expires) || choosing && (choices == null || now >= choices.expires)) {
+      speak("No active call selection or confirmation. Ask me to call the contact again.", ::listen); return
     }
     if (name == null) {
-      speak("Use call followed by an exact saved contact name. Incoming calls use your phone app.", ::listen); return
+      speak("No call requested. Use call followed by an exact saved contact name. Incoming calls use your phone app.", ::listen); return
     }
-    discardDraftOnNextRequest = false
+    // Contact names, choices and confirmations are exclusively local; invalidate
+    // any unrelated server-side draft before the next remote turn.
     phase("voice-thinking")
     val request = ++generation
     Thread({
-      val contact = runCatching { LockedCall.resolve(context, name) }.getOrNull()
+      val options = runCatching { LockedCall.resolveCandidates(context, name) }.getOrNull()
       main.post {
         if (!live(request)) return@post
-        if (contact == null) {
-          speak("No single callable saved contact matched. Unlock to choose a number.", ::listen)
+        val time = SystemClock.elapsedRealtime()
+        if (options == null || !LockedCall.ready(context)) {
+          speak("No safely callable saved contact matched. Unlock to choose a number.", ::listen)
         } else if (confirming) {
-          if (!LockedCallPolicy.mayConfirm(prior, question, SystemClock.elapsedRealtime(), LockedCall.ready(context), contact)) {
+          if (!LockedCallPolicy.mayConfirmOptions(prior, question, time, LockedCall.ready(context), options)) {
             speak("Call confirmation expired or contact changed. Ask again.", ::listen)
           } else {
-            // Release speech resources before dialing; the service may retain
-            // only the original timed lease while waiting for a real call to end.
             releaseMic()
-            val accepted = LockedCall.place(context, contact)
+            val accepted = LockedCall.place(context, requireNotNull(prior).contact)
             if (accepted && autoRearm) {
               close(revoke = false)
               callRequested()
             } else finish(if (accepted) "Call requested through Android. Wake listening stopped." else "Android could not request the call. Wake listening stopped.")
           }
+        } else if (choosing) {
+          val selected = LockedCallPolicy.select(choices, question, time, options)
+          if (selected == null) speak("Selection expired, invalid or contact changed. Ask again.", ::listen)
+          else confirmContact(selected)
+        } else if (options.size == 1) {
+          confirmContact(LockedCallPolicy.Pending(options.single(), time + LockedCallPolicy.CONFIRM_MS))
         } else {
-          pendingCall = LockedCallPolicy.Pending(contact, SystemClock.elapsedRealtime() + LockedCallPolicy.CONFIRM_MS)
-          speak("Call $name, number ending in ${contact.number.takeLast(4).toList().joinToString(" ")}? Say confirm call or cancel call.", ::listen)
+          pendingChoices = LockedCallPolicy.Choices(options, time + LockedCallPolicy.CONFIRM_MS)
+          val numbered = options.mapIndexed { index, contact -> "Number ${index + 1}, ending in ${digits(contact)}" }.joinToString(". ")
+          speak("I found ${options.size} numbers for $name. $numbered. Say choose number one, two or three, or cancel call.", ::listen)
         }
       }
     }, "BuddyLockedContactLookup").start()
     main.postDelayed({ if (live(request)) finish("Contact lookup timed out. No call requested.") }, 8_000L)
+  }
+
+  private fun digits(contact: LockedCallPolicy.Contact) = contact.number.takeLast(4).toList().joinToString(" ")
+  private fun confirmContact(pending: LockedCallPolicy.Pending) {
+    pendingCall = pending
+    speak("Call ${pending.contact.name}, number ending in ${digits(pending.contact)}? Say confirm call or cancel call.", ::listen)
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
   private data class StandaloneResult(val id: String, val title: String, val at: Long)
@@ -463,6 +486,7 @@ internal class PublicVoiceSession(
     if (closed) return
     closed = true; generation++
     pendingCall = null
+    pendingChoices = null
     cancelled = true
     main.removeCallbacksAndMessages(null)
     releaseMic()

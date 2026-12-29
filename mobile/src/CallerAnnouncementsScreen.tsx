@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { type CallerAnnouncementsController, type CallerStatus } from './caller-announcements';
+import { callerSourceReady, type CallerAnnouncementsController, type CallerStatus } from './caller-announcements';
 import { waitForVoiceWindow } from './voice-window';
 import { Button, Busy, Notice, PageScroll, Text } from './ui';
 
@@ -72,29 +72,34 @@ export default function CallerAnnouncementsScreen({ manager }: { manager: Caller
       if (!await manager.enable(background)) throw Error('Not enabled');
     }) }
   ]); };
+  const sourceReady = !!state && callerSourceReady(state);
   return <PageScroll>
     <Text>Optional Android caller identification and voice announcements. Buddy does not answer, reject, silence or record calls.</Text>
     <Text>Foreground alerts are the default. You can separately opt in to native announcements while locked or in the background on supported Android builds. Alerts are best effort; your normal ringtone and Phone app stay in control. They are off after signing out or restarting Buddy. Customize spoken alerts in Caller management rules.</Text>
-    {!manager.device.available() || state?.available === false ? <Notice text="Caller screening requires a supported native Android build (Android 10 or newer)." /> : <>
-      <Text accessibilityLiveRegion="polite">Android screening role: {state ? state.componentReady === false ? 'Unavailable in installed APK' : state.roleHeld ? 'Buddy selected' : 'Not selected' : 'Checking…'}</Text>
+    {!manager.device.available() || state?.available === false ? <>
+      <Notice text="Android does not offer the caller-screening role on this device. Keep your existing Phone app. You can check the Android default apps list; Buddy cannot force the role." />
+      {manager.device.available() && <Button title="Manage Android default apps" disabled={busy} onPress={() => void work(() => manager.device.manageRole())} />}
+    </> : <>
+      <Text accessibilityLiveRegion="polite">Android screening role: {state ? state.dialerHeld ? 'Buddy default Phone role (screening role optional)' : state.screeningAvailable === false ? 'Not offered by Android' : state.componentReady === false ? 'Unavailable in installed APK' : state.roleHeld ? 'Buddy selected' : 'Not selected' : 'Checking…'}</Text>
       <Text accessibilityLiveRegion="polite">Contacts permission: {state ? state.contactsGranted ? 'Granted' : 'Not granted' : 'Checking…'}</Text>
       <Text accessibilityLiveRegion="polite">Voice announcements: {enabled ? backgroundEnabled ? 'Foreground + locked/background (session)' : 'Foreground (session)' : 'Off'}</Text>
-      <Button title="Choose Buddy for caller ID" disabled={busy || !state || state.roleHeld || state.componentReady === false} onPress={requestRole} />
+      <Button title="Choose Buddy for caller ID" disabled={busy || !state || sourceReady || state.screeningAvailable === false || state.componentReady === false} onPress={requestRole} />
       <Button title="Allow contact lookup" disabled={busy || !state || state.contactsGranted} onPress={() => void work(async () => {
         if (!await manager.device.requestContacts() && active()) setError('Contacts permission denied.');
       })} />
-      <Button title="Enable voice announcements" tone="primary" disabled={busy || enabled || state?.componentReady === false || !state?.roleHeld || !state.contactsGranted} onPress={() => enable(false)} />
+      <Button title="Enable voice announcements" tone="primary" disabled={busy || enabled || !sourceReady || !state?.contactsGranted} onPress={() => enable(false)} />
       {state?.backgroundSupported && <>
         <Text>Phone state permission: {state.phoneStateGranted ? 'Granted' : 'Needed for native locked/background announcements'}</Text>
-        <Button title="Allow phone-state access" disabled={busy || state.phoneStateGranted || enabled || !state.roleHeld || !state.contactsGranted} onPress={() => void work(async () => {
+        <Button title="Allow phone-state access" disabled={busy || state.phoneStateGranted || enabled || !sourceReady || !state.contactsGranted} onPress={() => void work(async () => {
           if (!await manager.device.requestPhoneState?.() && active()) setError('Phone-state permission denied. Foreground announcements still work.');
         })} />
-        <Button title="Enable locked/background announcements" disabled={busy || enabled || !state.roleHeld || !state.contactsGranted || !state.phoneStateGranted} onPress={() => enable(true)} />
+        <Button title="Enable locked/background announcements" disabled={busy || enabled || !sourceReady || !state.contactsGranted || !state.phoneStateGranted} onPress={() => enable(true)} />
       </>}
       <Button title="Turn announcements off" disabled={busy || !enabled} onPress={() => void work(() => manager.disable())} />
       <Button title="Manage Android default apps" disabled={busy} onPress={() => void work(async () => {
         await manager.disable(); await manager.device.manageRole();
       })} />
+      {!sourceReady && <Text>After Android's role prompt, return here and refresh. If Buddy is absent, use your original Phone app; contact dialing and other Buddy functions still work.</Text>}
       <Text>Turning announcements off does not restore your previous caller ID app. Use Android default apps settings to change it.</Text>
     </>}
     <Busy visible={busy} /><Notice text={error} />

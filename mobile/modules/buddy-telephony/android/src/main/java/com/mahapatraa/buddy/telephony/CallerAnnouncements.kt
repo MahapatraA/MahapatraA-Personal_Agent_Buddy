@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
@@ -44,7 +45,9 @@ internal object CallerAnnouncements {
   fun componentReady(context: Context): Boolean = runCatching {
     @Suppress("DEPRECATION")
     val service = context.packageManager.getServiceInfo(ComponentName(context, BuddyCallScreeningService::class.java), 0)
-    service.enabled && service.exported && service.permission == Manifest.permission.BIND_SCREENING_SERVICE
+    service.enabled && service.exported && service.permission == Manifest.permission.BIND_SCREENING_SERVICE &&
+      context.packageManager.queryIntentServices(Intent("android.telecom.CallScreeningService").setPackage(context.packageName), 0)
+        .any { it.serviceInfo.name == BuddyCallScreeningService::class.java.name }
   }.getOrDefault(false)
 
   fun phoneStateGranted(context: Context) =
@@ -83,6 +86,12 @@ internal object CallerAnnouncements {
   fun roleHeld(context: Context): Boolean = roleAvailable(context) &&
     runCatching { context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true }.getOrDefault(false)
 
+  // A selected Buddy default Phone app has its own Telecom callback, so it
+  // need not displace the user's screening/spam app just for announcements.
+  fun dialerHeld(context: Context): Boolean = IncomingCallControl.roleHeld(context)
+
+  fun sourceAuthorized(context: Context): Boolean = dialerHeld(context) || (roleHeld(context) && componentReady(context))
+
   fun contactsGranted(context: Context): Boolean =
     context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
@@ -101,7 +110,7 @@ internal object CallerAnnouncements {
 
   @Synchronized
   fun enable(context: Context, callback: (Map<String, Any?>) -> Unit, rawRules: String? = null): String {
-    check(roleHeld(context) && componentReady(context) && contactsGranted(context))
+    check(sourceAuthorized(context) && contactsGranted(context))
     val rules = rawRules?.let {
       check(phoneStateGranted(context))
       decodeRules(it)
@@ -131,7 +140,7 @@ internal object CallerAnnouncements {
   private fun permitted(context: Context): Boolean = runCatching {
     val audio = context.getSystemService(AudioManager::class.java) ?: return@runCatching false
     val notification = context.getSystemService(NotificationManager::class.java) ?: return@runCatching false
-    token != null && roleHeld(context) && contactsGranted(context) &&
+    token != null && sourceAuthorized(context) && contactsGranted(context) &&
       (if (backgroundRules != null) phoneStateGranted(context) else foregroundVisible(context)) &&
       audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
       audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) > 0 &&
@@ -224,6 +233,8 @@ class BuddyCallScreeningService : CallScreeningService() {
     if (Build.VERSION.SDK_INT < 29 || details.callDirection != Call.Details.DIRECTION_INCOMING) return
     val handle = details.handle
     val number = if (details.handlePresentation == TelecomManager.PRESENTATION_ALLOWED && handle?.scheme == "tel") handle.schemeSpecificPart else null
-    CallerAnnouncements.incoming(applicationContext, number)
+    // When Buddy owns the phone role, InCallService owns announcement delivery
+    // for that call; using both callbacks would duplicate speech.
+    if (!CallerAnnouncements.dialerHeld(applicationContext)) CallerAnnouncements.incoming(applicationContext, number)
   }
 }

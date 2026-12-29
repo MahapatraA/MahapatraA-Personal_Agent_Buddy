@@ -15,10 +15,19 @@ class DialerPolicyTest {
   @Test fun automaticIncomingRequiresFullWakeAndExactAction() {
     assertEquals("answer", DialerPolicy.automaticCommand("Hey Buddy, answer call."))
     assertEquals("reject", DialerPolicy.automaticCommand("Hey Buddy decline the call"))
+    assertEquals("answer", DialerPolicy.automaticCommand("Hey Buddy pick up the call"))
+    assertEquals("answer", DialerPolicy.automaticCommand("Hey Buddy accept this call"))
     listOf("answer call", "Buddy answer call", "Hey Buddy answer", "Hey Buddy answer or reject call",
       "Do not say Hey Buddy answer call", "Hey Buddy reject call and dial Maa").forEach {
         assertNull(DialerPolicy.automaticCommand(it))
       }
+  }
+
+  @Test fun incomingConsentHasOnlyExplicitBoundedDurations() {
+    assertEquals(900_000L, DialerPolicy.incomingLeaseMillis(15))
+    assertEquals(3_600_000L, DialerPolicy.incomingLeaseMillis(60))
+    assertEquals(28_800_000L, DialerPolicy.incomingLeaseMillis(480))
+    listOf(-1, 0, 1, 481, Int.MAX_VALUE).forEach { assertNull(DialerPolicy.incomingLeaseMillis(it)) }
   }
 
   @Test fun onlySafeDialPrefill() {

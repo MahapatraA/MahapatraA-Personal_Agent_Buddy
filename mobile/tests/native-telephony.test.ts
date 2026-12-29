@@ -11,6 +11,7 @@ vi.mock('react-native', () => ({
   PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS', READ_PHONE_STATE: 'android.permission.READ_PHONE_STATE' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: mocked.native }));
+import { callerSourceReady } from '../src/caller-announcements';
 import { defaultCallerRules } from '../src/caller-rules';
 import { telephony, callerNative, dialerPreview } from '../src/native-telephony';
 
@@ -62,6 +63,17 @@ describe('caller screening adapter', () => {
     expect(callerNative.available()).toBe(false);
     expect(await callerNative.status()).toEqual({ available: false, roleHeld: false, contactsGranted: false, nativeEnabled: false });
     expect(await callerNative.setEnabled(true)).toBeNull();
+  });
+  it('accepts the selected native dialer as a separate caller source, never as implied screening consent', async () => {
+    const state = { available: true, roleHeld: false, componentReady: false, dialerHeld: true,
+      screeningAvailable: false, contactsGranted: true, nativeEnabled: false };
+    mocked.native.mockReturnValue({ callerStatus: vi.fn(async () => state), requestScreeningRole: vi.fn(), manageScreeningRole: vi.fn(), setCallerAnnouncements: vi.fn(), addListener: vi.fn() });
+    const result = await callerNative.status();
+    expect(result).toEqual(state);
+    expect(callerSourceReady(result)).toBe(true);
+    expect(callerSourceReady({ ...result, dialerHeld: false })).toBe(false);
+    expect(callerSourceReady({ ...result, dialerHeld: false, roleHeld: true })).toBe(false);
+    expect(callerSourceReady({ ...result, dialerHeld: false, roleHeld: true, componentReady: true })).toBe(true);
   });
   it('requires foreground for role prompts and validates native status', async () => {
     const requestRole = vi.fn(async () => {});

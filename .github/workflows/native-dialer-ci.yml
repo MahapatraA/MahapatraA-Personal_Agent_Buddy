@@ -57,3 +57,9 @@ jobs:
         run: ./gradlew :app:assembleRelease --console=plain --max-workers=2
       - name: Verify signature and binary manifest of assembled APK
         run: node ../scripts/verify-android-device.mjs --apk android/app/build/outputs/apk/release/app-release.apk --apk-only
+      - name: Verify opted-in non-debuggable phone candidate separately
+        working-directory: mobile/android
+        run: |
+          ./gradlew :buddy-telephony:compileReleaseKotlin :app:assembleRelease -PbuddyDialerCandidate=true --console=plain --max-workers=2
+          python ../../scripts/check-dialer-merged-manifests.py app/build/intermediates --release-candidate
+          node ../../scripts/verify-android-device.mjs --apk app/build/outputs/apk/release/app-release.apk --apk-only --dialer-candidate

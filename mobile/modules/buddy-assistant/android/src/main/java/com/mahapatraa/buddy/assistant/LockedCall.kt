@@ -24,7 +24,7 @@ internal object LockedCall {
     has(context, Manifest.permission.CALL_PHONE) && has(context, Manifest.permission.READ_PHONE_STATE)
   fun ready(context: Context) = authorized(context) && state(context) == false
 
-  fun resolve(context: Context, name: String): LockedCallPolicy.Contact? {
+  fun resolveCandidates(context: Context, name: String): List<LockedCallPolicy.Contact>? {
     if (!ready(context)) return null
     val uri = Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(name))
     val results = linkedMapOf<String, LockedCallPolicy.Contact>()
@@ -38,12 +38,12 @@ internal object LockedCall {
         // An exact contact with an unsupported number also makes selection ambiguous.
         val number = LockedCallPolicy.number(it.getString(1).orEmpty()) ?: return null
         results[number] = LockedCallPolicy.Contact(name, number)
-        if (results.size > 1) return null
+        if (results.size > 3) return null
       }
     }
-    val result = results.values.singleOrNull() ?: return null
-    val emergency = context.getSystemService(TelephonyManager::class.java)?.isEmergencyNumber(result.number) ?: true
-    return result.takeUnless { emergency }
+    val phone = context.getSystemService(TelephonyManager::class.java) ?: return null
+    if (results.values.any { phone.isEmergencyNumber(it.number) }) return null
+    return LockedCallPolicy.safeOptions(results.values)
   }
 
   fun place(context: Context, contact: LockedCallPolicy.Contact): Boolean = runCatching {
