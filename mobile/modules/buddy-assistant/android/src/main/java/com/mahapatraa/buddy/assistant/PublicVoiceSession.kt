@@ -82,6 +82,7 @@ internal class PublicVoiceSession(
   @Volatile private var cancelled = false
   private var connection: HttpsURLConnection? = null
 
+  private var privateEngaged = false
   private var authInvitation: String? = null
   private var privateToken: String? = null
   private var privateUntil = 0L
@@ -401,6 +402,7 @@ internal class PublicVoiceSession(
   private data class StandaloneResult(val id: String, val title: String, val at: Long)
   private fun beginPrivate(question: String) {
     val key = grant.privateKey?.takeIf { it.owner == owner } ?: run { privateHandoff(question); return }
+    privateEngaged = true
     releaseMic()
     speak("Authenticate using the Buddy notification to continue privately. Answers may be spoken aloud.", {
       phase("voice-authenticating")
@@ -441,6 +443,7 @@ internal class PublicVoiceSession(
           privateHandoff(question); return@post
         }
         privateToken = token; privateUntil = deadline; privateTurns = 0
+        main.postDelayed({ if (!closed && privateToken == token) finish("Private conversation expired.") }, maxOf(0L, deadline-SystemClock.elapsedRealtime()))
         askPrivate(question)
       }
     }, "BuddyPrivateAuthorize").start()
@@ -548,7 +551,7 @@ internal class PublicVoiceSession(
     }
   }
   private fun endConversation(reason: String, recovery: Boolean = false) {
-    if (privateToken != null || authInvitation != null) {
+    if (privateEngaged) {
       // Never rearm an authenticated conversation across an interruption.
       finish(reason); return
     }
@@ -596,6 +599,7 @@ internal class PublicVoiceSession(
   }
   fun close(revoke: Boolean = true) {
     if (closed) return
+    val revokeParent = PrivateVoicePolicy.mustRevoke(revoke, privateEngaged)
     closed = true; generation++
     PrivateVoiceAuthentication.cancel(context, authInvitation); authInvitation = null
     if (privateToken != null) privateLocal.clear()
@@ -610,6 +614,6 @@ internal class PublicVoiceSession(
     // parent account session and automatically expires the scoped capability.
     val active = synchronized(transportLock) { connection }
     Thread({ runCatching { active?.disconnect() } }, "BuddyPublicVoiceStop").start()
-    if (revoke) grant.revokeAsync()
+    if (revokeParent) grant.revokeAsync()
   }
 }

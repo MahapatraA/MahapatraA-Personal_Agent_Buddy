@@ -10,6 +10,7 @@ internal object PrivateVoicePolicy {
     if (start >= 0 && now >= start && seconds in 1..max && start + seconds * 1000L > now) start + seconds * 1000L else null
   fun canRead(now: Long, until: Long, ownerMatches: Boolean, leaseLive: Boolean) =
     ownerMatches && leaseLive && now < until
+  fun mustRevoke(requested: Boolean, privateEngaged: Boolean) = requested || privateEngaged
   fun canStartTurn(turns: Int) = turns in 0 until MAX_TURNS
   fun historyAllowed(candidate: Boolean, roleHeld: Boolean, permission: Boolean, authorized: Boolean) =
     candidate && roleHeld && permission && authorized

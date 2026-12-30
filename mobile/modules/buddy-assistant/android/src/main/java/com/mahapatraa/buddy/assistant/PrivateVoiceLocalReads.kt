@@ -72,6 +72,7 @@ internal class PrivateVoiceLocalReads(private val context: Context, private val 
         val row = entries.getOrNull(i) ?: return "Choose a numbered item from this list."
         // Re-read permission and current alarm availability before a repeated detail.
         if (source == "alarm" && row !in EventAlarm.privatePending(context, owner, wake)) { clear(); return "That alarm is no longer pending." }
+        if (source == "call" && row !in calls().first) { clear(); return "That missed-call result changed. List missed calls again." }
         check(live() && (source != "call" || callAllowed()))
         selected = i; describe(row)
       }

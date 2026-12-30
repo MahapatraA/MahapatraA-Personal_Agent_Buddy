@@ -24,6 +24,11 @@ class PrivateVoicePolicyTest {
     assertFalse(PrivateVoicePolicy.token("access.jwt.value"))
     assertTrue(PrivateVoicePolicy.token("x".repeat(43)))
   }
+  @Test fun privateInterruptionCannotPreserveParentForPublicRearm() {
+    assertTrue(PrivateVoicePolicy.mustRevoke(false,true))
+    assertTrue(PrivateVoicePolicy.mustRevoke(true,false))
+    assertFalse(PrivateVoicePolicy.mustRevoke(false,false))
+  }
   @Test fun historyRequiresAllFourIndependentGates() {
     assertTrue(PrivateVoicePolicy.historyAllowed(true,true,true,true))
     assertFalse(PrivateVoicePolicy.historyAllowed(false,true,true,true))
