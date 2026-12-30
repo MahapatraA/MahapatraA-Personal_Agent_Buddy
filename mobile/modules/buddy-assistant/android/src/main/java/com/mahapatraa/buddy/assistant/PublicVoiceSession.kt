@@ -87,6 +87,9 @@ internal class PublicVoiceSession(
   private var privateToken: String? = null
   private var privateUntil = 0L
   private var privateTurns = 0
+  private val privateAlarm = PrivateAlarmDialogue()
+  private var privateAlarmQuestion: String? = null
+  private fun editScope() = grant.privateKey?.scopes?.contains(PrivateAlarmEditPolicy.SCOPE)==true
   private val privateLocal by lazy { PrivateVoiceLocalReads(context, owner, wakeToken, grant.privateKey?.scopes.orEmpty()) { privateValid() && allowed() } }
   private fun privateValid() = privateToken != null && PrivateVoicePolicy.canRead(SystemClock.elapsedRealtime(), privateUntil, HandsFreeWake.session?.let { it.owner == owner && it.token == wakeToken } == true, !closed)
   private fun live(g: Int) = !closed && g == generation && allowed()
@@ -255,6 +258,7 @@ internal class PublicVoiceSession(
     val question = transcript?.trim().orEmpty()
     val confirmed = confirmationPending && PublicVoicePolicy.confirmsEvent(question)
     confirmationPending = false
+    val hadReminderPreview = reminderConfirmationPending
     val confirmedReminder = reminderConfirmationPending && PublicVoicePolicy.confirmsReminder(question)
     reminderConfirmationPending = false
     // If this utterance is handled locally, the next request must invalidate
@@ -266,6 +270,7 @@ internal class PublicVoiceSession(
     pendingCall = null
     pendingChoices = null
     if (question.isEmpty() || question.length > 350) {
+      privateAlarm.clear(); privateAlarmQuestion=null
       if (++misses >= 2) endConversation("No speech detected. Public voice ended.")
       else speak("I didn't catch that. Try again.", ::listen)
       return
@@ -278,6 +283,11 @@ internal class PublicVoiceSession(
     }
     turns++
     if (privateToken != null) { askPrivate(question); return }
+    if (PrivateAlarmEditPolicy.confirmationUtterance(question)) { speak("No active private alarm preview.", ::listen); return }
+    if (PrivateAlarmEditPolicy.explicit(question) && !(hadReminderPreview && PrivateAlarmEditPolicy.clean(question) in setOf("cancel alarm","cancel reminder","cancel the alarm","cancel the reminder"))) {
+      if (editScope()) { beginPrivate(question); return }
+      if (!PrivateAlarmEditPolicy.listing(question)) { privateHandoff(question); return }
+    }
     if (PublicVoicePolicy.privateReadRequest(question) && grant.privateKey != null) { beginPrivate(question); return }
     if ((priorCall != null || priorChoices != null) && LockedCallPolicy.cancels(question)) {
       speak("Call cancelled.", ::listen); return
@@ -464,6 +474,16 @@ internal class PublicVoiceSession(
     if (token == null || !privateValid() || !PrivateVoicePolicy.canStartTurn(privateTurns)) { finish("Private conversation ended."); return }
     privateTurns++
     releaseMic()
+    if (privateAlarm.engaged && PublicVoicePolicy.privateReadRequest(question) && !PrivateAlarmEditPolicy.explicit(question)) {
+      privateAlarm.clear(); privateAlarmQuestion=null
+    }
+    if ((PrivateAlarmEditPolicy.explicit(question) && (!PrivateAlarmEditPolicy.listing(question) || editScope())) || privateAlarm.engaged || PrivateAlarmEditPolicy.confirmationUtterance(question)) {
+      if (!editScope()) { privateHandoff(question); return }
+      if (PrivateAlarmEditPolicy.explicit(question) && !PrivateAlarmEditPolicy.listing(question)) privateAlarmQuestion=question
+      privateLocal.clear()
+      askPrivateAlarm(question,token)
+      return
+    }
     phase("voice-thinking")
     val request = ++generation
     Thread({
@@ -480,8 +500,77 @@ internal class PublicVoiceSession(
     }, "BuddyPrivateRead").start()
     main.postDelayed({ if (live(request)) finish("Private request timed out.") }, 40_000L)
   }
+  private fun alarmTurnAuthorized(token:String):Boolean =
+    privatePost("alarm-edit/turn",JSONObject().put("privateToken",token)).optBoolean("authorized",false)
+  private fun privateEditLive(token:String) = privateToken==token && privateValid() && allowed() && editScope() && PrivateVoiceKeys.supported(context)
+  private fun askPrivateAlarm(question:String,token:String) {
+    val key=grant.privateKey?.takeIf { it.owner==owner && editScope() } ?: run { privateHandoff(question);return }
+    phase("voice-thinking")
+    val request=++generation
+    Thread({
+      val ok=runCatching { alarmTurnAuthorized(token) }.getOrDefault(false)
+      main.post {
+        if(!live(request)) return@post
+        if(!ok || !privateEditLive(token)) { privateAlarm.clear(); privateHandoff(privateAlarmQuestion?:question);return@post }
+        val turn=runCatching {
+          val rows=EventAlarm.privateRecurringInventory(context,owner,wakeToken,key) { privateEditLive(token) }
+          privateAlarm.turn(question,rows,System.currentTimeMillis(),SystemClock.elapsedRealtime(),privateUntil)
+        }.getOrNull()
+        if(turn==null) { privateHandoff(privateAlarmQuestion?:question);return@post }
+        when(turn) {
+          is PrivateAlarmDialogue.Turn.Reply -> {
+            if(!privateAlarm.engaged) privateAlarmQuestion=null
+            if(privateEditLive(token)) speak(turn.text,::listen) else finish("Private alarm authorization ended.")
+          }
+          is PrivateAlarmDialogue.Turn.Authenticate -> authenticateAlarmEdit(key,token,turn.proposal,privateAlarmQuestion?:if(turn.proposal.cancel) "Cancel my "+turn.proposal.old.label+" alarm" else "Change my "+turn.proposal.old.label+" alarm")
+        }
+      }
+    },"BuddyPrivateAlarmTurn").start()
+    main.postDelayed({ if(live(request)) finish("Private alarm request timed out.") },15_000L)
+  }
+  private fun authenticateAlarmEdit(key:PrivateVoiceKey,token:String,proposal:PrivateAlarmProposal,fallback:String) {
+    if(!privateEditLive(token) || SystemClock.elapsedRealtime()>=proposal.until) { finish("Alarm confirmation expired.");return }
+    val approval=PrivateAlarmApproval(owner,wakeToken,token,proposal)
+    // The recognizer was released before the request. Fresh OS authentication
+    // of the local exact proposal is required; a spoken yes is never proof.
+    speak("Authenticate using the Buddy notification to approve this exact alarm action.", {
+      if(!privateEditLive(token) || SystemClock.elapsedRealtime()>=proposal.until) { finish("Alarm confirmation expired.");return@speak }
+      phase("voice-authenticating")
+      val request=++generation
+      authInvitation=PrivateVoiceAuthentication.offerAlarm(context,key,approval) { proof ->
+        authInvitation=null
+        if(live(request)) {
+          if(proof==null || !privateEditLive(token)) { privateAlarm.clear();privateHandoff(fallback) }
+          else commitPrivateAlarm(key,token,approval,proof)
+        }
+      }
+      if(authInvitation==null) { privateAlarm.clear(); privateHandoff(fallback) }
+    })
+  }
+  private fun commitPrivateAlarm(key:PrivateVoiceKey,token:String,approval:PrivateAlarmApproval,proof:String) {
+    if(!privateEditLive(token) || !PrivateVoicePolicy.canStartTurn(privateTurns)) { finish("Private alarm authorization ended. Nothing changed.");return }
+    privateTurns++ // Final server revocation check is also charged to the private lease.
+    phase("voice-thinking")
+    val request=++generation
+    Thread({
+      val ok=runCatching { alarmTurnAuthorized(token) }.getOrDefault(false)
+      main.post {
+        if(!live(request))return@post
+        if(!ok || !privateEditLive(token)) { finish("Private alarm authorization ended. Nothing changed.");return@post }
+        val result=runCatching { EventAlarm.applyPrivateRecurring(context,owner,wakeToken,key,token,approval,proof) { privateEditLive(token) } }
+        if(result.isFailure) {
+          privateAlarm.clear(); privateAlarmQuestion=null
+          speak("Alarm changed or authorization or registration was unavailable. No further action was attempted. Unlock Buddy to review.", ::listen)
+        } else {
+          privateAlarm.applied(result.getOrNull());privateAlarmQuestion=null
+          speak(if(approval.proposal.cancel) "Repeating alarm series cancelled." else "Repeating alarm updated on this device.", ::listen)
+        }
+      }
+    },"BuddyPrivateAlarmCommit").start()
+    main.postDelayed({ if(live(request)) finish("Alarm authorization timed out. Nothing changed.") },15_000L)
+  }
   private fun privatePost(path: String, payload: JSONObject): JSONObject {
-    check(path in setOf("challenge", "authorize", "answer"))
+    check(path in setOf("challenge", "authorize", "answer","alarm-edit/turn"))
     val conn = URL(grant.origin + "/api/locked-voice/private/" + path).openConnection() as HttpsURLConnection
     try {
       synchronized(transportLock) { check(!cancelled); connection = conn }
@@ -618,6 +707,7 @@ internal class PublicVoiceSession(
     closed = true; generation++
     PrivateVoiceAuthentication.cancel(context, authInvitation); authInvitation = null
     if (privateToken != null) privateLocal.clear()
+    privateAlarm.clear(); privateAlarmQuestion=null
     privateToken = null; privateUntil = 0
     pendingCall = null
     pendingChoices = null

@@ -780,7 +780,7 @@ export default function App() {
   const pushRef = useRef<PushManager | null>(null);
   const [chatPrefs, setChatPrefs] = useState<PreferenceState>({ owner: null, prefs: defaultPreferences(), busy: false, error: '' });
   const preferenceApi = useRef<BuddyApi | null>(null);
-  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); }, () => {
+  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); if (state.owner && !state.prefs.allowActions) void assistantNative.revokePrivateAlarmEdits(state.owner).catch(() => undefined); }, () => {
     void preferenceApi.current?.invalidatePreferenceSession().catch(() => undefined);
   }));
   const callerRef = useRef<CallerAnnouncementsController | null>(null);
@@ -948,7 +948,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
-          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen api={api} owner={user.id} memoryAllowed={chatPrefs.owner === user.id && !chatPrefs.busy && chatPrefs.prefs.useMemory} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen api={api} owner={user.id} memoryAllowed={chatPrefs.owner === user.id && !chatPrefs.busy && chatPrefs.prefs.useMemory} actionsAllowed={chatPrefs.owner === user.id && !chatPrefs.busy && chatPrefs.prefs.allowActions} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
             openChats={() => navigation.navigate('Conversations')}
             startChat={async () => {
               const account = entryAccount.current;

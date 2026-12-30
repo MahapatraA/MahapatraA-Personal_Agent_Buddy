@@ -351,18 +351,51 @@ internal object EventAlarm {
   fun editRecurring(c:Context,owner:String,id:String,start:Long,at:Long,time:String,days:List<Int>,first:Long):Map<String,Any>{
     val old=recurringSnapshot(c,owner,id,start,at)
     val rule=RecurringAlarmRule(old.recurrence!!.zone,time,days)
+    replaceRecurring(c,old,rule,first)
+    return status(c,owner)
+  }
+  private fun replaceRecurring(c:Context,old:Entry,rule:RecurringAlarmRule,first:Long):Entry {
+    check(old.recurrence?.zone==rule.zone)
     check(exact(c) && canNotify(c) && manager(c).getNotificationChannel(CHANNEL)?.sound!=null)
     require(validStandaloneAlarm(old.label!!,first,System.currentTimeMillis()) && nextRecurringAlarm(rule,first-1)==first)
     check(first==nextRecurringAlarm(rule,System.currentTimeMillis()+1000))
-    if(rule==old.recurrence)return status(c,owner)
-    check(entries(c).none{it.id!=id && it.label.equals(old.label,ignoreCase=true) && it.recurrence==rule})
+    if(rule==old.recurrence)return old
+    check(entries(c).none{it.id!=old.id && it.label.equals(old.label,ignoreCase=true) && it.recurrence==rule})
     val replacement=old.copy(id=UUID.randomUUID().toString(),start=first,at=first,ringing=false,scheduled=false,recurrence=rule,nextAt=null)
     val original=entries(c)
-    save(c,original.map{if(it.id==id)replacement else it})
+    save(c,original.map{if(it.id==old.id)replacement else it})
     try{schedule(c,replacement);replace(c,replacement.copy(scheduled=true))}
     catch(e:Exception){cancelRegistration(c,replacement);save(c,original);throw e}
     stop(c,old)
-    return status(c,owner)
+    return replacement.copy(scheduled=true)
+  }
+  private fun snapshot(item:Entry):RecurringAlarmSnapshot? =
+    item.recurrence?.let { rule -> item.label?.takeIf { item.eventId.startsWith(STANDALONE_ALARM_PREFIX) }?.let { label ->
+      RecurringAlarmSnapshot(item.id,item.eventId,label,item.start,item.at,item.nextAt,item.ringing,rule)
+    } }
+  private fun privateEditAllowed(c:Context,owner:String,wake:String,key:PrivateVoiceKey,authorized:()->Boolean):Boolean {
+    val active=HandsFreeWake.session
+    return active!=null && PrivateAlarmEditPolicy.eligible(android.os.SystemClock.elapsedRealtime(),active.until,
+      sessionOwner==owner && (prefs(c).getString("owner",null)==owner || prefs(c).getString("owner",null)==null) && key.owner==owner,
+      active.owner==owner && active.token==wake && active.publicVoice?.privateKey===key,
+      PrivateAlarmEditPolicy.SCOPE in key.scopes,authorized() && PrivateVoiceKeys.supported(c))
+  }
+  fun privateRecurringInventory(c:Context,owner:String,wake:String,key:PrivateVoiceKey,authorized:()->Boolean):List<RecurringAlarmSnapshot> {
+    check(privateEditAllowed(c,owner,wake,key,authorized))
+    return entries(c).mapNotNull(::snapshot).sortedBy { it.at }
+  }
+  fun applyPrivateRecurring(c:Context,owner:String,wake:String,key:PrivateVoiceKey,privateSession:String,
+    approval:PrivateAlarmApproval,proof:String,authorized:()->Boolean):RecurringAlarmSnapshot? {
+    check(privateEditAllowed(c,owner,wake,key,authorized))
+    check(approval.consume(key,owner,wake,privateSession,android.os.SystemClock.elapsedRealtime(),proof))
+    val proposal=approval.proposal
+    val old=requireNotNull(entries(c).find { snapshot(it)==proposal.old })
+    check(privateEditAllowed(c,owner,wake,key,authorized))
+    if(proposal.cancel) {
+      remove(c,old.id)
+      return null
+    }
+    return snapshot(replaceRecurring(c,old,requireNotNull(proposal.rule),requireNotNull(proposal.first)))
   }
   fun cancelRecurring(c:Context,owner:String,id:String,start:Long,at:Long):Map<String,Any> {
     recurringSnapshot(c,owner,id,start,at)

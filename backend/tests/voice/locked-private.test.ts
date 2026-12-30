@@ -3,7 +3,7 @@ import request from 'supertest';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import { LockedVoiceService } from '../../src/voice/locked-voice';
-import { privateProofMessage, type PrivateKind } from '../../src/voice/private-authorization';
+import { privateProofMessage, type PrivateScope, type PrivateKind } from '../../src/voice/private-authorization';
 import { PrivateReadService, type PrivateSources } from '../../src/voice/private-read';
 import { createLockedVoiceRouter } from '../../src/routes/locked-voice.routes';
 import { errorHandler } from '../../src/middleware/error.middleware';
@@ -13,7 +13,7 @@ function key() {
   return { publicKey: pair.publicKey.export({type:'spki',format:'der'}).toString('base64url'),
     proof: (parent: string, nonce: string) => sign('sha256', Buffer.from(privateProofMessage(parent,nonce)),pair.privateKey).toString('base64url') };
 }
-function fixture(scopes: PrivateKind[] = ['email','event','alarm','reminder','call','memory']) {
+function fixture(scopes: PrivateScope[] = ['email','event','alarm','reminder','call','memory']) {
   let now = Date.parse('2026-12-30T02:00:00Z');
   const active = vi.fn().mockResolvedValue(true);
   const generate = vi.fn().mockRejectedValue(new Error('Private read must not use AI'));
@@ -208,5 +208,43 @@ describe('authenticated private locked voice', () => {
       expect(()=>f.service.issue('other','family',{autoRearm:false,minutes:15,chargingOnly:false,tools:{web:false,calendar:false,timezone:'UTC'},privateReads:{publicKey:f.registered.publicKey,scopes}})).toThrow();
     }
     expect(()=>f.service.issue('other','family',{autoRearm:false,minutes:15,chargingOnly:false,tools:{web:false,calendar:false,timezone:'UTC'},privateReads:{publicKey:'x'.repeat(120),scopes:['email']}})).toThrow();
+  });
+});
+
+describe('private recurring-alarm authorization', () => {
+  it('separates edit scope from read scope and validates only capability tokens on the wire', async () => {
+    const read = fixture(['alarm']);
+    await expect(read.service.privateAlarmEditTurn(read.parent, await read.authorize())).rejects.toMatchObject({status:401});
+    const f = fixture(['alarm_edit']); const token = await f.authorize();
+    const app=express(); app.use(express.json()); app.use('/voice',createLockedVoiceRouter(f.service)); app.use(errorHandler);
+    const turn=(body:object, bearer=f.parent)=>request(app).post('/voice/private/alarm-edit/turn').set('Authorization','Bearer '+bearer).send(body);
+    expect((await turn({privateToken:token,title:'Secret alarm',rule:{}})).status).toBe(400);
+    expect((await turn({privateToken:token},token)).status).toBe(401);
+    const ok=await turn({privateToken:token});
+    expect(ok.status).toBe(200); expect(ok.body).toEqual({authorized:true}); expect(ok.headers['cache-control']).toBe('no-store');
+    expect((await f.service.privateAnswer(f.parent,token,'Check unread emails')).reply).toMatch(/authoriz|scope/i);
+    expect(f.scan).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('shares the bounded private budget and clears authorization on call recovery, replacement and revocation',async()=>{
+    const f=fixture(['alarm_edit','email']); const token=await f.authorize();
+    const other=f.issue('other','other-family'); const otherToken=await f.authorize(other);
+    await expect(f.service.privateAlarmEditTurn(other,token)).rejects.toMatchObject({status:401});
+    await f.service.privateAnswer(f.parent,token,'Show unread emails');
+    for(let i=0;i<7;i++) await f.service.privateAlarmEditTurn(f.parent,token);
+    await expect(f.service.privateAlarmEditTurn(f.parent,token)).rejects.toMatchObject({status:401});
+    await f.service.resetConversation(other,true);
+    await expect(f.service.privateAlarmEditTurn(other,otherToken)).rejects.toMatchObject({status:401});
+    const fresh=await f.authorize(other); f.advance(121_000);
+    await expect(f.service.privateAlarmEditTurn(other,fresh)).rejects.toMatchObject({status:401});
+    const next=await f.authorize(other); f.active.mockResolvedValue(false);
+    await expect(f.service.privateAlarmEditTurn(other,next)).rejects.toMatchObject({status:401});
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('does not send public edit commands or stray confirmations to the model',async()=>{
+    const f=fixture(['alarm_edit']);
+    for (const q of ['Update my morning alarm to 7 AM','Move my alarm to 9 AM','Confirm alarm change','Confirm alarm cancellation']) {
+      expect(await f.service.answerResult(f.parent,q)).toMatchObject({requiresUnlock:true});
+    }
+    expect(f.generate).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,9 @@ import { unauthorized } from '../errors/http-error';
 
 export const privateKinds = ['email', 'event', 'reminder', 'memory', 'alarm', 'call'] as const;
 export type PrivateKind = typeof privateKinds[number];
-export interface PrivateRegistration { publicKey: string; scopes: PrivateKind[] }
+export const privateScopes = [...privateKinds, 'alarm_edit'] as const;
+export type PrivateScope = typeof privateScopes[number];
+export interface PrivateRegistration { publicKey: string; scopes: PrivateScope[] }
 export const PRIVATE_SECONDS = 120;
 export const PRIVATE_TURNS = 8;
 const hash = (s: string) => createHash('sha256').update(s).digest();
@@ -13,9 +15,9 @@ const signatureFormat = /^[A-Za-z0-9_-]{8,144}$/;
 export const privateProofMessage = (token: string, nonce: string) => 'buddy-private-voice-v1|' + token + '|' + nonce;
 
 export function registrationKey(registration: PrivateRegistration): KeyObject {
-  if (!registration.scopes.length || registration.scopes.length > privateKinds.length ||
+  if (!registration.scopes.length || registration.scopes.length > privateScopes.length ||
     new Set(registration.scopes).size !== registration.scopes.length ||
-    !registration.scopes.every(s => privateKinds.includes(s)) ||
+    !registration.scopes.every(s => privateScopes.includes(s)) ||
     !/^[A-Za-z0-9_-]{80,160}$/.test(registration.publicKey)) throw unauthorized();
   try {
     const key = createPublicKey({ key: Buffer.from(registration.publicKey, 'base64url'), type: 'spki', format: 'der' });
@@ -30,13 +32,15 @@ export function registrationKey(registration: PrivateRegistration): KeyObject {
  * enforces auth-per-use in the native client (not remote key attestation). */
 export class PrivateVoiceAuthorization {
   readonly scopes: ReadonlySet<PrivateKind>;
+  readonly alarmEdits: boolean;
   private readonly key: KeyObject;
   private pending?: { nonce: string; until: number };
   private session?: { digest: Buffer; until: number };
   private attempts = 0;
   constructor(registration: PrivateRegistration) {
     this.key = registrationKey(registration);
-    this.scopes = new Set(registration.scopes);
+    this.scopes = new Set(registration.scopes.filter((s): s is PrivateKind => s !== 'alarm_edit'));
+    this.alarmEdits = registration.scopes.includes('alarm_edit');
   }
   clear() { this.pending = undefined; this.session = undefined; }
   challenge(now: number, leaseExpiry: number) {
