@@ -79,6 +79,9 @@ try {
   // Opt-in alarms and the bounded wake microphone service; no exported wake entry.
   const wakeService = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyHandsFreeWakeService');
   const wakeEntry = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyWakeEntryActivity');
+  const privateVoice = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyPrivateVoiceEntryActivity');
+  const voice = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyVoiceInteractionService');
+  const session = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyVoiceInteractionSessionService');
   const assistantPermissions = (assistantManifest['uses-permission'] ?? []).map(item => item.$?.['android:name']).sort();
   const expectedAlarmPermissions = ['POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK'].map(name => 'android.permission.' + name).sort();
   const receiverActions = (alarmReceiver?.['intent-filter'] ?? []).flatMap(filter => (filter.action ?? []).map(action => action.$?.['android:name'])).sort();
@@ -89,14 +92,34 @@ try {
       JSON.stringify(receiverActions) !== JSON.stringify(expectedReceiverActions) ||
       eventAlarm?.$?.['android:exported'] !== 'false' || eventAlarm?.['intent-filter']?.length ||
       eventReceiver?.$?.['android:exported'] !== 'false' || JSON.stringify(eventReceiverActions) !== JSON.stringify(expectedReceiverActions) ||
-      assistantApp?.activity?.length !== 5 || assistantApp?.receiver?.length !== 2) throw Error('Unexpected briefing alarm permissions or public components.');
+      privateVoice?.$?.['android:exported'] !== 'false' || privateVoice?.['intent-filter']?.length ||
+      privateVoice?.$?.['android:showWhenLocked'] === 'true' ||
+      assistantApp?.activity?.length !== 6 || assistantApp?.receiver?.length !== 2) throw Error('Unexpected briefing alarm permissions or public components.');
   if (entry?.$?.['android:exported'] !== 'true' || !entry['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.intent.action.ASSIST')) ||
       tileEntry?.$?.['android:exported'] !== 'false' || tile?.$?.['android:exported'] !== 'true' ||
       tile?.$?.['android:permission'] !== 'android.permission.BIND_QUICK_SETTINGS_TILE' ||
       !tile?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.service.quicksettings.action.QS_TILE')) ||
       wakeService?.$?.['android:exported'] !== 'false' || wakeService?.$?.['android:foregroundServiceType'] !== 'microphone' ||
       wakeService?.['intent-filter']?.length || wakeEntry?.$?.['android:exported'] !== 'false' || wakeEntry?.['intent-filter']?.length ||
-      assistantApp?.service?.length !== 2) throw Error('Unexpected assistant components or background permissions.');
+      assistantApp?.service?.length !== 4) throw Error('Unexpected assistant components or background permissions.');
+  // The only added exported components must be system-bound voice services.
+  // Keep the old API fallback and prevent an accidental mic foreground type.
+  for (const component of [voice, session]) {
+    if (component?.$?.['android:exported'] !== 'true' ||
+        component?.$?.['android:permission'] !== 'android.permission.BIND_VOICE_INTERACTION' ||
+        component?.$?.['android:enabled'] !== '@bool/buddy_system_voice_supported' ||
+        component?.$?.['android:foregroundServiceType']) throw Error('Unexpected voice interaction service permissions.');
+  }
+  const voiceActions = (voice?.['intent-filter'] ?? []).flatMap(filter => (filter.action ?? []).map(action => action.$?.['android:name']));
+  if (JSON.stringify(voiceActions) !== JSON.stringify(['android.service.voice.VoiceInteractionService']) ||
+      session?.['intent-filter']?.length ||
+      !voice?.['meta-data']?.some(item => item.$?.['android:name'] === 'android.voice_interaction' && item.$?.['android:resource'] === '@xml/buddy_voice_interaction'))
+    throw Error('Unexpected Android voice interaction binding configuration.');
+  const voiceRes = new URL('../mobile/modules/buddy-assistant/android/src/main/res/', import.meta.url);
+  if (!readFileSync(new URL('values/buddy_voice_support.xml', voiceRes), 'utf8').includes('name="buddy_system_voice_supported">false</bool>') ||
+      !readFileSync(new URL('values-v31/buddy_voice_support.xml', voiceRes), 'utf8').includes('name="buddy_system_voice_supported">true</bool>') ||
+      !readFileSync(new URL('xml/buddy_voice_interaction.xml', voiceRes), 'utf8').includes('android:sessionService="com.mahapatraa.buddy.assistant.BuddyVoiceInteractionSessionService"'))
+    throw Error('Unexpected voice interaction API support or session metadata.');
   console.log('Native config metadata, protected screening service, disabled release dialer, opt-in debug declarations, private briefing and Calendar alarms and Android autolinking checks passed (not a native build or device test).');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
