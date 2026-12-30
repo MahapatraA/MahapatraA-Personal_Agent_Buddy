@@ -8,12 +8,12 @@ const mocked = vi.hoisted(() => ({
 }));
 vi.mock('react-native', () => ({
   AppState: mocked.appState, Platform: mocked.platform,
-  PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS', READ_PHONE_STATE: 'android.permission.READ_PHONE_STATE' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
+  PermissionsAndroid: { PERMISSIONS: { READ_CONTACTS: 'android.permission.READ_CONTACTS', READ_PHONE_STATE: 'android.permission.READ_PHONE_STATE', READ_CALL_LOG:'android.permission.READ_CALL_LOG' }, RESULTS: { GRANTED: 'granted' }, check: mocked.check, request: mocked.request }
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: mocked.native }));
 import { callerSourceReady } from '../src/caller-announcements';
 import { defaultCallerRules } from '../src/caller-rules';
-import { telephony, callerNative, dialerPreview } from '../src/native-telephony';
+import { telephony, callerNative, dialerPreview, missedCallDevice } from '../src/native-telephony';
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -138,4 +138,20 @@ describe('native background announcement adapter', () => {
     expect(revoke).toHaveBeenCalledExactlyOnceWith('native-session');
     expect(await callerNative.requestPhoneState!()).toBe(false);
   });
+});
+
+it('never requests call-log permission until controlled role and foreground eligibility, and rechecks after grant',async()=>{
+  const capability=vi.fn().mockResolvedValue(false),status=vi.fn().mockResolvedValue('roleRequired');
+  const read=vi.fn().mockResolvedValue({items:[],truncated:false});
+  mocked.native.mockReturnValue({missedCallCapability:capability,missedCallStatus:status,readMissedCalls:read});
+  expect(await missedCallDevice.status()).toBe('roleRequired');
+  expect(await missedCallDevice.request()).toBe(false);
+  expect(mocked.request).not.toHaveBeenCalled();
+  capability.mockResolvedValue(true);
+  mocked.request.mockImplementationOnce(async()=>{capability.mockResolvedValue(false);return 'granted';});
+  expect(await missedCallDevice.request()).toBe(false);
+  expect(await missedCallDevice.read(1,2)).toMatchObject({status:'unavailable'});
+  expect(read).not.toHaveBeenCalled();
+  mocked.appState.currentState='background';
+  expect(await missedCallDevice.status()).toBe('foregroundRequired');
 });

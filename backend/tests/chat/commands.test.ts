@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { classifyCommand, CommandRouter } from '../../src/agents/commands';
+import {planRequest} from '../../src/agents/planner';
 
 const userId = '00000000-0000-4000-8000-000000000001';
 const source = { provider: 'greenhouse' as const, board: 'example', company: 'Example' };
@@ -88,7 +89,7 @@ describe('explicit local commands', () => {
     expect(result).toContain('Today (Asia/Kolkata)');
     expect(result).toContain('Interview invitation');
     await f.router.execute({ kind: 'gmail', scope: 'unreadToday' }, userId);
-    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true, aggregate: true }, expect.any(AbortSignal));
+    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true, oldestUnread:true,limit:10 }, expect.any(AbortSignal));
     f.digest.summarize.mockClear();
     await f.router.execute({ kind: 'gmail' }, userId);
     expect(f.digest.summarize).not.toHaveBeenCalled();
@@ -178,4 +179,10 @@ describe('device time across tools', () => {
     await router.execute({ kind: 'jobs', query: null, monitor: 'Monitor developer jobs daily at 8 am' }, userId, undefined, run);
     expect(propose).toHaveBeenCalledWith(userId, run.id, 'job-monitor', 'job_monitor_configure', expect.objectContaining({ timezone: 'Asia/Kolkata', time: '08:00' }));
   });
+});
+
+it('recognizes explicit historical Calendar event windows without changing Gmail grammar',()=>{
+  expect(planRequest('Show Calendar events between 2030-12-01 and 2030-12-03')).toEqual({kind:'single',command:{kind:'calendar',calendarHistory:{start:'2030-12-01',end:'2030-12-03'}}});
+  expect(planRequest('Show my calendar yesterday')).toEqual({kind:'single',command:{kind:'calendar',window:'yesterday'}});
+  expect(planRequest('Show my meetings in the last seven days')).toEqual({kind:'single',command:{kind:'calendar',calendarHistory:{days:7}}});
 });

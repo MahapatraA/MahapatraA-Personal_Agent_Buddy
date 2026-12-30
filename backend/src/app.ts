@@ -43,7 +43,7 @@ export const createApp = (chatService = new ChatService(), googleService = new G
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/conversations', createConversationRouter());
-  app.use('/api/chat', createChatRouter(chatService));
+  app.use('/api/chat', createChatRouter(chatService,googleService));
   app.use('/api/locked-voice', createLockedVoiceRouter());
   app.use('/api/integrations/calendar', createCalendarRouter(calendar));
   app.use('/api/integrations/google', createGoogleRouter(googleService, intelligence));

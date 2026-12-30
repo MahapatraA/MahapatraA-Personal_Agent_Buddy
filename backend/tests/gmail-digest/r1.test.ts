@@ -95,7 +95,7 @@ describe('R1 historical, account-bound and cross-tool context', () => {
     expect(await router.execute(completed.command, 'owner', undefined, { ...run, allowActions: true })).toContain('connection changed');
     expect(propose).not.toHaveBeenCalled();
     expect(await router.execute(completed.command, 'owner', undefined, { ...run, allowActions: true })).toContain('Review the exact proposal');
-    expect(propose).toHaveBeenCalledExactlyOnceWith('owner', 'run', 'calendar-event', 'calendar_create', expect.objectContaining({ title: 'Interview', start: '2031-01-03T04:30:00.000Z', reminderMinutes: 15 }));
+    expect(propose).toHaveBeenCalledExactlyOnceWith('owner', 'run', 'calendar-event', 'calendar_create', expect.objectContaining({ title: 'Interview', start: '2031-01-03T04:30:00.000Z', reminderMinutes: 15 }), undefined, {gmail:bindingId});
     expect(planWithContext('Schedule that interview using the email date and time in my timezone, remind me 15 minutes before', [previous], now))
       .toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('2031-01-03 at 10 am') } });
     expect(planWithContext(request, [], now).kind).toBe('clarify');

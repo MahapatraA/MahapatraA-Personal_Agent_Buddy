@@ -1,13 +1,15 @@
-import { randomUUID } from 'node:crypto';
-import { exactSender } from '../gmail-digest/filters';
-import { scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
-import { disableBriefingSource } from '../../briefings/repository';
+import { oldestUnreadBatch, type IncrementalCursor } from '../gmail-digest/incremental';
+import { createHash,randomUUID } from 'node:crypto';
+import { exactSender,matchesHeaders } from '../gmail-digest/filters';
+import { inboxQuery,scanInboxPages, type InboxWindow } from '../gmail-digest/scan';
+import { disableBriefingSource, cancelBriefingProposals } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, googleConnections, googleOAuthAttempts, users } from '../../db/schema';
+import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, gmailBriefingCheckpoints, gmailBriefingReviewed, googleConnections, googleOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
 import { GoogleClient } from './client';
+import { GoogleGrantRevoked } from './oauth-client';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Google connection attempt. Start again.');
@@ -75,6 +77,8 @@ export class GoogleService {
         if (email.toLowerCase() !== attempt.intendedEmail)
           throw new HttpError(409, 'The Google account does not match your explicitly selected secondary address. Start again.');
         const bindingId = randomUUID();
+        // Source consent is bound to the previous account, never inherited.
+        await disableBriefingSource(tx,userId,'gmail');
         await tx.insert(googleConnections).values({ userId, bindingId, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh:' + bindingId)), email });
         return { connected: true, email };
       } catch (e) {
@@ -111,14 +115,29 @@ export class GoogleService {
       const [connection] = await tx.select().from(googleConnections).where(eq(googleConnections.userId, userId));
       if (!connection?.bindingId || (expectedBinding && connection.bindingId !== expectedBinding))
         throw new HttpError(409, 'Connect the intended secondary Gmail account again. No messages were accessed.');
-      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh:' + connection.bindingId)), signal);
+      let pair;
+      try { pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh:' + connection.bindingId)), signal); }
+      catch (error) {
+        if (!(error instanceof GoogleGrantRevoked)) throw error;
+        // Erase the invalid credential and its binding-scoped processing state.
+        // Keep saved source preference for truthful unavailable status; explicit
+        // new secondary-account OAuth is required before any further access.
+        await tx.delete(emailAnalysisRequests).where(and(eq(emailAnalysisRequests.userId,userId),isNull(emailAnalysisRequests.consentedAt)));
+        await tx.delete(agentToolContexts).where(inArray(agentToolContexts.runId,tx.select({id:agentRuns.id}).from(agentRuns).innerJoin(conversations,eq(conversations.id,agentRuns.conversationId)).where(eq(conversations.userId,userId))));
+        await tx.delete(gmailBriefingReviewed).where(eq(gmailBriefingReviewed.userId,userId));
+        await tx.delete(gmailBriefingCheckpoints).where(eq(gmailBriefingCheckpoints.userId,userId));
+        await cancelBriefingProposals(tx,userId,new Date());
+        await tx.delete(googleConnections).where(eq(googleConnections.userId,userId));
+        return null;
+      }
       if (pair.refresh) await tx.update(googleConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh:' + connection.bindingId)) }).where(eq(googleConnections.userId, userId));
       return { access: pair.access, bindingId: connection.bindingId };
     });
+    if (!token) throw new GoogleGrantRevoked();
     return { client, token: token.access, bindingId: token.bindingId };
   }
   async scanInbox(userId: string, window: InboxWindow, parent?: AbortSignal, beforePage?: () => Promise<boolean>) {
-    const deadline = AbortSignal.timeout(window.aggregate ? 32_000 : 12000);
+    const deadline = AbortSignal.timeout(window.aggregate || window.oldestUnread ? 32_000 : 12000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (beforePage && !await beforePage()) throw new Error('Digest authorization invalidated');
     signal.throwIfAborted();
@@ -127,10 +146,73 @@ export class GoogleService {
       const [current] = await this.database().select({ bindingId: googleConnections.bindingId }).from(googleConnections).where(eq(googleConnections.userId, userId));
       return current?.bindingId === bindingId && (!beforePage || await beforePage());
     };
+    if(window.oldestUnread){
+      // A user-requested historical search has its own fixed scope, unlike
+      // scheduled reconciliation. Explicit new searches can revisit old mail;
+      // continuation deduplicates within this search without sharing a ledger.
+      inboxQuery(window);
+      if(!window.unreadOnly)throw new HttpError(400,'Oldest unread search requires unread scope.');
+      const from=Math.floor(+window.from/1000),to=Math.floor(+window.to/1000),limit=window.limit??10;
+      const preceding=window.cursor?.oldest;
+      if(preceding&&(preceding.start<from||preceding.start>=to||preceding.end!==to))throw new HttpError(409,'Invalid unread continuation.');
+      const reviewed=new Set(window.cursor?.reviewedHashes??[]);
+      if(reviewed.size>500||[...reviewed].some(h=>!/^\w{64}$/.test(h)))throw new HttpError(409,'Unread continuation limit reached. Start another explicit range.');
+      const digestId=(id:string)=>createHash('sha256').update(bindingId+':'+id).digest('hex');
+      const guard=async()=>{signal.throwIfAborted();if(!await authorized())throw new HttpError(409,'Gmail authorization changed.');};
+      const batch=await oldestUnreadBatch({
+        list:async(start,end,count,pageToken)=>{
+          await guard();
+          const query='in:inbox is:unread '+(start?'after:'+(start-1)+' ':'')+'before:'+end+
+            (window.filters?.sender?' from:'+window.filters.sender.toLowerCase():'')+(window.filters?.subject?' subject:"'+window.filters.subject+'"':'');
+          return client.listIds(token,query,count,pageToken,signal);
+        },
+        known:async ids=>new Set(ids.filter(id=>reviewed.has(digestId(id)))),
+        read:async ids=>{
+          const items=[];
+          for(let i=0;i<ids.length;i+=5){
+            await guard();items.push(...await Promise.all(ids.slice(i,i+5).map(id=>client.read(token,id,signal,true))));
+          }
+          return items.sort((a,b)=>(a.internalDate??Date.parse(a.date))-(b.internalDate??Date.parse(b.date)));
+        }
+      },new Date(to*1000),limit,preceding??{start:from,end:to});
+      await guard();
+      for(const id of batch.ids)reviewed.add(digestId(id));
+      const next=!batch.complete&&reviewed.size<=500?{pageToken:null,skip:0,oldest:batch.cursor,reviewedHashes:[...reviewed]}:undefined;
+      return {items:batch.items.filter(m=>matchesHeaders(m,window.filters??{})&&(m.internalDate===undefined||m.internalDate>=+window.from&&m.internalDate<+window.to)).map(({id,subject,snippet})=>({id,subject,snippet})),complete:batch.complete,bindingId,...(next?{next}:{})};
+    }
     const result = await scanInboxPages((query, cursor, requestSignal, pageSize) => client.search(token, query, cursor, requestSignal, pageSize), window, signal, authorized);
     parent?.throwIfAborted();
     if (!await authorized()) throw new HttpError(409, 'Gmail authorization changed during the request.');
     return { ...result, bindingId };
+  }
+  async incrementalUnread(userId: string, now: Date, limit: number, binding: string, checkpoint: IncrementalCursor | undefined,
+    known: (ids: string[]) => Promise<Set<string>>, parent: AbortSignal, beforePage: () => Promise<boolean>) {
+    const signal = AbortSignal.any([parent, AbortSignal.timeout(25_000)]);
+    if (!await beforePage()) throw new HttpError(409,'Gmail authorization changed.');
+    signal.throwIfAborted();
+    const { client, token, bindingId } = await this.access(userId, signal, binding);
+    const guard = async () => {
+      signal.throwIfAborted();
+      if (!await beforePage() || await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed.');
+    };
+    const batch = await oldestUnreadBatch({
+      list: async (from, to, count, pageToken) => {
+        await guard();
+        const query = 'in:inbox is:unread ' + (from ? 'after:' + (from - 1) + ' ' : '') + 'before:' + to;
+        return client.listIds(token, query, count, pageToken, signal);
+      },
+      known,
+      read: async ids => {
+        const items = [];
+        for (let i = 0; i < ids.length; i += 5) {
+          await guard();
+          items.push(...await Promise.all(ids.slice(i,i+5).map(id => client.read(token,id,signal,true))));
+        }
+        return items.sort((a,b) => (a.internalDate??(Date.parse(a.date)||0)) - (b.internalDate??(Date.parse(b.date)||0)));
+      }
+    }, now, limit, checkpoint);
+    await guard();
+    return { ...batch, bindingId };
   }
   private async assertBinding(userId: string, bindingId: string) {
     if (await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed during the request.');
@@ -142,8 +224,8 @@ export class GoogleService {
     await this.assertBinding(userId, bindingId);
     return result;
   }
-  async read(userId: string, id: string, signal?: AbortSignal) {
-    const { client, token, bindingId } = await this.access(userId, signal);
+  async read(userId: string, id: string, signal?: AbortSignal, expectedBinding?: string) {
+    const { client, token, bindingId } = await this.access(userId, signal, expectedBinding);
     await this.assertBinding(userId, bindingId);
     const result = await client.read(token, id, signal);
     await this.assertBinding(userId, bindingId);

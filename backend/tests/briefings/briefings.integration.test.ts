@@ -1,9 +1,16 @@
+import express from 'express';
+import request from 'supertest';
+import { createBriefingsRouter } from '../../src/routes/briefings.routes';
+import { errorHandler } from '../../src/middleware/error.middleware';
+import { signAccessToken } from '../../src/utils/jwt';
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getDatabase, closeDatabase } from '../../src/db/client';
-import { backgroundJobs, discoveredJobs, googleConnections, users } from '../../src/db/schema';
+import { backgroundJobs, discoveredJobs, googleConnections, refreshTokens, users,dailyBriefings,briefingPreferences } from '../../src/db/schema';
 import { BriefingRepository } from '../../src/briefings/repository';
+import { beginRun,createConversation,finishRun } from '../../src/repositories/conversation.repository';
+import { gmailResultContext,freshGmailContext } from '../../src/agents/tool-context';
 import { JobRepository } from '../../src/jobs/repository';
 const repo = new BriefingRepository(), jobs = new JobRepository();
 const ids: string[] = [];
@@ -21,6 +28,96 @@ async function scheduled(userId: string) {
 describe('briefing persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('binds semantic and selected email reads to the owner snapshot, checks consent after provider completion and rejects arbitrary content fields',async()=>{
+    const a=await account(),b=await account();
+    const auth=async(userId:string)=>{
+      const familyId=randomUUID();
+      await getDatabase().insert(refreshTokens).values({userId,familyId,tokenHash:randomUUID(),expiresAt:new Date(Date.now()+3600000)});
+      return 'Bearer '+signAccessToken(userId,familyId);
+    };
+    const aa=await auth(a),bb=await auth(b);
+    const {bindingId}=await repo.incrementalState(a);
+    await repo.configure(a,{...config,includeGmailDigest:true},before);
+    const settings=(await repo.freshSettings(a))!;
+    const slot='manual-'+randomUUID(), key={day:'2031-01-02',slot};
+    const digest={from:before.toISOString(),to:due.toISOString(),scanned:1,complete:true,counts:{career:1,action:0,security:0,finance:0,updates:0,other:0},
+      highlights:[{category:'career' as const,subject:'Private interview',excerpt:'Private excerpt',actionCue:true,messageId:'mail-1'}]};
+    await repo.storeManual(a,{...key,revision:settings.revision},{sourceStatus:'available',emails:[],truncated:false,gmailDigest:digest,gmailBindingId:bindingId},due);
+    const classifier=vi.fn().mockResolvedValue({intent:'detail',target:{kind:'email',selector:'number',index:0}});
+    const reader={read:vi.fn().mockResolvedValue({id:'mail-1',from:'hr@example.org',subject:'Interview',date:'',text:'Original body',snippet:''})};
+    const app=express();app.use(express.json());app.use('/briefings',createBriefingsRouter(repo,()=>true,undefined,undefined,classifier,reader));app.use(errorHandler);
+    const post=(path:string,token:string,body:object)=>request(app).post('/briefings/'+path).set('Authorization',token).send(body);
+    expect((await post('access',aa,key)).body).toMatchObject({gmail:true,calendar:false});
+    expect((await post('access',bb,key)).status).toBe(409);
+    const input={snapshot:key,question:'Read the first email',consent:true,sources:[{kind:'email',count:1,matches:[]}]};
+    expect((await post('resolve',bb,input)).status).toBe(409);
+    expect((await post('resolve',aa,{...input,sources:[{...input.sources[0],excerpt:'Private excerpt'}]})).status).toBe(400);
+    expect(classifier).not.toHaveBeenCalled();
+    expect((await post('resolve',aa,input)).status).toBe(200);
+    expect(JSON.stringify(classifier.mock.calls)).not.toContain('Private excerpt');
+    expect((await post('email',bb,{snapshot:key,index:0})).status).toBe(409);
+    expect((await post('email',aa,{snapshot:key,index:1})).status).toBe(404);
+    expect((await post('email',aa,{snapshot:key,index:0})).body.text).toBe('Original body');
+    expect(reader.read).toHaveBeenCalledExactlyOnceWith(a,'mail-1',expect.any(AbortSignal),bindingId);
+    reader.read.mockImplementationOnce(async()=>{
+      await repo.configure(a,{...config,includeGmailDigest:false},due);
+      return {id:'mail-1',subject:'Interview',snippet:'',text:'DO NOT RETURN',from:'',date:''};
+    });
+    const denied=await post('email',aa,{snapshot:key,index:0});
+    expect(denied.status).toBe(409);expect(JSON.stringify(denied.body)).not.toContain('DO NOT RETURN');
+    expect((await post('resolve',aa,input)).status).toBe(409);
+    await repo.clear(a);
+    expect((await post('access',aa,key)).status).toBe(409);
+  });
+  it('authorizes semantic descriptors against fresh results independently of the older snapshot and rechecks after classification',async()=>{
+    const owner=await account(),db=getDatabase(),familyId=randomUUID();
+    await db.insert(refreshTokens).values({userId:owner,familyId,tokenHash:randomUUID(),expiresAt:new Date(Date.now()+3600000)});
+    const auth='Bearer '+signAccessToken(owner,familyId);
+    const {bindingId}=await repo.incrementalState(owner);
+    await repo.configure(owner,{...config,includeGmailDigest:true},before);
+    const settings=(await repo.freshSettings(owner))!;
+    const key={day:'2031-01-02',slot:'manual-'+randomUUID()};
+    const digest={from:before.toISOString(),to:due.toISOString(),scanned:1,complete:true,bindingId,counts:{career:1,action:0,security:0,finance:0,updates:0,other:0},
+      highlights:[{category:'career' as const,subject:'Private new interview',excerpt:'Fresh excerpt',actionCue:true,messageId:'mail-1'}]};
+    await repo.storeManual(owner,{...key,revision:settings.revision},{sourceStatus:'available',emails:[],truncated:false,gmailDigest:digest,gmailBindingId:bindingId},due);
+    await db.update(dailyBriefings).set({gmailBindingId:randomUUID()}).where(eq(dailyBriefings.userId,owner));
+    const conversationId=(await createConversation(db,owner)).id;
+    const run=await beginRun(db,owner,conversationId,randomUUID(),'Show interview emails',false,false,'gmail',false,false,true);
+    const context=freshGmailContext(gmailResultContext(digest,{from:before,to:due})!,digest,settings.revision);
+    await finishRun(db,owner,conversationId,run.run.id,{status:'completed',content:'Fresh results'},{providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0},undefined,context,'email');
+    const classifier=vi.fn().mockResolvedValue({intent:'detail',target:{kind:'email',selector:'matched'}});
+    const app=express();app.use(express.json());app.use('/briefings',createBriefingsRouter(repo,()=>true,undefined,undefined,classifier));app.use(errorHandler);
+    const input={snapshot:key,question:'Tell me about the interview',consent:true,sources:[{kind:'email',count:1,matches:[0]}],queryContext:{conversationId,email:run.run.id}};
+    const post=(body:object)=>request(app).post('/briefings/resolve').set('Authorization',auth).send(body);
+    const {queryContext,...old}=input;
+    await post(old).expect(409);
+    await post({...input,sources:[{kind:'email',count:2,matches:[1]}]}).expect(409);
+    await post({...input,queryContext:{...queryContext,conversationId:randomUUID()}}).expect(409);
+    await post(input).expect(200);
+    expect(classifier).toHaveBeenCalledExactlyOnceWith(old);
+    classifier.mockImplementationOnce(async()=>{
+      await db.update(briefingPreferences).set({revision:randomUUID(),includeGmail:false}).where(eq(briefingPreferences.userId,owner));
+      return {intent:'detail',target:{kind:'email',selector:'matched'}};
+    });
+    await post(input).expect(409);
+  });
+  it('commits incremental processing only with the saved snapshot and fences concurrent runs and other mailboxes',async()=>{
+    const user=await account(), other=await account();
+    await repo.configure(user,{...config,includeGmailDigest:true,incrementalGmailBatch:5},before);
+    const settings=await repo.freshSettings(user);
+    const {bindingId}=await repo.incrementalState(user);
+    const batch={bindingId,items:[],ids:['id-a'],previouslyReviewed:0,complete:false,cursor:{start:10,end:100}};
+    const data={sourceStatus:'available' as const,emails:[],truncated:true};
+    const input={day:'2031-01-02',slot:'manual-'+randomUUID(),revision:settings!.revision};
+    const [saved, racing]=await Promise.all([repo.storeManual(user,input,data,due,{batch}),repo.storeManual(user,{...input,slot:'manual-'+randomUUID()},data,due,{batch})]);
+    expect([saved,racing].filter(Boolean)).toHaveLength(1);
+    expect(await repo.knownUnread(user,bindingId,['id-a'])).toEqual(new Set(['id-a']));
+    expect(await repo.knownUnread(other,bindingId,['id-a'])).toEqual(new Set());
+    expect((await repo.incrementalState(user)).checkpoint?.cursor).toEqual(batch.cursor);
+    await repo.clear(user);
+    expect(await repo.knownUnread(user,bindingId,['id-a'])).toEqual(new Set());
+    expect((await repo.incrementalState(user)).checkpoint).toBeUndefined();
+  });
   it('schedules once under concurrent dispatchers, saves once, and isolates and deletes history', async () => {
     const user = await account(), other = await account();
     expect((await repo.configure(user, config, before)).nextRunAt).toEqual(due);

@@ -6,16 +6,26 @@ const isoDate = (date: string) => date >= '1970-01-01' && /^\d{4}-\d{2}-\d{2}$/.
   Number.isFinite(Date.parse(date + 'T00:00:00Z')) && new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) === date;
 const dayMs = 86400000;
 export function parseHistorySuffix(raw: string): { rest: string; history: GmailHistory } | null {
-  const range = / (?:from (\d{4}-\d{2}-\d{2}) (?:to|through) (\d{4}-\d{2}-\d{2})|between (\d{4}-\d{2}-\d{2}) and (\d{4}-\d{2}-\d{2})|on (\d{4}-\d{2}-\d{2})|since (\d{4}-\d{2}-\d{2}))$/i.exec(raw);
+  // Normalize only explicitly year-qualified named dates; preserve the
+  // surrounding range operators and reject ambiguous numeric/omitted years.
+  const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const names='(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+  const date=(year:string,month:string,day:string)=>year+'-'+String(months.indexOf(month.slice(0,3).toLowerCase())+1).padStart(2,'0')+'-'+day.padStart(2,'0');
+  const rangeStart=raw.search(/ (?:from|between|on|since) (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i);
+  const prefix=rangeStart>=0?raw.slice(0,rangeStart):'';
+  const normalized=prefix+(rangeStart>=0?raw.slice(rangeStart):raw).replace(new RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)? ('+names+') (\\d{4})\\b','gi'),(_m,d,m,y)=>date(y,m,d))
+    .replace(new RegExp('\\b('+names+') (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})\\b','gi'),(_m,m,d,y)=>date(y,m,d));
+  const range = / (?:from (\d{4}-\d{2}-\d{2}) (?:to|through) (\d{4}-\d{2}-\d{2})|between (\d{4}-\d{2}-\d{2}) and (\d{4}-\d{2}-\d{2})|on (\d{4}-\d{2}-\d{2})|since (\d{4}-\d{2}-\d{2}))$/i.exec(normalized);
   if (range) {
     const start = range[1] ?? range[3] ?? range[5] ?? range[6];
     const end = range[2] ?? range[4] ?? range[5];
     if (!isoDate(start) || (end && (!isoDate(end) || end < start))) return null;
-    return { rest: raw.slice(0, range.index), history: { start, ...(end ? { end } : {}) } };
+    return { rest: normalized.slice(0, range.index), history: { start, ...(end ? { end } : {}) } };
   }
-  const rolling = / (?:(?:from|in|over) )?(?:the )?(?:last|past) (\d{1,5}) days?$/i.exec(raw);
-  const days = Number(rolling?.[1]);
-  return rolling && days >= 1 && days <= MAX_HISTORY_DAYS && days !== 7
+  const rolling = / (?:(?:from|in|over) )?(?:the )?(?:last|past) (\d{1,5}|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty) (days?|weeks?)$/i.exec(raw);
+  const words:Record<string,number>={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,fourteen:14,thirty:30};
+  const days=rolling?(words[rolling[1].toLowerCase()]??Number(rolling[1]))*(/^week/i.test(rolling[2])?7:1):0;
+  return rolling && days >= 1 && days <= MAX_HISTORY_DAYS && !(days===7&&/^days?$/i.test(rolling[2]))
     ? { rest: raw.slice(0, rolling.index), history: { days } } : null;
 }
 

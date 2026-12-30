@@ -94,6 +94,20 @@ describe('briefing scheduling', () => {
     expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('bindingId');
     expect(store.mock.calls[0][2].gmailDigest).not.toHaveProperty('next');
   });
+  it('starts independent sources concurrently and retains reminders when a provider fails',async()=>{
+    const repo=new BriefingRepository();
+    vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:true,includeGmailDigest:false,includeCalendar:true,includeReminders:true});
+    vi.spyOn(repo,'pendingReminders').mockResolvedValue([{id:randomUUID(),at:new Date(+now+60000).toISOString()}]);
+    const store=vi.spyOn(repo,'store').mockResolvedValue(true);
+    let fail!: (reason:Error)=>void;
+    const gmail={search:vi.fn(()=>new Promise<never>((_,reject)=>{fail=reject;}))};
+    const calendar={list:vi.fn(async()=>({items:[],nextPageToken:null}))};
+    const pending=new BriefingService(repo,gmail,{sendUpdate:vi.fn()},()=>now,calendar).run(job);
+    await vi.waitFor(()=>expect(calendar.list).toHaveBeenCalledOnce());
+    fail(Error('provider unavailable'));
+    expect(await pending).toBe('completed');
+    expect(store.mock.calls[0][2]).toMatchObject({sourceStatus:'unavailable',calendarStatus:'available',reminderStatus:'available'});
+  });
   it('stores late history without sending an expired scheduled notification', async () => {
     const repo = new BriefingRepository();
     vi.spyOn(repo, 'active').mockResolvedValue({ day: '2031-01-02', revision: randomUUID(), push: true, voiceCall: true,
@@ -134,6 +148,7 @@ describe('briefing scheduling', () => {
     expect((await request(app).put('/briefings/settings').set('Authorization', auth).send({ ...settings, consent: true, includeGmailDigest: true })).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization', auth).send({ ...settings, consent: true, includeGmailDigest: true, digestConsent: true })).status).toBe(200);
     expect(configure).toHaveBeenLastCalledWith(userId, { ...settings, includeGmailDigest: true });
+    expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,includeCalendar:true,includeExtendedCalendar:true})).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,times:['08:00','08:00']})).status).toBe(400);
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...settings,consent:true,voiceCall:true})).status).toBe(400);
     const expanded = {...settings, includeGmailDigest: true, includeExtendedGmailDigest: true};
@@ -145,4 +160,36 @@ describe('briefing scheduling', () => {
     expect((await request(app).put('/briefings/settings').set('Authorization',auth).send({...multi,consent:true})).status).toBe(200);
     expect(configure).toHaveBeenLastCalledWith(userId,multi);
   });
+});
+
+it('retains distinct Calendar pages and labels a later provider failure partial',async()=>{
+  const repo=new BriefingRepository();
+  vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:false,includeGmailDigest:false,includeCalendar:true});
+  const store=vi.spyOn(repo,'store').mockResolvedValue(true);
+  const first={id:'e1',title:'Meeting',start:'2031-01-02T09:00:00Z',end:'2031-01-02T10:00:00Z',allDay:false};
+  const second={...first,id:'e2',title:'Interview',start:'2031-01-03T09:00:00Z',end:'2031-01-03T10:00:00Z'};
+  const calendar={list:vi.fn().mockResolvedValueOnce({items:[first],nextPageToken:'next'}).mockResolvedValueOnce({items:[first,second],nextPageToken:'more'}).mockRejectedValueOnce(Error('unavailable'))};
+  expect(await new BriefingService(repo,{search:vi.fn()},{sendUpdate:vi.fn()},()=>now,calendar).run(job)).toBe('completed');
+  expect(store.mock.calls[0][2]).toMatchObject({calendarStatus:'available',events:[first,second],calendarTruncated:true});
+  expect(calendar.list).toHaveBeenCalledTimes(3);
+});
+
+it('collects expanded Calendar pages only with separate consent; deduplicates IDs and flags remaining coverage',async()=>{
+  const repo=new BriefingRepository();
+  const active=vi.spyOn(repo,'active').mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:false,includeGmailDigest:false,includeCalendar:true,includeExtendedCalendar:true});
+  const store=vi.spyOn(repo,'store').mockResolvedValue(true);
+  const calendar={list:vi.fn().mockImplementation(async(_owner,_from,_to,cursor)=>{
+    const page=Number(cursor??0);
+    return {items:Array.from({length:10},(_,i)=>({id:String(page*10+i),title:'Event '+(page*10+i),start:'2031-01-03T09:00:00Z',end:'2031-01-03T10:00:00Z',allDay:false})),nextPageToken:String(page+1)};
+  })};
+  const service=new BriefingService(repo,{search:vi.fn()},{sendUpdate:vi.fn()},()=>now,calendar);
+  expect(await service.run(job)).toBe('completed');
+  expect(calendar.list).toHaveBeenCalledTimes(5);
+  expect(store.mock.calls[0]![2].events).toHaveLength(50);
+  expect(store.mock.calls[0]![2].calendarTruncated).toBe(true);
+  active.mockResolvedValue({day:'2031-01-02',revision:randomUUID(),push:false,includeGmail:false,includeGmailDigest:false,includeCalendar:true});
+  calendar.list.mockClear();
+  await service.run(job);
+  expect(calendar.list).toHaveBeenCalledTimes(1);
+  expect(store.mock.calls[1]![2].events).toHaveLength(10);
 });

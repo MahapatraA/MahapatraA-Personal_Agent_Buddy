@@ -14,6 +14,7 @@ export const approvals = pgTable('approvals', {
   status: approvalStatus('status').notNull().default('pending'),
   payload: jsonb('payload').$type<ApprovalAction>(),
   fingerprint: text('fingerprint').notNull(),
+  semanticFingerprint: text('semantic_fingerprint'),
   resultId: uuid('result_id'),
   errorCode: text('error_code'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

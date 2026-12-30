@@ -1,9 +1,11 @@
 package com.mahapatraa.buddy.telephony
 
 import android.Manifest
+import android.app.Activity
 import android.app.role.RoleManager
 import android.os.Build
 import android.provider.Settings
+import android.provider.CallLog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,6 +13,18 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+
+// Only local call-history authorization may use either eligible system role.
+// IncomingCallControl retains its independent Phone-role-only production gate.
+private fun historyRole(activity: Activity?, held: Boolean): Boolean {
+  if (!BuildConfig.BUDDY_DIALER_PREVIEW || Build.VERSION.SDK_INT < 29 ||
+      !IncomingCallControl.foreground(activity)) return false
+  val manager = activity?.getSystemService(RoleManager::class.java) ?: return false
+  fun eligible(role: String) = runCatching {
+    manager.isRoleAvailable(role) && (!held || manager.isRoleHeld(role))
+  }.getOrDefault(false)
+  return MissedCallPolicy.eligibleRole(eligible(RoleManager.ROLE_DIALER), eligible(RoleManager.ROLE_ASSISTANT))
+}
 
 /** Device-only lookup and explicit handoff to system Phone or a debug-only native preview. */
 class BuddyTelephonyModule : Module() {
@@ -105,6 +119,46 @@ class BuddyTelephonyModule : Module() {
     AsyncFunction("revokeCallerAnnouncement") { token: String ->
       CallerAnnouncements.disable(token)
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("missedCallStatus") {
+      val activity = appContext.currentActivity
+      val supported = Build.VERSION.SDK_INT >= 29
+      MissedCallPolicy.status(DIALER_UI_READY, supported, IncomingCallControl.foreground(activity), historyRole(activity, false),
+        historyRole(activity, true),
+        activity?.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("missedCallCapability") {
+      val activity = appContext.currentActivity
+      BuildConfig.BUDDY_DIALER_PREVIEW && historyRole(activity, true) && IncomingCallControl.foreground(activity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("readMissedCalls") { from: Double, to: Double ->
+      val activity = requireNotNull(appContext.currentActivity)
+      fun authorized() = MissedCallPolicy.allowed(BuildConfig.BUDDY_DIALER_PREVIEW, historyRole(activity, true),
+        IncomingCallControl.foreground(activity),
+        activity.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+      require(from.isFinite() && to.isFinite() && from > 0 && to > from && to - from <= 7 * 86400000.0)
+      check(authorized()) { "Call history is unavailable." }
+      val result = mutableListOf<Map<String, Any?>>()
+      var truncated = false
+      val cursor = activity.contentResolver.query(CallLog.Calls.CONTENT_URI,
+        arrayOf(CallLog.Calls._ID, CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.NUMBER_PRESENTATION),
+        "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.DATE} < ?",
+        arrayOf(CallLog.Calls.MISSED_TYPE.toString(), from.toLong().toString(), to.toLong().toString()),
+        "${CallLog.Calls.DATE} ASC, ${CallLog.Calls._ID} ASC") ?: error("Call history unavailable")
+      cursor.use {
+        while (it.moveToNext()) {
+          if (result.size >= 100) { truncated = true; break }
+          val permitted = it.getInt(4) == CallLog.Calls.PRESENTATION_ALLOWED
+          val number = MissedCallPolicy.number(it.getString(2), permitted)
+          val name = MissedCallPolicy.name(it.getString(1), permitted)
+          result.add(mapOf("id" to it.getLong(0).toString(), "name" to name, "number" to number, "at" to it.getLong(3)))
+        }
+      }
+      check(authorized()) { "Call history authorization changed." }
+      mapOf("items" to result, "truncated" to truncated)
+    }
 
     AsyncFunction("findContacts") { name: String ->
       require(name.isNotBlank() && name.length <= 80)

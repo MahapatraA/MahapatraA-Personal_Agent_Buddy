@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { googleConnections, googleOAuthAttempts, users } from '../../src/db/schema';
+import { GoogleGrantRevoked } from '../../src/integrations/google/oauth-client';
 import { GoogleService } from '../../src/integrations/google/service';
 import { GoogleClient } from '../../src/integrations/google/client';
 import { GMAIL_SCOPE } from '../../src/integrations/google/config';
@@ -82,6 +83,33 @@ describe('Google persistence', () => {
     await expect(service.scanInbox(a, { from: new Date(Date.now()-3600000), to: new Date(), expectedBinding: randomUUID() })).rejects.toThrow();
     expect(client.refresh).not.toHaveBeenCalled();
   });
+  it('scans oldest unread historical scope in bounded pages and carries only binding-scoped hashed IDs across continuations',async()=>{
+    const a=await account(),b=await account(),{service,client,read}=make();
+    for(const owner of [a,b]){
+      const state=new URL((await service.start(owner,'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+      await service.complete(owner,await service.callback(state,'code'));
+    }
+    const rows=[{id:'older',at:20},{id:'first',at:30},{id:'second',at:40},{id:'later',at:90}];
+    const list=vi.spyOn(client,'listIds').mockImplementation(async(_token,query,count,page)=>{
+      const start=Number(/after:(\d+)/.exec(query)?.[1]??'-1')+1,end=Number(/before:(\d+)/.exec(query)?.[1]);
+      expect(query).toContain('is:unread');expect(query).toContain('from:hiring@example.org');expect(count).toBe(2);
+      const matches=rows.filter(r=>r.at>=start&&r.at<end).sort((a,b)=>b.at-a.at).map(r=>r.id),skip=Number(page??0);
+      return {ids:matches.slice(skip,skip+count),next:matches.length>skip+count?String(skip+count):null};
+    });
+    read.mockImplementation(async(_token,id)=>({id,from:'hiring@example.org',subject:'Interview '+id,date:'',snippet:'',text:'',internalDate:rows.find(r=>r.id===id)!.at*1000}));
+    const window={from:new Date(25000),to:new Date(100000),historical:true as const,unreadOnly:true,oldestUnread:true as const,limit:2,filters:{sender:'hiring@example.org'}};
+    const first=await service.scanInbox(a,window);
+    expect(first.items.map(x=>x.id)).toEqual(['first','second']);
+    expect(first.next?.reviewedHashes).toHaveLength(2);
+    expect(JSON.stringify(first.next)).not.toContain('"first"');
+    await expect(service.scanInbox(b,{...window,cursor:first.next,expectedBinding:first.bindingId})).rejects.toThrow();
+    const second=await service.scanInbox(a,{...window,cursor:first.next,expectedBinding:first.bindingId});
+    expect(second.items.map(x=>x.id)).toEqual(['later']);
+    expect(second.complete).toBe(true);
+    expect(read.mock.calls.map(c=>c[1])).toEqual(expect.arrayContaining(['first','second','later']));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(list.mock.calls.every(c=>c[2]===2)).toBe(true);
+  });
   it('removes stored credentials even when OAuth configuration is unavailable', async () => {
     const a = await account();
     const { service, revoke } = make();
@@ -107,5 +135,24 @@ describe('Google persistence', () => {
     await expect(service.complete(a, proof)).rejects.toThrow();
     await expect(service.complete(a, proof)).rejects.toThrow();
     expect(exchange).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('revoked grant processing',()=>{
+  afterEach(async()=>{if(ids.length)await getDatabase().delete(users).where(inArray(users.id,ids.splice(0)));});
+  afterAll(closeDatabase);
+  it('erases only the revoked account and does not retry its invalid refresh credential',async()=>{
+    const a=await account(), b=await account(), {service,client,read}=make();
+    for(const owner of [a,b]){
+      const state=new URL((await service.start(owner,'gmail@example.org')).authorizationUrl).searchParams.get('state')!;
+      await service.complete(owner,await service.callback(state,'code'));
+    }
+    vi.mocked(client.refresh).mockRejectedValueOnce(new GoogleGrantRevoked());
+    await expect(service.read(a,'m1')).rejects.toThrow('revoked');
+    expect(await service.status(a)).toMatchObject({connected:false});
+    expect(await service.status(b)).toMatchObject({connected:true});
+    await expect(service.read(a,'m1')).rejects.toThrow();
+    expect(client.refresh).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
   });
 });

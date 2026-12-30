@@ -4,6 +4,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { calendarConnections, calendarOAuthAttempts, googleConnections, users, backgroundJobs } from '../../src/db/schema';
 import { CalendarService } from '../../src/integrations/calendar/service';
+import { GoogleGrantRevoked } from '../../src/integrations/google/oauth-client';
 import { CalendarClient } from '../../src/integrations/calendar/client';
 import { CALENDAR_SCOPE, CALENDAR_WRITE_SCOPE } from '../../src/integrations/calendar/config';
 import { BriefingRepository } from '../../src/briefings/repository';
@@ -33,6 +34,16 @@ async function connect(service: CalendarService, userId: string) {
 describe('Calendar OAuth and briefing persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('invalidates only a confirmed revoked Calendar grant and never retries or reads that account',async()=>{
+    const a=await account(),b=await account(),{service,refresh,list}=setup();
+    await connect(service,a);await connect(service,b);
+    refresh.mockRejectedValueOnce(new GoogleGrantRevoked());
+    await expect(service.list(a,before,to)).rejects.toThrow('revoked');
+    expect(await service.status(a)).toMatchObject({connected:false});
+    expect(await service.status(b)).toMatchObject({connected:true});
+    await expect(service.list(a,before,to)).rejects.toThrow();
+    expect(refresh).toHaveBeenCalledTimes(1);expect(list).not.toHaveBeenCalled();
+  });
   it('binds state and proof to user, encrypts separate token, rotates and revokes independently', async () => {
     const a = await account(), b = await account(), { service, exchange, list, revoke } = setup();
     await getDatabase().insert(googleConnections).values({ userId: a, refreshToken: 'gmail-token-test', email: 'gmail@example.org' });

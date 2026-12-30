@@ -1,6 +1,9 @@
-import type { GmailResultContext } from '../agents/tool-context';
+import { getFreshContext } from '../briefings/fresh-context';
+import { BriefingRepository } from '../briefings/repository';
+import type {BriefingReference} from '../briefings/reference';
+import type { ToolResultContext } from '../agents/tool-context';
 import { CommandRouter } from '../agents/commands';
-import { planRequest, planMarker, executeBatch } from '../agents/planner';
+import { planRequest, planMarker, executeBatch, restrictUnifiedBriefingPlan } from '../agents/planner';
 import { resolveSemanticIntent } from '../agents/semantic-intent';
 import { classifyFreshness } from '../integrations/web-search/freshness';
 import { WebSearchService } from '../integrations/web-search/service';
@@ -34,11 +37,20 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; queryContinuation?:string; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true);
-    if (started.replayed) return started;
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation);
+    if (started.replayed) {
+      if(input.briefingUnified&&!input.briefingReference&&(started.run.localCommand==='gmail'||started.run.localCommand==='calendar')){
+        const context=await getFreshContext(db,input.userId,input.conversationId,started.run.id);
+        if(context)return {...started,freshQuery:context.context.kind==='gmail'?'email' as const:'event' as const};
+        if(started.run.localCommand==='gmail'||input.queryContinuation||input.message.match(/^(?:show|list|check|read|what)/i))
+          return {...started,freshQuery:started.run.localCommand==='gmail'?'email' as const:'event' as const,
+            message:started.message?{...started.message,content:'Query result expired or authorization changed. Repeat the query.'}:null};
+      }
+      return started;
+    }
     let plan = started.plan ?? planRequest(input.message);
     const originalPlan = plan;
     const runId = started.run.id;
@@ -56,9 +68,11 @@ export class ChatService {
       if (e.kind === 'step' || e.kind === 'tool') notify(e.kind, e);
     };
     let finish: FinishRun;
-    let toolContext: GmailResultContext | undefined;
+    let toolContext: ToolResultContext | undefined;
+    let freshRevision:string|undefined;
+    let freshQuery:'email'|'event'|undefined;
     try {
-      if (!input.briefingActionOnly && !input.briefingUnified) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
+      if (!input.briefingActionOnly && !input.briefingReference && !input.queryContinuation) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
       // Existing local, context and explicit search decisions win. A second,
@@ -68,6 +82,21 @@ export class ChatService {
           () => emit({ kind: 'step', runId, step: 1 }),
           usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
         if (web) plan = { kind: 'single', command: web };
+      }
+      if (input.briefingUnified) {
+        const restricted = restrictUnifiedBriefingPlan(plan);
+        if (restricted !== plan) plan = restricted;
+        if (plan.kind === 'single') {
+          const c = plan.command;
+          const privateRead = c.kind === 'gmail' || c.kind === 'briefing' || c.kind === 'calendar' && !c.eventRequest && !c.draftTitle;
+          if (privateRead) {
+            if(c.kind==='gmail'||c.kind==='calendar')freshQuery=c.kind==='gmail'?'email':'event';
+            const settings = await new BriefingRepository(() => db).freshSettings(input.userId);
+            if (!settings || c.kind === 'gmail' && !settings.includeGmail || c.kind === 'calendar' && !settings.includeCalendar)
+              plan = { kind: 'clarify', content: 'This private source is not authorized for this briefing. Enable it in Briefings first. Nothing was scheduled or accessed.' };
+            else if(c.kind==='gmail'||c.kind==='calendar')freshRevision=settings.revision;
+          }
+        }
       }
       const command = plan.kind === 'single' ? plan.command : null;
       if (plan.kind === 'clarify' || plan.kind === 'batch') {
@@ -88,7 +117,7 @@ export class ChatService {
       } else if (command) {
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
-        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), onContext: context => { toolContext = context; }, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
+        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), freshRevision,onContext: context => { toolContext = context; }, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);
@@ -110,10 +139,10 @@ export class ChatService {
     const metrics: RunMetrics = { providerCalls, toolCalls, inputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? inputTokens : null, outputTokens: plan.kind !== 'chat' && providerCalls === 0 ? 0 : usageKnown ? outputTokens : null };
     const fields = { runId, ...metrics, code: finish.status === 'completed' ? undefined : finish.errorCode };
     try {
-      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext);
+      const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext,freshQuery);
       telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
         { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
-      return saved;
+      return {...saved,...(freshQuery?{freshQuery}:{})};
     } catch (error) {
       telemetry.record('agent_run', 'chat', 'persistence_failed', { ...fields, duration: elapsed(timer) });
       throw error;

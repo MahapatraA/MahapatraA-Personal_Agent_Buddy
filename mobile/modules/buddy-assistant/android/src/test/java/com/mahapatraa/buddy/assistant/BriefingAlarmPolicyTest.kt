@@ -43,6 +43,14 @@ class BriefingAlarmPolicyTest {
     assertEquals(BriefingDisposition.INVALID, briefingDisposition(at, at, at))
     assertEquals(BriefingDisposition.INVALID, briefingDisposition(0, at, 0))
   }
+  @Test fun snoozeNeverExtendsAuthorityOrReplays() {
+    val at=ms("2026-12-27T16:27:00Z")
+    assertEquals(at+60_000L,briefingSnoozeAt(at,at,at+BRIEFING_LEASE_MS,at+600_000L,false))
+    assertNull(briefingSnoozeAt(at,at,at+BRIEFING_LEASE_MS,0,true))
+    assertNull(briefingSnoozeAt(at,at+240_000L,at+BRIEFING_LEASE_MS,0,false))
+    assertNull(briefingSnoozeAt(at,at,at+30_000L,0,false))
+    assertNull(briefingSnoozeAt(at,at,at+BRIEFING_LEASE_MS,at+30_000L,false))
+  }
   @Test(expected = IllegalArgumentException::class) fun duplicateSlotsRejected() {
     nextBriefingOccurrence(listOf("08:00", "08:00"), "UTC", 100)
   }

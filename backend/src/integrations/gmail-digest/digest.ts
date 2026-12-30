@@ -9,7 +9,7 @@ export const MAX_AGGREGATE_MESSAGES = 250;
 export const MAX_DIGEST_HIGHLIGHTS = 10;
 export const digestCategories = ['career', 'action', 'security', 'finance', 'updates', 'other'] as const;
 export type DigestCategory = typeof digestCategories[number];
-export type DigestHighlight = { category: DigestCategory; subject: string; excerpt: string; actionCue: boolean; actions?: EmailAction[] };
+export type DigestHighlight = { category: DigestCategory; subject: string; excerpt: string; actionCue: boolean; actions?: EmailAction[]; messageId?: string };
 export type GmailDigest = {
   from: string; to: string; scanned: number; complete: boolean; counts: Record<DigestCategory, number>;
   highlights: DigestHighlight[]; next?: InboxCursor; bindingId?: string; actionCount?: number; matched?: number;
@@ -56,7 +56,10 @@ const focusMatches = (item: DigestHighlight, focus: GmailFocus) => {
 export function buildDigest(scan: InboxScan, from: Date, to: Date, focus?: GmailFocus, aggregate = false): GmailDigest {
   const unique = [...new Map(scan.items.map(item => [item.id, item])).values()];
   const limit = aggregate ? MAX_AGGREGATE_MESSAGES : MAX_DIGEST_MESSAGES;
-  const classified = unique.slice(0, limit).map(classifyDigestMessage);
+  const classified = unique.slice(0, limit).map(mail => {
+    const item=classifyDigestMessage(mail);
+    return item.category==='security'?item:{...item,messageId:mail.id};
+  });
   const counts = Object.fromEntries(digestCategories.map(category => [category, 0])) as Record<DigestCategory, number>;
   for (const item of classified) counts[item.category]++;
   const matched = focus ? classified.filter(item => focusMatches(item, focus)) : classified;
@@ -74,26 +77,26 @@ const formatHighlight = (item: DigestHighlight) => [
     '  Email mentions “' + timing + '” (verify the date/time).')
 ].join('\n');
 
-export function formatDigest(digest: GmailDigest): string {
+export function formatDigest(digest: GmailDigest,numbered=false): string {
   const groups = digestCategories.filter(category => digest.counts[category] > 0).map(category => category + ': ' + digest.counts[category]).join(', ');
   return [
     'Inbox digest: ' + digest.scanned + ' message' + (digest.scanned === 1 ? '' : 's') + ' reviewed.',
     ...(digest.complete ? [] : ['Partial scan: additional messages may exist or a page was unavailable.']),
     ...(groups ? ['Categories (local keyword estimates): ' + groups + '.'] : []),
     ...(digest.actionCount !== undefined && digest.actionCount > 0 ? [digest.actionCount + ' reviewed messages contain possible action requests.'] : []),
-    ...(digest.highlights.length ? ['Highlights (subject and Gmail snippet):', ...digest.highlights.map(formatHighlight)] : [digest.scanned ? 'No matching highlights in this batch.' : 'No messages returned in this batch.']),
+    ...(digest.highlights.length ? ['Highlights (subject and Gmail snippet):', ...digest.highlights.map((h,index)=>numbered?formatHighlight(h).replace(/^- /,(index+1)+'. '):formatHighlight(h))] : [digest.scanned ? 'No matching highlights in this batch.' : 'No messages returned in this batch.']),
     ...(digest.scanned > digest.highlights.length ? ['Showing ' + digest.highlights.length + ' highlights; other reviewed messages are counted above.'] : []),
     'Check the original emails before acting. No content was sent to an AI provider.'
   ].join('\n');
 }
 
 /** A local topic estimate over the bounded scan, not a sender search. */
-export function formatCareerDigest(digest: GmailDigest): string {
+export function formatCareerDigest(digest: GmailDigest,numbered=false): string {
   const career = digest.highlights.filter(item => item.category === 'career');
   return [
     'Possible career-related emails: ' + digest.counts.career + ' of ' + digest.scanned + ' reviewed (local keyword estimates, not verified recruiter identities or interview status).',
     ...(digest.complete ? [] : ['Partial scan: additional messages may exist or a page was unavailable.']),
-    ...career.map(formatHighlight),
+    ...career.map((h,index)=>numbered?formatHighlight(h).replace(/^- /,(index+1)+'. '):formatHighlight(h)),
     ...(digest.counts.career > career.length ? ['Some matching highlights were omitted by the digest limit.'] : []),
     'Check the original emails before acting. No email content was sent to an AI provider.'
   ].join('\n');
@@ -105,13 +108,13 @@ const focusLabels: Record<GmailFocus, string> = {
   action: 'possibly actionable', reply: 'possibly needing a reply or confirmation', deadline: 'mentioning a possible deadline',
   important: 'potentially important', finance: 'finance-related'
 };
-export function formatFocusedDigest(digest: GmailDigest, focus: GmailFocus): string {
-  if (focus === 'career') return formatCareerDigest(digest);
+export function formatFocusedDigest(digest: GmailDigest, focus: GmailFocus,numbered=false): string {
+  if (focus === 'career' && !numbered) return formatCareerDigest(digest);
   const count = digest.matched ?? digest.highlights.filter(item => focusMatches(item, focus)).length;
   return [
     'Messages ' + focusLabels[focus] + ': ' + count + ' of ' + digest.scanned + ' reviewed (local estimates from subjects and snippets).',
     ...(digest.complete ? [] : ['Partial scan: additional messages may exist or a page was unavailable.']),
-    ...digest.highlights.filter(item => focusMatches(item, focus)).map(formatHighlight),
+    ...digest.highlights.filter(item => focusMatches(item, focus)).map((h,index)=>numbered?formatHighlight(h).replace(/^- /,(index+1)+'. '):formatHighlight(h)),
     ...(count > digest.highlights.length ? ['Some matching highlights were omitted by the digest limit.'] : []),
     ...(count === 0 ? ['No matching cues in the reviewed messages; this does not establish that there are none in Gmail.'] : []),
     'Check the original emails before acting. No email content was sent to an AI provider.'

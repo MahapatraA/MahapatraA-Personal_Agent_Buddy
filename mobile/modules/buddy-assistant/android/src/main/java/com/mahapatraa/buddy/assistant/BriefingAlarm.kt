@@ -29,6 +29,8 @@ import java.util.UUID
 internal object BriefingAlarm {
   private const val CHANNEL = "buddy_briefing_alarm"
   private const val RING = "buddy.briefing.RING"
+  private const val SNOOZE = "buddy.briefing.SNOOZE"
+  private const val RESUME = "buddy.briefing.RESUME"
   private const val DISMISS = "buddy.briefing.DISMISS"
   private const val ID = 3810
   private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -52,6 +54,13 @@ internal object BriefingAlarm {
       PendingIntent.getBroadcast(c, ID, ringIntent(c, token, at),
         PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { alarms(c).cancel(it); it.cancel() }
     }
+  }
+  private fun snoozePending(c: Context, id: String, at: Long, create: Boolean): PendingIntent? =
+    PendingIntent.getBroadcast(c, ID + 4, Intent(c, BuddyBriefingAlarmReceiver::class.java)
+      .setAction(RESUME).setData(Uri.parse("buddy-briefing-snooze:$id:$at")).putExtra("id", id).putExtra("at", at),
+      if (create) flags else PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+  private fun cancelSnooze(c: Context, id: String?, at: Long) {
+    if (id != null && at > 0) runCatching { snoozePending(c,id,at,false)?.let { alarms(c).cancel(it); it.cancel() } }
   }
   private fun channel(c: Context) {
     if (Build.VERSION.SDK_INT >= 26) notifications(c).createNotificationChannel(
@@ -101,6 +110,7 @@ internal object BriefingAlarm {
     val p = prefs(c)
     if (owner != null && p.getString("owner", null) != owner) return
     val token = p.getString("token", null); val at = p.getLong("nextAt", 0)
+    cancelSnooze(c,p.getString("activeId",null),p.getLong("snoozeAt",0))
     check(p.edit().clear().commit())
     answered = null; answeredOwner = null
     cancelPending(c, token, at)
@@ -186,8 +196,9 @@ internal object BriefingAlarm {
     var outcome = "missed"
     try {
       if (disposition == BriefingDisposition.DUE && date != null && slot != null && now < p.getLong("lease", 0) && exact(c) && canNotify(c)) {
+        dismiss(c,p.getString("activeId",null))
         val id = UUID.randomUUID().toString()
-        check(p.edit().putString("activeId", id).putLong("activeAt", at)
+        check(p.edit().putBoolean("snoozeUsed",false).putString("activeId", id).putLong("activeAt", at)
           .putLong("activeUntil", minOf(now + 120000L, at + BRIEFING_INVITATION_MS))
           .putString("activeDate", date).putString("activeSlot", slot).commit())
         try { post(c, id, at); outcome = "posted" }
@@ -216,6 +227,19 @@ internal object BriefingAlarm {
         if (p.getString("owner", null) != null) restore(c, System.currentTimeMillis())
       }
       DISMISS -> dismiss(c, intent.getStringExtra("id"))
+      SNOOZE -> snooze(c,intent.getStringExtra("id"))
+      RESUME -> {
+        val now = System.currentTimeMillis()
+        val id = intent.getStringExtra("id")
+        val due = intent.getLongExtra("at",0)
+        val original = p.getLong("activeAt",0)
+        if (id == null || id != p.getString("activeId",null) || due <= 0 || due != p.getLong("snoozeAt",0)) return
+        if (now < due || !currentBriefing(original,now) || now >= p.getLong("lease",0) || !exact(c) || !canNotify(c)) { dismiss(c,id); return }
+        cancelSnooze(c,id,due)
+        val nextId = UUID.randomUUID().toString()
+        check(p.edit().remove("snoozeAt").putString("activeId",nextId).putLong("activeUntil",minOf(now+120000L,original+BRIEFING_INVITATION_MS)).commit())
+        try { post(c,nextId,original) } catch (_: Exception) { dismiss(c,nextId) }
+      }
       RING -> {
         val now = System.currentTimeMillis()
         val at = intent.getLongExtra("at", 0)
@@ -238,13 +262,33 @@ internal object BriefingAlarm {
       .setContentIntent(open).setDeleteIntent(dismiss).setTimeoutAfter(minOf(120000L, at + BRIEFING_INVITATION_MS - System.currentTimeMillis()).coerceAtLeast(1))
       .setAutoCancel(false).addAction(Notification.Action.Builder(null, "Answer", open).build())
       .addAction(Notification.Action.Builder(null, "Dismiss", dismiss).build())
+    if (!prefs(c).getBoolean("snoozeUsed",false)) {
+      val snooze = PendingIntent.getBroadcast(c, ID + 5, Intent(c,BuddyBriefingAlarmReceiver::class.java)
+        .setAction(SNOOZE).setData(Uri.parse("buddy-alarm-snooze:$id")).putExtra("id",id),flags)
+      builder.addAction(Notification.Action.Builder(null,"Snooze 1 min",snooze).build())
+    }
     if (fullscreen(c) && (notifications(c).getNotificationChannel(CHANNEL)?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH) builder.setFullScreenIntent(open, true)
     notifications(c).notify(ID, builder.build().apply { this.flags = this.flags or Notification.FLAG_INSISTENT or Notification.FLAG_LOCAL_ONLY })
+  }
+  fun snooze(c: Context,id: String?): Boolean {
+    if (!active(c,id) || id == null || !exact(c) || !canNotify(c)) return false
+    val p = prefs(c)
+    val due = briefingSnoozeAt(p.getLong("activeAt",0),System.currentTimeMillis(),p.getLong("lease",0),
+      p.getLong("nextAt",0),p.getBoolean("snoozeUsed",false)) ?: return false
+    check(p.edit().putLong("snoozeAt",due).putBoolean("snoozeUsed",true).putLong("activeUntil",0).commit())
+    try {
+      val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
+      val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
+      alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(due,show),requireNotNull(snoozePending(c,id,due,true)))
+      notifications(c).cancel(ID)
+      return true
+    } catch (_: Exception) { dismiss(c,id); return false }
   }
   fun dismiss(c: Context, id: String?) {
     val p = prefs(c)
     if (id == null || id != p.getString("activeId", null)) return
-    p.edit().remove("activeId").remove("activeAt").remove("activeUntil").remove("activeDate").remove("activeSlot").commit()
+    cancelSnooze(c,id,p.getLong("snoozeAt",0))
+    p.edit().remove("snoozeAt").remove("snoozeUsed").remove("activeId").remove("activeAt").remove("activeUntil").remove("activeDate").remove("activeSlot").commit()
     runCatching { notifications(c).cancel(ID) }
   }
   fun silence(c: Context, id: String?) {
@@ -293,6 +337,7 @@ class BuddyBriefingAlarmActivity : Activity() {
       addView(TextView(context).apply { text = "Buddy briefing"; textSize = 32f; gravity = Gravity.CENTER })
       addView(TextView(context).apply { text = "Answer to listen and talk. Unlock required."; textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
       addView(Button(context).apply { text = "Answer"; setOnClickListener { accept() } })
+      addView(Button(context).apply { text = "Snooze 1 min"; setOnClickListener { if (BriefingAlarm.snooze(this@BuddyBriefingAlarmActivity,this@BuddyBriefingAlarmActivity.id)) finish() } })
       addView(Button(context).apply { text = "Dismiss"; setOnClickListener { reject() } })
     }
     setContentView(content)

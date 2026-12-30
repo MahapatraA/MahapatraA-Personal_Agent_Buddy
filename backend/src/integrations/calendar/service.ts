@@ -1,8 +1,9 @@
-import { disableBriefingSource } from '../../briefings/repository';
+import { disableBriefingSource, cancelBriefingProposals } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
 import { calendarConnections, calendarOAuthAttempts, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
+import { GoogleGrantRevoked } from '../google/oauth-client';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
 import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
 import { CalendarClient, validateWindow } from './client';
@@ -24,6 +25,10 @@ export class CalendarService {
     private readonly clientFactory: (cfg: GoogleConfig, writeAccess?: boolean) => CalendarClient = (cfg, writeAccess) => new CalendarClient(cfg, fetch, writeAccess),
     private readonly enabled: () => boolean = () => calendarConfig() !== null,
     private readonly writesEnabled: () => boolean = calendarWritesEnabled) {}
+  async currentConnection(userId:string) {
+    const [row]=await this.database().select({id:calendarConnections.connectionId}).from(calendarConnections).where(eq(calendarConnections.userId,userId));
+    return row?.id??null;
+  }
   async status(userId: string): Promise<{ configured: boolean; connected: boolean; writeAvailable?: boolean; writeAccess?: boolean }> {
     if (!this.enabled()) return { configured: false, connected: false };
     const [connection] = await this.database().select({ id: calendarConnections.userId, writeAccess: calendarConnections.writeAccess }).from(calendarConnections).where(eq(calendarConnections.userId, userId));
@@ -69,6 +74,7 @@ export class CalendarService {
       try {
         const pair = await client.exchange(decrypt(cfg.key, attempt.code, context(userId, 'code')), decrypt(cfg.key, attempt.verifier, context(userId, 'verifier')));
         refresh = pair.refresh;
+        await disableBriefingSource(tx,userId,'calendar');
         await tx.insert(calendarConnections).values({ userId, writeAccess: attempt.writeAccess, refreshToken: encrypt(cfg.key, refresh, context(userId, 'refresh')) });
         return { connected: true };
       } catch (e) {
@@ -101,10 +107,20 @@ export class CalendarService {
       const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
       if (!connection) throw notConnected();
       const client = this.clientFactory(cfg, connection.writeAccess);
-      const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
+      let pair;
+      try{pair=await client.refresh(decrypt(cfg.key,connection.refreshToken,context(userId,'refresh')),signal);}
+      catch(error){
+        if(!(error instanceof GoogleGrantRevoked))throw error;
+        // Preserve current source preference for truthful partial briefing
+        // status, but invalidate the revoked connection and scoped proposals.
+        await cancelBriefingProposals(tx,userId,new Date());
+        await tx.delete(calendarConnections).where(eq(calendarConnections.userId,userId));
+        return null;
+      }
       if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
-      return { client, token: pair.access };
+      return { client, token: pair.access, connectionId:connection.connectionId };
     });
+    if(!result)throw new GoogleGrantRevoked();
     return result;
   }
   // Called only while holding the owner lock. Disconnect/reconnect
@@ -119,7 +135,14 @@ export class CalendarService {
     const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline;
     await authorization?.check(tx);
     signal.throwIfAborted();
-    const pair = await client.refresh(decrypt(cfg.key, connection.refreshToken, context(userId, 'refresh')), signal);
+    let pair;
+    try{pair=await client.refresh(decrypt(cfg.key,connection.refreshToken,context(userId,'refresh')),signal);}
+    catch(error){
+      if(!(error instanceof GoogleGrantRevoked))throw error;
+      await cancelBriefingProposals(tx,userId,new Date());
+      await tx.delete(calendarConnections).where(eq(calendarConnections.userId,userId));
+      return null;
+    }
     if (pair.refresh) await tx.update(calendarConnections).set({ refreshToken: encrypt(cfg.key, pair.refresh, context(userId, 'refresh')) }).where(eq(calendarConnections.userId, userId));
     // Persist a rotated refresh token even if insertion times out or its response is invalid.
     try {
@@ -162,7 +185,10 @@ export class CalendarService {
   }
   async list(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);
-    const { client, token } = await this.access(userId, signal);
-    return client.list(token, from, to, pageToken, signal);
+    const { client, token,connectionId } = await this.access(userId, signal);
+    if(await this.currentConnection(userId)!==connectionId)throw notConnected();
+    const result=await client.list(token, from, to, pageToken, signal);
+    if(await this.currentConnection(userId)!==connectionId)throw notConnected();
+    return result;
   }
 }

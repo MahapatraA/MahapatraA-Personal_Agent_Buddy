@@ -130,7 +130,7 @@ export function restrictBriefingActionPlan(plan: RequestPlan): RequestPlan {
  * Other local tools, private data reads and batches are not enabled by this scope. */
 export function restrictUnifiedBriefingPlan(plan: RequestPlan): RequestPlan {
   if (plan.kind === 'chat' || plan.kind === 'clarify' ||
-      plan.kind === 'single' && plan.command.kind === 'web') return plan;
+      plan.kind === 'single' && (plan.command.kind === 'web'||plan.command.kind==='gmail'||plan.command.kind==='briefing'||plan.command.kind==='calendar'&&!plan.command.eventRequest&&!plan.command.draftTitle)) return plan;
   return restrictBriefingActionPlan(plan);
 }
 

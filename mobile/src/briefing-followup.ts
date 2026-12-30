@@ -2,7 +2,7 @@ import type { Briefing, ChatInput, ChatResult } from './api';
 import { briefingEmailFollowup, briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 
 export type BriefingFollowup = { kind: 'stop' | 'unavailable' | 'stale' } |
-  { kind: 'local' | 'draft' | 'ai'; text: string } | { kind: 'action'; text: string; runId: string };
+  { kind: 'local' | 'draft' | 'ai'; text: string; query?:{kind:'email'|'event';runId:string} } | { kind: 'action'; text: string; runId: string; query?:{kind:'email'|'event';runId:string} };
 type FollowupPort = {
   current: () => boolean;
   conversationId: () => string | undefined;
@@ -11,17 +11,18 @@ type FollowupPort = {
   chat: (input: ChatInput) => Promise<ChatResult>;
   requestId: () => string;
   timezone: () => string;
+  recovering?: boolean;
 };
 
 /** Local briefing text never enters the chat request. Only separately consented
  * user questions enter chat. Action-only turns stay local; unified turns restrict proposals. */
-export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort, actionMode = false, memory = false): Promise<BriefingFollowup> {
+export async function briefingFollowup(item: Briefing, question: string, aiEnabled: boolean, port: FollowupPort, actionMode = false, memory = false, reference?: ChatInput['briefingReference'], freshQuery=false, queryContinuation?:string): Promise<BriefingFollowup> {
   if (!port.current()) return { kind: 'stale' };
   const text = question.trim();
   if (isBriefingStop(text)) return { kind: 'stop' };
-  const detail = briefingEmailFollowup(item, text);
+  const detail = freshQuery?null:briefingEmailFollowup(item, text);
   if (detail !== null) return { kind: 'local', text: detail };
-  const topic = briefingTopic(text);
+  const topic = freshQuery?null:briefingTopic(text);
   if (topic) return { kind: 'local', text: briefingNarration(item, topic) };
   if ((!aiEnabled && !actionMode) || !text) return { kind: 'draft', text };
   try {
@@ -34,9 +35,10 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
     }
     if (!port.current()) return { kind: 'stale' };
     const result = await port.chat({ conversationId: id, requestId: port.requestId(), message: text,
-      useMemory: aiEnabled && memory, allowActions: actionMode, deviceTimezone: port.timezone(), ...(aiEnabled ? { briefingUnified: true } : actionMode ? { briefingActionOnly: true } : {}) });
+      useMemory: aiEnabled && memory, allowActions: actionMode, deviceTimezone: port.timezone(), ...(reference ? {briefingReference: reference} : {}), ...(queryContinuation?{queryContinuation}:{}), ...(aiEnabled ? { briefingUnified: true } : actionMode ? { briefingActionOnly: true } : {}) });
     if (!port.current()) return { kind: 'stale' };
-    if (result.run.status !== 'completed' || result.replayed || !result.message?.content) return { kind: 'unavailable' };
-    return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id } : { kind: 'ai', text: result.message.content };
+    if (result.run.status !== 'completed' || (result.replayed && !port.recovering) || !result.message?.content) return { kind: 'unavailable' };
+    const query=aiEnabled&&result.freshQuery?{kind:result.freshQuery,runId:result.run.id}:undefined;
+    return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id,...(query?{query}:{}) } : { kind: 'ai', text: result.message.content,...(query?{query}:{}) };
   } catch { return { kind: port.current() ? 'unavailable' : 'stale' }; }
 }

@@ -1,0 +1,1 @@
+ALTER TABLE "briefing_preferences" ADD COLUMN "include_extended_calendar" boolean DEFAULT false NOT NULL;

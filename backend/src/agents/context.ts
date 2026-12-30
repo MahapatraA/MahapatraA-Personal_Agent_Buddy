@@ -1,5 +1,5 @@
 import { stepReminderDraft, type ReminderDraft } from './reminder-draft';
-import type { GmailResultContext } from './tool-context';
+import type { GmailResultContext, ToolResultContext } from './tool-context';
 import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
@@ -21,7 +21,7 @@ export type ContextTurn = {
   finishedAt: Date | null;
   createdAt?: Date;
   toolCalls?: number;
-  toolContext?: GmailResultContext | null;
+  toolContext?: ToolResultContext | null;
 };
 
 type Command = Extract<RequestPlan, { kind: 'single' }>['command'];
@@ -247,7 +247,7 @@ export function planWithContext(message: string, turns: ContextTurn[], now: Date
     draft = planMarker(plan) === turn.localCommand ? step.draft : undefined;
     reminderDraft = planMarker(plan) === turn.localCommand ? step.reminderDraft : undefined;
     sourceBinding = draft || reminderDraft ? step.sourceBinding : undefined;
-    result = turn.localCommand === 'gmail' ? turn.toolContext ?? undefined : undefined;
+    result = turn.localCommand === 'gmail' && turn.toolContext?.kind==='gmail' ? turn.toolContext : undefined;
     // Older explicit named drafts used a Calendar marker. Only reconstruct a
     // matching legacy draft that would have requested details before F3.
     if (!draft && turn.localCommand === 'calendar') {

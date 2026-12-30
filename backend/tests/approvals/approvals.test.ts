@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { PolicyEngine } from '../../src/tools/policy';
 import { ToolRegistry } from '../../src/tools/registry';
 import { ToolExecutor } from '../../src/tools/executor';
-import { actionFingerprint, parseAction } from '../../src/approvals/actions';
+import { actionFingerprint, parseAction,legacyEquivalentFingerprint,semanticActionFingerprint } from '../../src/approvals/actions';
 import { AgentOrchestrator } from '../../src/agents/orchestrator';
 import { createBuiltinRegistry } from '../../src/tools/builtin';
 import type { AIProvider } from '../../src/ai/types';
@@ -47,4 +47,16 @@ describe('approval policy', () => {
     expect(result.content).not.toContain('Already saved');
     expect(generate).toHaveBeenCalledOnce();
   });
+});
+
+it('proves a bounded legacy title witness without equating differing times, owners or delivery',()=>{
+  const id=randomUUID(),run=randomUUID(),owner=randomUUID();
+  const original=parseAction('schedule_reminder',{scheduledAt:'2031-01-01T00:00:00Z',deviceAlarm:{title:'Interview'}});
+  const proposed=parseAction('schedule_reminder',{scheduledAt:'2031-01-01T05:30:00+05:30',deviceAlarm:{title:'INTERVIEW!'}});
+  const fingerprint=actionFingerprint(id,owner,run,original);
+  expect(legacyEquivalentFingerprint(id,owner,run,fingerprint,proposed)).toBe(true);
+  expect(semanticActionFingerprint(id,owner,proposed)).toBe(semanticActionFingerprint(id,owner,original));
+  expect(legacyEquivalentFingerprint(id,randomUUID(),run,fingerprint,proposed)).toBe(false);
+  expect(legacyEquivalentFingerprint(id,owner,run,fingerprint,parseAction('schedule_reminder',{scheduledAt:'2031-01-01T00:01:00Z',deviceAlarm:{title:'Interview'}}))).toBe(false);
+  expect(legacyEquivalentFingerprint(id,owner,run,fingerprint,parseAction('schedule_reminder',{scheduledAt:'2031-01-01T00:00:00Z'}))).toBe(false);
 });
