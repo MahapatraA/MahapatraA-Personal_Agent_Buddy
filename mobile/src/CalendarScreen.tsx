@@ -232,6 +232,7 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
             setNotice('Test alarm registered. Lock your phone to test device delivery.');
           }) }
         ])} />
+        {!!alarms.lastOutcomeAt && <Text>Last alarm outcome: {alarms.lastOutcome === 'posted' ? 'Android accepted the alert (sound not verified)' : alarms.lastOutcome === 'registration_failed' ? 'Registration failed — refresh' : alarms.lastOutcome === 'post_failed' ? 'Alert could not be posted' : alarms.lastOutcome === 'missed' ? 'Missed delivery window' : alarms.lastOutcome} · {new Date(alarms.lastOutcomeAt).toLocaleString()}</Text>}
         {alarms.items.length === 0 && <Text>No Buddy alarms scheduled on this device.</Text>}
         {alarms.items.map(alarm => <View key={alarm.id} style={styles.card}>
           <Text style={styles.heading}>{alarm.label || (alarm.eventId.startsWith('buddy-test:') ? 'Local test alarm' : items.find(item => item.id === alarm.eventId)?.title || 'Calendar event reminder')}</Text>

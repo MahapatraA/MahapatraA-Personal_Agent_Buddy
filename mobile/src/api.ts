@@ -442,12 +442,15 @@ export class BuddyApi {
   }
   notificationStatus() { return this.get(z.object({ enabled: z.boolean() }), '/api/notifications/status'); }
   notificationRegistration(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id)); }
-  registerNotification(id: string, token: string, platform: 'android' | 'ios') {
-    return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'PUT', { token, platform, consent: true });
+  registerNotification(id: string, token: string, platform: 'android' | 'ios', tracked?: true) {
+    return this.get(z.object({ registered: z.boolean(), deliveryBinding: z.string().regex(/^[a-f0-9]{64}$/).optional() }), '/api/notifications/devices/' + encodeURIComponent(id), 'PUT', { token, platform, consent: true, ...(tracked ? { tracked } : {}) });
+  }
+  uploadNotificationReceipts(id: string, items: { deliveryId: string; receivedAt: number; display: 'posted' | 'blocked' | 'unavailable' | 'unknown' }[]) {
+    return this.get(z.object({ saved: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id) + '/receipts', 'POST', { items });
   }
   removeNotification(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id), 'DELETE'); }
   async testNotification(id: string, testId?: string) {
-    const res = await this.authorized('/api/notifications/devices/' + encodeURIComponent(id) + '/test', 'POST', testId ? { testId } : {}, 20000);
+    const res = await this.authorized('/api/notifications/devices/' + encodeURIComponent(id) + '/test', 'POST', testId ? { testId } : {}, 40000);
     if (!res.ok) {
       const diagnostic = z.object({ diagnostic: z.enum(['unregistered', 'sender_mismatch', 'authorization_failed', 'quota', 'unavailable', 'failed', 'not_registered']) }).safeParse(res.value);
       const messages = {

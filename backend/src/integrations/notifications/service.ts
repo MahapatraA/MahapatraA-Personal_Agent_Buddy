@@ -1,13 +1,17 @@
+import { createHmac, randomUUID } from 'node:crypto';
 import { HttpError } from '../../errors/http-error';
 import { fcmConfig, openToken, sealToken, tokenHash, type FcmConfig } from './config';
 import { FcmClient, type NotificationKind, type DeliveryResult } from './fcm';
-import { DatabaseDeviceStore, type DeviceSession, type DeviceStore, type DeviceRecord } from './repository';
+import { DatabaseDeviceStore, type DeviceSession, type DeviceStore, type DeviceRecord, type DeviceReceipt } from './repository';
 
 export type TestFailure = 'unregistered' | 'sender_mismatch' | 'authorization_failed' | 'quota' | 'unavailable' | 'failed' | 'not_registered';
 export class NotificationTestError extends HttpError {
   constructor(status: number, message: string, readonly diagnostic: TestFailure) { super(status, message); }
 }
 const binding = (device: DeviceSession & { installationId: string }) => 'buddy-fcm-v1:' + device.userId + ':' + device.familyId + ':' + device.installationId;
+// A non-authorizing opaque delivery epoch, scoped to the active family, installation and token.
+const deliveryBinding = (device: DeviceSession & { installationId: string; tokenHash: string }, cfg: FcmConfig) =>
+  createHmac('sha256', cfg.tokenKey).update('buddy-push-v1:' + binding(device) + ':' + device.tokenHash).digest('hex');
 export class NotificationService {
   private cached?: { cfg: FcmConfig; client: Pick<FcmClient, 'send'> };
   constructor(private readonly store: DeviceStore = new DatabaseDeviceStore(),
@@ -21,11 +25,11 @@ export class NotificationService {
       this.cached = { cfg, client: this.factory(cfg) };
     return this.cached.client;
   }
-  async register(session: DeviceSession, installationId: string, input: { token: string; platform: 'android' | 'ios' }) {
+  async register(session: DeviceSession, installationId: string, input: { token: string; platform: 'android' | 'ios'; tracked?: boolean }) {
     const cfg = this.config();
     await this.store.register(session, { installationId, platform: input.platform, tokenHash: tokenHash(input.token),
-      tokenCiphertext: sealToken(input.token, cfg.tokenKey, binding({ ...session, installationId })) }, this.now());
-    return { registered: true };
+      tracked: input.platform === 'android' && input.tracked === true, tokenCiphertext: sealToken(input.token, cfg.tokenKey, binding({ ...session, installationId })) }, this.now());
+    return { registered: true, ...(input.platform === 'android' && input.tracked ? { deliveryBinding: deliveryBinding({ ...session, installationId, tokenHash: tokenHash(input.token) }, cfg) } : {}) };
   }
   async registration(session: DeviceSession, installationId: string) {
     return { registered: !!await this.store.owned(session, installationId, this.now()) };
@@ -34,10 +38,27 @@ export class NotificationService {
     await this.store.remove(session, installationId);
     return { registered: false };
   }
-  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string, expiresAt?: Date): Promise<DeliveryResult> {
+  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string, expiresAt?: Date, deliveryId?: string, authorized?: () => Promise<boolean>): Promise<DeliveryResult> {
     let token: string;
     try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); } catch { return 'failed'; }
-    const outcome = expiresAt ? await this.client(cfg).send(token, kind, undefined, expiresAt) : testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind);
+    const current = async () => {
+      try {
+        if (authorized && !await authorized()) return false;
+        const live = await this.store.owned(device, device.installationId, this.now());
+        return !!live && live.tokenHash === device.tokenHash && live.tracked === device.tracked;
+      } catch { return false; }
+    };
+    if (!await current()) return 'failed';
+    const reservation = await this.store.reserve(device, kind, deliveryId ?? testId ?? randomUUID(), this.now());
+    if (!reservation) return 'failed';
+    if (!reservation.fresh) return reservation.status === 'pending' ? 'failed' : reservation.status;
+    if (!await current()) { await this.store.finish(reservation.id, 'failed'); return 'failed'; }
+    let outcome: DeliveryResult;
+    try { outcome = device.tracked ? await this.client(cfg).send(token, kind, testId, expiresAt, {
+      binding: deliveryBinding(device, cfg), id: reservation.id, current
+    }) : expiresAt ? await this.client(cfg).send(token, kind, undefined, expiresAt) : testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind); }
+    catch { outcome = 'failed'; }
+    await this.store.finish(reservation.id, outcome);
     if (outcome === 'unregistered') await this.store.prune(device);
     return outcome;
   }
@@ -53,12 +74,19 @@ export class NotificationService {
     if (result !== 'accepted') throw new NotificationTestError(502, 'Notification could not be accepted by FCM.', 'failed');
     return { accepted: true, ...(testId ? { testId } : {}) };
   }
+  async receipts(session: DeviceSession, installationId: string, records: DeviceReceipt[]) {
+    await this.store.receipts(session, installationId, records, this.now());
+    return { saved: true };
+  }
+  async deliveries(session: DeviceSession, installationId: string) {
+    return { items: await this.store.deliveries(session, installationId, this.now()) };
+  }
   /** Trusted backend callers only. Payloads are fixed and contain no personal data. */
-  async sendUpdate(userId: string, kind: Exclude<NotificationKind, 'test'> = 'update', expiresAt?: Date) {
+  async sendUpdate(userId: string, kind: Exclude<NotificationKind, 'test'> = 'update', expiresAt?: Date, deliveryId?: string, authorized?: () => Promise<boolean>) {
     const cfg = this.configuration();
     if (!cfg || (expiresAt && expiresAt <= this.now())) return { attempted: 0, accepted: 0 }; // Disabled: definitely no delivery attempt.
     const devices = await this.store.active(userId, this.now());
-    const outcomes = await Promise.all(devices.map(d => this.deliver(d, kind, cfg, undefined, expiresAt).catch(() => 'failed' as const)));
+    const outcomes = await Promise.all(devices.map(d => this.deliver(d, kind, cfg, undefined, expiresAt, deliveryId, authorized).catch(() => 'failed' as const)));
     return { attempted: outcomes.length, accepted: outcomes.filter(v => v === 'accepted').length };
   }
 }

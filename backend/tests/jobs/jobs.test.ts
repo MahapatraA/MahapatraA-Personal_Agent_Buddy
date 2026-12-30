@@ -66,7 +66,7 @@ describe('background jobs', () => {
     const notify = vi.fn().mockResolvedValueOnce({ attempted: 2, accepted: 1 }).mockRejectedValueOnce(Error('network'));
     const processor = new JobProcessor(repo, vi.fn(), notify, () => now);
     await processor.process({ id, attempt: 1 }); await processor.process({ id, attempt: 1 });
-    expect(notify).toHaveBeenCalledWith(userId, new Date(now.getTime() + 86400000));
+    expect(notify).toHaveBeenCalledWith(userId, new Date(now.getTime() + 86400000), id);
     expect(finish).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenLastCalledWith(record('reminder'), 'delivery_unconfirmed', now);
   });

@@ -5,7 +5,7 @@ import { AlarmReconciliation } from './alarm-reconciliation';
 import { validAlarmInvitation } from './briefing-alarm-policy';
 export { matchAlarmBriefing, type AlarmInvitation } from './briefing-alarm-policy';
 
-export type AlarmStatus = { supported: boolean; enabled: boolean; exact: boolean; notifications: boolean; fullscreen: boolean; nextAt: number; audible: boolean; leaseExpired?: boolean; lastOutcome?: string };
+export type AlarmStatus = { supported: boolean; enabled: boolean; exact: boolean; notifications: boolean; fullscreen: boolean; nextAt: number; audible: boolean; leaseExpired?: boolean; lastOutcome?: string; snoozeAt?: number };
 type NativeAlarm = {
   briefingAlarmStatus(owner: string): Promise<AlarmStatus>;
   configureBriefingAlarm(owner: string, times: string[], zone: string, optIn: boolean): Promise<AlarmStatus>;

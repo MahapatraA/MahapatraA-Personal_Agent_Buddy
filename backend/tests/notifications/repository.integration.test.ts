@@ -49,6 +49,28 @@ describe('notification registration database', () => {
     await expect(refresh({ refreshToken: a.result.refreshToken })).rejects.toThrow();
     expect(await store.active(a.session.userId, new Date())).toHaveLength(0);
   });
+  it('reserves an occurrence once across callers, records only matching token/family receipts, and removes them on logout', async () => {
+    const a = await account(), b = await account(), store = new DatabaseDeviceStore(), now = new Date();
+    const input = { ...deviceInput(), tracked: true };
+    await store.register(a.session,input,now);
+    const device = (await store.owned(a.session,input.installationId,now))!;
+    const requestId = randomUUID();
+    const results = await Promise.all([store.reserve(device,'reminder',requestId,now),store.reserve(device,'reminder',requestId,now)]);
+    expect(results.filter(r=>r?.fresh)).toHaveLength(1);
+    const id = results[0]!.id;
+    expect(results[1]?.id).toBe(id);
+    await store.finish(id,'accepted');
+    const receipt = { deliveryId:id,receivedAt:now.getTime()+1000,display:'posted' as const };
+    await expect(store.receipts(b.session,input.installationId,[receipt],now)).rejects.toThrow('No active');
+    await store.receipts(a.session,input.installationId,[{ ...receipt, deliveryId:randomUUID() },receipt],now);
+    await store.receipts(a.session,input.installationId,[{...receipt,display:'blocked'}],now);
+    expect(await store.deliveries(a.session,input.installationId,now)).toEqual([expect.objectContaining({id,status:'accepted',display:'posted',receivedAt:new Date(receipt.receivedAt)})]);
+    await store.register(a.session,{...input,tokenHash:tokenHash(randomUUID())},now);
+    expect(await store.deliveries(a.session,input.installationId,now)).toEqual([]);
+    await store.receipts(a.session,input.installationId,[receipt],now);
+    await logout({refreshToken:a.result.refreshToken});
+    await expect(store.deliveries(a.session,input.installationId,now)).rejects.toThrow('expired');
+  });
   it('excludes and cleans stale devices or expired refresh families', async () => {
     const a = await account(), b = await account(), store = new DatabaseDeviceStore(), now = new Date();
     const first = deviceInput(), second = deviceInput();

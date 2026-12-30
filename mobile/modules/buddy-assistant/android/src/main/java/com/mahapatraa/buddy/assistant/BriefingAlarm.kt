@@ -81,10 +81,11 @@ internal object BriefingAlarm {
     val p = prefs(c)
     val matching = p.getString("owner", null) == owner
     val now = System.currentTimeMillis()
-    if (matching && sessionOwner == owner && !p.getBoolean("armed", false) && p.getLong("lease", 0) > now &&
-      exact(c) && canNotify(c)) restore(c, now)
+    if (matching && sessionOwner == owner && (!exact(c) || !canNotify(c) || !p.getBoolean("armed", false)))
+      restore(c, now)
     return mapOf("supported" to (Build.VERSION.SDK_INT >= 26), "enabled" to (p.getString("owner", null) == owner),
       "exact" to exact(c), "notifications" to canNotify(c), "fullscreen" to fullscreen(c),
+      "snoozeAt" to (p.getLong("snoozeAt",0).takeIf { matching && it > now && exact(c) && canNotify(c) && p.getLong("lease",0) > now } ?: 0L),
       "nextAt" to (p.getLong("nextAt", 0).takeIf {
         matching && p.getBoolean("armed", false) && p.getLong("lease", 0) > now && it > now && exact(c) && canNotify(c)
       } ?: 0L),
@@ -174,6 +175,10 @@ internal object BriefingAlarm {
     val p = prefs(c)
     val token = p.getString("token", null) ?: return
     val at = p.getLong("nextAt", 0)
+    val id = p.getString("activeId", null)
+    val due = p.getLong("snoozeAt", 0)
+    if (id != null && due > 0) restoreSnooze(c, id, due, now)
+    else if (id != null && !active(c,id)) dismiss(c,id)
     // Recovery is safe even after process death: the slot is consumed in persistent storage before posting.
     when (briefingDisposition(at, now, p.getLong("handledAt", 0))) {
       BriefingDisposition.FUTURE -> {
@@ -212,7 +217,7 @@ internal object BriefingAlarm {
   private fun active(c: Context, id: String?): Boolean {
     val p = prefs(c); val now = System.currentTimeMillis()
     return id != null && id == p.getString("activeId", null) && now < p.getLong("lease", 0) &&
-      currentBriefing(p.getLong("activeAt", 0), now) && now < p.getLong("activeUntil", 0)
+      currentBriefing(p.getLong("activeAt", 0), now) && now < p.getLong("activeUntil", 0) && exact(c) && canNotify(c)
   }
   fun validInvitation(c: Context, id: String?) = active(c, id)
   fun receive(c: Context, intent: Intent) {
@@ -221,7 +226,7 @@ internal object BriefingAlarm {
       Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
       AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
         if (intent.action != AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
-          dismiss(c, p.getString("activeId", null))
+          if (p.getLong("snoozeAt",0) <= 0) dismiss(c, p.getString("activeId", null))
           answered = null; answeredOwner = null
         }
         if (p.getString("owner", null) != null) restore(c, System.currentTimeMillis())
@@ -232,13 +237,8 @@ internal object BriefingAlarm {
         val now = System.currentTimeMillis()
         val id = intent.getStringExtra("id")
         val due = intent.getLongExtra("at",0)
-        val original = p.getLong("activeAt",0)
         if (id == null || id != p.getString("activeId",null) || due <= 0 || due != p.getLong("snoozeAt",0)) return
-        if (now < due || !currentBriefing(original,now) || now >= p.getLong("lease",0) || !exact(c) || !canNotify(c)) { dismiss(c,id); return }
-        cancelSnooze(c,id,due)
-        val nextId = UUID.randomUUID().toString()
-        check(p.edit().remove("snoozeAt").putString("activeId",nextId).putLong("activeUntil",minOf(now+120000L,original+BRIEFING_INVITATION_MS)).commit())
-        try { post(c,nextId,original) } catch (_: Exception) { dismiss(c,nextId) }
+        restoreSnooze(c, id, due, now)
       }
       RING -> {
         val now = System.currentTimeMillis()
@@ -276,19 +276,43 @@ internal object BriefingAlarm {
     val due = briefingSnoozeAt(p.getLong("activeAt",0),System.currentTimeMillis(),p.getLong("lease",0),
       p.getLong("nextAt",0),p.getBoolean("snoozeUsed",false)) ?: return false
     check(p.edit().putLong("snoozeAt",due).putBoolean("snoozeUsed",true).putLong("activeUntil",0).commit())
-    try {
-      val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
-      val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
-      alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(due,show),requireNotNull(snoozePending(c,id,due,true)))
+    return try {
+      armSnooze(c,id,due)
+      check(p.edit().putString("lastOutcome","snoozed").commit())
       notifications(c).cancel(ID)
-      return true
-    } catch (_: Exception) { dismiss(c,id); return false }
+      true
+    } catch (_: Exception) { dismiss(c,id); p.edit().putString("lastOutcome","registration_failed").commit(); false }
+  }
+  private fun armSnooze(c: Context, id: String, due: Long) {
+    val launch = requireNotNull(c.packageManager.getLaunchIntentForPackage(c.packageName))
+    val show = PendingIntent.getActivity(c, ID + 3, launch, flags)
+    alarms(c).setAlarmClock(AlarmManager.AlarmClockInfo(due,show),requireNotNull(snoozePending(c,id,due,true)))
+  }
+  private fun restoreSnooze(c: Context, id: String, due: Long, now: Long) {
+    val p = prefs(c)
+    val original = p.getLong("activeAt",0)
+    when (recoverBriefingSnooze(original,due,now,p.getLong("lease",0),p.getLong("nextAt",0),exact(c) && canNotify(c))) {
+      BriefingDisposition.FUTURE -> {
+        // An early broadcast or reboot must not consume a still-valid snooze.
+        try { cancelSnooze(c,id,due); armSnooze(c,id,due) }
+        catch (_: Exception) { dismiss(c,id); p.edit().putString("lastOutcome","registration_failed").commit() }
+      }
+      BriefingDisposition.DUE -> {
+        cancelSnooze(c,id,due)
+        val nextId = UUID.randomUUID().toString()
+        check(p.edit().remove("snoozeAt").putString("activeId",nextId)
+          .putLong("activeUntil",minOf(now+120000L,original+BRIEFING_INVITATION_MS)).commit())
+        try { post(c,nextId,original); p.edit().putString("lastOutcome","posted").commit() }
+        catch (_: Exception) { dismiss(c,nextId); p.edit().putString("lastOutcome","post_failed").commit() }
+      }
+      else -> { dismiss(c,id); p.edit().putString("lastOutcome","missed").commit() }
+    }
   }
   fun dismiss(c: Context, id: String?) {
     val p = prefs(c)
     if (id == null || id != p.getString("activeId", null)) return
     cancelSnooze(c,id,p.getLong("snoozeAt",0))
-    p.edit().remove("snoozeAt").remove("snoozeUsed").remove("activeId").remove("activeAt").remove("activeUntil").remove("activeDate").remove("activeSlot").commit()
+    check(p.edit().remove("snoozeAt").remove("snoozeUsed").remove("activeId").remove("activeAt").remove("activeUntil").remove("activeDate").remove("activeSlot").putString("lastOutcome","dismissed").commit())
     runCatching { notifications(c).cancel(ID) }
   }
   fun silence(c: Context, id: String?) {

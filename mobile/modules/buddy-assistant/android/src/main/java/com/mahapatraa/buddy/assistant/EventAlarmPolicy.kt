@@ -20,3 +20,8 @@ internal fun validStandaloneAlarm(label: String, at: Long, now: Long) =
     at > now && at - now >= 1000L && at - now <= 30L * 86400000L
 internal fun alarmSnooze(standalone: Boolean, start: Long, now: Long): Long? =
   if (standalone) now + EVENT_ALARM_SNOOZE_MS else eventAlarmSnooze(start, now)
+
+// At most 30 days of future standalone approval + a clock-change safety margin.
+internal const val STANDALONE_TOMBSTONE_MS = 31L * 86_400_000L
+internal fun standaloneHistoryAvailable(consumed: Int, active: Int) =
+  consumed >= 0 && active >= 0 && consumed.toLong() + active < 512

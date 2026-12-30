@@ -51,6 +51,18 @@ class BriefingAlarmPolicyTest {
     assertNull(briefingSnoozeAt(at,at,at+30_000L,0,false))
     assertNull(briefingSnoozeAt(at,at,at+BRIEFING_LEASE_MS,at+30_000L,false))
   }
+  @Test fun snoozeRecoverySurvivesRebootAndRejectsEarlyReplayOrRevocation() {
+    val at=ms("2026-12-27T16:27:00Z")
+    val due=at+60_000L
+    val lease=at+BRIEFING_LEASE_MS
+    assertEquals(BriefingDisposition.FUTURE,recoverBriefingSnooze(at,due,at+20_000L,lease,0,true))
+    assertEquals(BriefingDisposition.DUE,recoverBriefingSnooze(at,due,due,lease,0,true))
+    assertEquals(BriefingDisposition.INVALID,recoverBriefingSnooze(at,due,at-1,lease,0,true))
+    assertEquals(BriefingDisposition.INVALID,recoverBriefingSnooze(at,due,due,lease,0,false))
+    assertEquals(BriefingDisposition.INVALID,recoverBriefingSnooze(at,due,due,due,0,true))
+    assertEquals(BriefingDisposition.INVALID,recoverBriefingSnooze(at,due,at+BRIEFING_INVITATION_MS,lease,0,true))
+    assertEquals(BriefingDisposition.INVALID,recoverBriefingSnooze(at,due,due,lease,due,true))
+  }
   @Test(expected = IllegalArgumentException::class) fun duplicateSlotsRejected() {
     nextBriefingOccurrence(listOf("08:00", "08:00"), "UTC", 100)
   }

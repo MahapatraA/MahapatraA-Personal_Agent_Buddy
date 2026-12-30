@@ -835,6 +835,8 @@ export default function App() {
       try {
         const current = () => active && entryAccount.current === owner;
         if (!current()) return;
+        if (!owner) await pushNative.clearReceipts?.().catch(() => undefined);
+        if (!current()) return;
         await assistantNative.reconcileWake(owner).catch(() => undefined);
         if (!current()) return;
         await eventAlarm.reconcile(owner).catch(() => undefined);

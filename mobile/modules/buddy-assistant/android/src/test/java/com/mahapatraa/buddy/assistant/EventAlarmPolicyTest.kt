@@ -32,6 +32,12 @@ class EventAlarmPolicyTest {
     assertEquals(now + EVENT_ALARM_SNOOZE_MS, alarmSnooze(true, now, now) ?: -1L)
     assertNull(alarmSnooze(false, now, now))
   }
+  @Test fun boundedTombstonesReserveCapacityForPendingOccurrences() {
+    assertTrue(standaloneHistoryAvailable(480,31))
+    assertFalse(standaloneHistoryAvailable(480,32))
+    assertFalse(standaloneHistoryAvailable(512,0))
+    assertFalse(standaloneHistoryAvailable(-1,0))
+  }
   @Test fun snoozedOccurrenceHasDistinctIdentity() {
     assertNotEquals(eventAlarmIdentity("same-id", 1000), eventAlarmIdentity("same-id", 301000))
     assertNotEquals(eventAlarmIdentity("old-id", 1000), eventAlarmIdentity("new-id", 1000))

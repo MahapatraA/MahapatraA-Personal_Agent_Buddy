@@ -13,8 +13,9 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
   const lock = useRef(false);
   const [test, setTest] = useState(manager.diagnostics());
   const [receipt, setReceipt] = useState(manager.receivedAt());
+  const [history, setHistory] = useState(manager.receiptHistory());
   const [scheduler, setScheduler] = useState<Awaited<ReturnType<PushManager['schedulerDiagnostics']>> | null>(null);
-  useEffect(() => manager.subscribeDiagnostics(() => { setTest(manager.diagnostics()); setReceipt(manager.receivedAt()); }), [manager]);
+  useEffect(() => manager.subscribeDiagnostics(() => { setTest(manager.diagnostics()); setReceipt(manager.receivedAt()); setHistory(manager.receiptHistory()); }), [manager]);
   const refresh = async () => {
     try { await manager.sync(); }
     finally { setScheduler(await manager.schedulerDiagnostics()); }
@@ -53,11 +54,15 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
     <Button title="Send test notification" disabled={busy || !status?.optedIn || !status.enabled} onPress={() => void perform(async () => { await manager.test(); })} />
     {test && <>
       <Text>FCM test: {test.acceptance === 'accepted' ? 'Accepted by Firebase' : test.acceptance === 'sending' ? 'Sending…' : 'Acceptance unconfirmed'}</Text>
-      <Text>{test.receivedAt ? 'Matching device receipt: ' + new Date(test.receivedAt).toLocaleTimeString() : test.acceptance === 'accepted' && !test.correlated ? 'Backend did not confirm test correlation. Update the backend.' : 'Matching device receipt not observed yet. Open a background test alert to confirm receipt.'}</Text>
-      {test.receivedAt && <Text>{test.display === 'posted' ? 'Android accepted the foreground alert; visibility and sound are not guaranteed.' : test.display === 'blocked' ? 'Android blocked the foreground alert. Check channel settings.' : test.display === 'unavailable' ? 'Foreground alert helper unavailable or failed.' : test.display === 'system_opened' ? 'Notification opened from the system tray.' : 'Message received; display not confirmed.'}</Text>}
+      <Text>{test.receivedAt ? 'Matching device receipt: ' + new Date(test.receivedAt).toLocaleTimeString() : test.acceptance === 'accepted' && !test.correlated ? 'Backend did not confirm test correlation. Update the backend.' : 'Matching device receipt not observed yet. Tracked Android alerts record receipt when processed; older builds may require opening the alert.'}</Text>
+      {test.receivedAt && <Text>{test.display === 'posted' ? 'Android accepted the alert; visibility and sound are not guaranteed.' : test.display === 'blocked' ? 'Android blocked the alert. Check channel settings.' : test.display === 'unavailable' ? 'Alert helper unavailable or failed.' : test.display === 'system_opened' ? 'Notification opened from the system tray.' : 'Message received; display not confirmed.'}</Text>}
     </>}
     <Text>{receipt ? 'Last message observed by this app: ' + new Date(receipt).toLocaleString() : 'No message receipt observed in this session. Background notifications may not be observed until opened.'}</Text>
     {Platform.OS === 'android' && <>
+      <Text style={styles.heading}>Recent device receipts</Text>
+      <Text>Stored locally for the current registration. Posting is not proof that you saw or heard an alert.</Text>
+      {history.slice().reverse().slice(0, 8).map(item => <Text key={item.deliveryId}>{item.kind === 'briefing_voice' ? 'Briefing' : item.kind} · {new Date(item.receivedAt).toLocaleString()} — {item.display}</Text>)}
+      {history.length === 0 && <Text>No tracked receipt recorded yet.</Text>}
       <Text style={styles.heading}>Local Android tests</Text>
       <Text>Test the phone's notification channels without Firebase or the backend. Look in the notification shade and check sound settings.</Text>
       <Button title="Test update alert locally" disabled={busy} onPress={() => void perform(() => manager.localTest(false), 'Android accepted local update alert. Check the notification shade.')} />

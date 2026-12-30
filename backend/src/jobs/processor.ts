@@ -11,7 +11,7 @@ export const dispatchSchema = z.strictObject({ id: z.uuid(), attempt: z.number()
 export class JobProcessor {
   constructor(private readonly repository = new JobRepository(),
     private readonly maintenance: () => Promise<unknown> = runMaintenance,
-    private readonly notify: (userId: string, expiresAt: Date) => Promise<{ attempted: number; accepted: number }> = (id, expiresAt) => notifications.sendUpdate(id, 'reminder', expiresAt),
+    private readonly notify: (userId: string, expiresAt: Date, deliveryId: string) => Promise<{ attempted: number; accepted: number }> = (id, expiresAt, deliveryId) => notifications.sendUpdate(id, 'reminder', expiresAt, deliveryId),
     private readonly clock = () => new Date(),
     private readonly briefings = new BriefingService(), private readonly monitoring = new MonitoringService()) {}
   async process(data: unknown) {
@@ -27,7 +27,7 @@ export class JobProcessor {
       else if (job.kind === 'briefing') result = await this.briefings.run(job);
       else if (this.clock().getTime() - job.scheduledAt.getTime() >= 24 * 60 * 60 * 1000) result = 'failed';
       else if (job.userId) {
-        const delivery = await this.notify(job.userId, new Date(job.scheduledAt.getTime() + 24 * 60 * 60 * 1000));
+        const delivery = await this.notify(job.userId, new Date(job.scheduledAt.getTime() + 24 * 60 * 60 * 1000), job.id);
         // An accepted push is not proof of device delivery. Never retry ambiguous sends.
         if (delivery.attempted === 0) result = 'failed';
         else if (delivery.accepted !== delivery.attempted) result = 'delivery_unconfirmed';

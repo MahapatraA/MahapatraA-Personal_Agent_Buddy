@@ -52,3 +52,10 @@ internal fun briefingSnoozeAt(originalAt: Long, now: Long, lease: Long, nextAt: 
   return due.takeIf { !used && currentBriefing(originalAt, now) &&
     it < originalAt + BRIEFING_INVITATION_MS && it < lease && (nextAt <= 0 || it < nextAt) }
 }
+
+/** Re-register an existing snooze, never grant a new invitation or extend its lease. */
+internal fun recoverBriefingSnooze(original: Long, due: Long, now: Long, lease: Long, next: Long, allowed: Boolean): BriefingDisposition =
+  if (!allowed || due <= original || !currentBriefing(original, now) || now >= lease ||
+      due >= lease || due - original >= BRIEFING_INVITATION_MS || (next > 0 && due >= next))
+    BriefingDisposition.INVALID
+  else if (now < due) BriefingDisposition.FUTURE else BriefingDisposition.DUE

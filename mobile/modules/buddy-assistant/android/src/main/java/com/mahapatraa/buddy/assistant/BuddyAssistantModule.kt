@@ -23,7 +23,10 @@ class BuddyAssistantModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("BuddyAssistant")
     Events("entryAvailable", "chargingEnded")
-    OnNewIntent { sendEvent("entryAvailable", emptyMap<String, Any>()) }
+    OnNewIntent { intent ->
+      appContext.reactContext?.let { runCatching { PushReceipts.captureOpen(it,intent) } }
+      sendEvent("entryAvailable", emptyMap<String, Any>())
+    }
     OnActivityEntersForeground {
       // The foreground conversation owns the microphone again; preserve a fresh wake invitation.
       appContext.reactContext?.let { HandsFreeWake.stop(it, "App returned to foreground.", clearWake = false) }
@@ -106,6 +109,24 @@ class BuddyAssistantModule : Module() {
       val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
       ensureChannels(manager)
       manager.areNotificationsEnabled()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("configurePushReceipts") { installation: String, binding: String ->
+      PushReceipts.configure(requireNotNull(appContext.reactContext), installation, binding)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearPushReceipts") {
+      PushReceipts.clear(requireNotNull(appContext.reactContext))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumeTrackedPushOpen") { installation: String ->
+      val context = requireNotNull(appContext.reactContext)
+      PushReceipts.captureOpen(context,appContext.currentActivity?.intent)
+      PushReceipts.consumeOpen(context,installation)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("pushReceiptHistory") { installation: String ->
+      PushReceipts.history(requireNotNull(appContext.reactContext), installation)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("receiveTrackedPush") { binding: String, id: String, kind: String, expiresAt: String, testId: String? ->
+      PushReceipts.receive(requireNotNull(appContext.reactContext), binding, id, kind, expiresAt, testId)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("notificationChannelsStatus") {
@@ -292,7 +313,7 @@ class BuddyAssistantModule : Module() {
 }
 
 
-private fun ensureChannels(manager: NotificationManager) {
+internal fun ensureChannels(manager: NotificationManager) {
       if (Build.VERSION.SDK_INT >= 26) {
         manager.createNotificationChannel(NotificationChannel("buddy_updates", "Buddy updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
           lockscreenVisibility = Notification.VISIBILITY_PRIVATE

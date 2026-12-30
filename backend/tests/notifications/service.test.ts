@@ -17,11 +17,15 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 function fixture() {
   let device: DeviceRecord | null = null;
   const store: DeviceStore = {
-    register: vi.fn(async (actor, input, now) => { device = { ...actor, ...input, updatedAt: now }; }),
+    register: vi.fn(async (actor, input, now) => { device = { ...actor, ...input, tracked: input.tracked ?? false, updatedAt: now }; }),
     owned: vi.fn(async (actor, install) => device && actor.userId === device.userId && actor.familyId === device.familyId && install === device.installationId ? device : null),
     remove: vi.fn(async () => { device = null; }),
     active: vi.fn(async userId => device && device.userId === userId ? [device] : []),
-    prune: vi.fn(async () => { device = null; })
+    prune: vi.fn(async () => { device = null; }),
+    reserve: vi.fn(async () => ({ id: randomUUID(), fresh: true, status: 'pending' as const })),
+    finish: vi.fn(async () => undefined),
+    receipts: vi.fn(async () => undefined),
+    deliveries: vi.fn(async () => [])
   };
   const send = vi.fn< FcmClient['send']>().mockResolvedValue('accepted');
   const service = new NotificationService(store, () => cfg, () => ({ send }));
@@ -138,6 +142,55 @@ describe('FCM notifications', () => {
     f.send.mockResolvedValueOnce('unregistered');
     await expect(f.service.test(session, id)).rejects.toThrow('expired');
     expect(f.store.prune).toHaveBeenCalledOnce();
+  });
+
+  it('data-only tracked messages contain no user data, reuse the reservation and retry explicit UNAVAILABLE only', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503, headers: { 'Retry-After': '12' } }))
+      .mockResolvedValueOnce(json({ name: 'accepted' }));
+    const pause = vi.fn(async () => undefined), current = vi.fn(async () => true);
+    const client = new FcmClient(cfg, async () => 'access', fetcher, pause);
+    const tracked = { binding: 'a'.repeat(64), id: randomUUID(), current };
+    expect(await client.send(token, 'reminder', undefined, new Date(Date.now()+60000), tracked)).toBe('accepted');
+    expect(pause).toHaveBeenCalledExactlyOnceWith(12000);
+    for (const [, init] of fetcher.mock.calls) {
+      const { message } = JSON.parse(String(init?.body));
+      expect(message).not.toHaveProperty('notification');
+      expect(message.data).toMatchObject({ kind: 'reminder', deliveryId: tracked.id, binding: tracked.binding });
+      expect(JSON.stringify(message)).not.toContain(session.userId);
+    }
+  });
+  it('does not retry stale authorization, ambiguous transport or an excessive provider backoff', async () => {
+    const fetcher = vi.fn<typeof fetch>(), pause = vi.fn(async () => undefined);
+    const client = new FcmClient(cfg, async () => 'access', fetcher, pause);
+    const current = vi.fn(async () => true);
+    const tracked = { id: randomUUID(), binding: 'a'.repeat(64), current };
+    fetcher.mockRejectedValueOnce(Error('transport'));
+    expect(await client.send(token, 'update', undefined, undefined, tracked)).toBe('failed');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503, headers: { 'Retry-After': '120' } }));
+    expect(await client.send(token, 'update', undefined, undefined, tracked)).toBe('unavailable');
+    expect(pause).not.toHaveBeenCalled();
+    current.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    fetcher.mockResolvedValueOnce(json({ error: { status: 'UNAVAILABLE' } },503));
+    expect(await client.send(token, 'update', undefined, undefined, tracked)).toBe('failed');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it('returns a family/token-bound tracking epoch and never repeats a reserved delivery', async () => {
+    const f = fixture(), requestId = randomUUID();
+    const a = await f.service.register(session,id,{token,platform:'android',tracked:true});
+    expect(a.deliveryBinding).toMatch(/^[a-f0-9]{64}$/);
+    expect((await f.service.register(session,id,{token,platform:'android',tracked:true})).deliveryBinding).toBe(a.deliveryBinding);
+    expect((await f.service.register(session,id,{token:token+'2',platform:'android',tracked:true})).deliveryBinding).not.toBe(a.deliveryBinding);
+    const deliveryId = randomUUID();
+    vi.mocked(f.store.reserve).mockResolvedValueOnce({ id:deliveryId, fresh:true, status:'pending' })
+      .mockResolvedValueOnce({ id:deliveryId, fresh:false, status:'accepted' });
+    await f.service.test(session,id,requestId);
+    await f.service.test(session,id,requestId);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.send.mock.calls[0][4]).toMatchObject({ id:deliveryId });
+    expect(f.store.finish).toHaveBeenCalledWith(deliveryId,'accepted');
+    await f.service.register({...session,familyId:randomUUID()},id,{token,platform:'android',tracked:true});
+    await expect(f.service.test(session,id,requestId)).rejects.toThrow('No active');
   });
   it('requires authentication, session claim and explicit opt-in, rejects arbitrary notification content', async () => {
     const f = fixture(), app = createApp(undefined, undefined, undefined, f.service);

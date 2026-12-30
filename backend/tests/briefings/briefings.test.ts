@@ -43,7 +43,7 @@ describe('briefing scheduling', () => {
     expect(await new BriefingService(repo,gmail,notifications,()=>now,calendar).run(job)).toBe('completed');
     expect(recent).toHaveBeenCalledExactlyOnceWith(userId,now);
     expect(store.mock.calls[0][2]).toMatchObject({jobsStatus:'available',jobs:[{title:'Engineer',company:'Example',location:'Remote'}]});
-    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing_voice',new Date(now.getTime()+300000));
+    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing_voice',new Date(now.getTime()+300000),job.id,expect.any(Function));
     expect(gmail.search).not.toHaveBeenCalled(); expect(calendar.list).not.toHaveBeenCalled();
   });
   it('uses only selected headers and sends a fixed update only after persistence', async () => {
@@ -54,7 +54,7 @@ describe('briefing scheduling', () => {
     const notifications = { sendUpdate: vi.fn().mockResolvedValue({ attempted: 1, accepted: 1 }) };
     expect(await new BriefingService(repo, gmail, notifications, () => now).run(job)).toBe('completed');
     expect(store.mock.calls[0][2]).toEqual({ sourceStatus: 'available', emails: [{ id: 'a', from: 'x', subject: 'hello', date: 'today' }], truncated: true, calendarStatus: 'not_requested', events: [], calendarTruncated: false });
-    expect(notifications.sendUpdate).toHaveBeenCalledWith(userId,'briefing',new Date(now.getTime()+300000));
+    expect(notifications.sendUpdate).toHaveBeenCalledWith(userId,'briefing',new Date(now.getTime()+300000),job.id,expect.any(Function));
     expect(gmail.search.mock.calls[0][0]).toBe(userId);
     store.mockResolvedValue(false);
     notifications.sendUpdate.mockClear();
@@ -74,7 +74,7 @@ describe('briefing scheduling', () => {
     expect(gmail.search).not.toHaveBeenCalled();
     expect(calendar.list).not.toHaveBeenCalled();
     expect(store.mock.calls[0][2]).toMatchObject({ gmailDigest: summary, emails: [], sourceStatus: 'available', truncated: true });
-    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing',new Date(now.getTime()+300000));
+    expect(notifications.sendUpdate).toHaveBeenCalledExactlyOnceWith(userId,'briefing',new Date(now.getTime()+300000),job.id,expect.any(Function));
     active.mockResolvedValue(null);
     expect(await service.run(job)).toBe('failed');
     expect(digest.summarize).toHaveBeenCalledOnce();
