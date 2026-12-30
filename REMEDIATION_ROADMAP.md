@@ -30,7 +30,7 @@ The 98 exact recovered rows are now persisted in [F20_BASELINE.md](F20_BASELINE.
 | F19 | 1 | 4 | 1 | 0 | 1 |
 | Total | 50 | 37 | 1 | 9 | 1 |
 
-PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages.
+PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages. See F20_CURRENT.md for the current 53/34/1/0/9/1 split (35 software/evidence gaps); P1 PR #99 remains open pending exact-head and connected evidence. This baseline table is immutable.
 
 ## Fixed sequence
 Phase IDs below are local execution labels, not new feature IDs. R1–R14 refer to F20 findings, not earlier PR milestone labels. Exact criterion mapping must be recovered from section 03 and findings section 05 before implementation. Cross-phase criteria remain partial until all obligations are met. PR numbers are assigned by GitHub, not fixed.

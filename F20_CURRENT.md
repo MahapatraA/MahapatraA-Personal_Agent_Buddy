@@ -13,13 +13,13 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F2.3 | Web outage and untrusted-source handling | FULFILLED | FULFILLED |
 | F3.1 | Clarify event and reminder slots over turns | FULFILLED | FULFILLED |
 | F3.2 | Cancel, expire, roll over and invalidate drafts | FULFILLED | FULFILLED |
-| F3.3 | Bind retry to same request, permissions and account | PARTIAL | PARTIAL |
+| F3.3 | Bind retry to same request, permissions and account | PARTIAL | FULFILLED |
 | F4.1 | Persist bounded Gmail-to-Calendar references | FULFILLED | FULFILLED |
 | F4.2 | Fresh explicit queries replace old briefing references | FULFILLED | FULFILLED |
 | F4.3 | Pronouns, ordinals, named ambiguity and pagination across sources | PARTIAL | PARTIAL |
 | F4.4 | Contextual reminder and Calendar proposals | PARTIAL | PARTIAL |
 | F4.5 | Callback references and explicit handoff | FULFILLED | FULFILLED |
-| F4.6 | Semantic action identity across legacy/current approvals | PARTIAL | PARTIAL |
+| F4.6 | Semantic action identity across legacy/current approvals | PARTIAL | FULFILLED |
 | F5.1 | Oldest unread ordering in the requested scope | PARTIAL | PARTIAL |
 | F5.2 | Small configurable batches, efficient deterministic filtering | PARTIAL | PARTIAL |
 | F5.3 | Durable owner/mailbox checkpoints, concurrency and deduplication | FULFILLED | FULFILLED |
@@ -35,7 +35,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F7.1 | Flexible event dates, speech, time, duration and reminders | PARTIAL | PARTIAL |
 | F7.2 | Timezone, DST and ambiguous or past time | FULFILLED | FULFILLED |
 | F7.3 | Write OAuth, exact approval, idempotent Calendar creation | FULFILLED | FULFILLED |
-| F7.4 | Event-linked local alarm handoff | PARTIAL | PARTIAL |
+| F7.4 | Event-linked local alarm handoff | PARTIAL | FULFILLED |
 | F8.1 | Conversational reminders and standalone ringing without Calendar | FULFILLED | FULFILLED |
 | F8.2 | Manual, chat and voice proposals and explicit approval | PARTIAL | PARTIAL |
 | F8.3 | Server reminder jobs vs native registration and error truth | FULFILLED | FULFILLED |
@@ -109,11 +109,11 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 |---|---:|---:|---:|---:|---:|---:|---:|
 | F1 | 2 | 2 | 0 | 0 | 0 | 0 | 4 |
 | F2 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
-| F3 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
-| F4 | 3 | 3 | 0 | 0 | 0 | 0 | 6 |
+| F3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
+| F4 | 4 | 2 | 0 | 0 | 0 | 0 | 6 |
 | F5 | 3 | 6 | 0 | 0 | 0 | 0 | 9 |
 | F6 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
-| F7 | 2 | 2 | 0 | 0 | 0 | 0 | 4 |
+| F7 | 3 | 1 | 0 | 0 | 0 | 0 | 4 |
 | F8 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F9 | 5 | 7 | 0 | 0 | 0 | 0 | 12 |
 | F10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 |
@@ -126,6 +126,6 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F17 | 5 | 0 | 0 | 0 | 1 | 0 | 6 |
 | F18 | 7 | 2 | 0 | 0 | 1 | 0 | 10 |
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
-| Total | 50 | 37 | 1 | 0 | 9 | 1 | 98 |
+| Total | 53 | 34 | 1 | 0 | 9 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 38. P1 verification pending; see RELEASE_ACCEPTANCE.md.
+Software/evidence gaps (PARTIAL + MISSING): 35. P1 remains open pending remaining production-path verification and exact-head checks; see RELEASE_ACCEPTANCE.md.
