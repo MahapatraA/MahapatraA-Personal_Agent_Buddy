@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HandsFreeWakePolicyTest {
+  @Test fun withdrawalMatchesOnlyCurrentOwnerAndRelevantScopes() {
+    assertTrue(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "memory", setOf("memory"), 0))
+    assertFalse(HandsFreeWakePolicy.matchesWithdrawal("other", "owner", "memory", setOf("memory"), 0))
+    assertFalse(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "memory", setOf("gmail"), 10))
+    assertTrue(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "actions", setOf("alarm_edit"), 0))
+    assertTrue(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "actions", emptySet(), 2))
+    assertTrue(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "actions", emptySet(), 8))
+    assertFalse(HandsFreeWakePolicy.matchesWithdrawal("owner", "owner", "actions", setOf("memory"), 4))
+    assertFalse(HandsFreeWakePolicy.matchesWithdrawal("owner", null, "actions", setOf("alarm_edit"), 10))
+  }
+  @Test fun failedServiceStopCannotSkipPrivateKeyAndInvitationCleanup() {
+    val calls = mutableListOf<String>()
+    assertFalse(HandsFreeWakePolicy.cleanupRevokedWake(
+      { calls.add("revoke"); throw IllegalStateException("mock revoke failure") },
+      { calls.add("stop"); throw SecurityException("mock platform failure") },
+      { calls.add("keys") }, { calls.add("invitation") }))
+    assertEquals(listOf("revoke", "stop", "keys", "invitation"), calls)
+  }
+
   @Test fun systemInvocationRequiresSelectedRoleLiveServiceAndScopedLease() {
     for (selected in listOf(false, true)) for (owns in listOf(false, true)) for (scoped in listOf(false, true)) {
       assertEquals(selected && owns && scoped, HandsFreeWakePolicy.mayInvokeSystemAssistant(selected, owns, scoped, 1, 2))

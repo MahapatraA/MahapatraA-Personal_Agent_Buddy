@@ -15,6 +15,7 @@ import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
 import { deviceTimezone } from './schedule-display';
 import { eventAlarm } from './event-alarm';
+import { reviewRecurringAlarm } from './recurring-alarm-review';
 import { parseAlarmMutation, recurringEntries, resolveAlarmMutationTarget, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
 import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
@@ -441,24 +442,13 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           // Confirmation is a separate visible UI action. The native layer
           // validates the exact previous instance again after the dialog.
           if(spoken?.conversation)conversation.end('Review the exact alarm change.');
-          const confirmText=mutation.kind==='cancel'?'Cancel the entire repeating series?': 'Change to '+describeRecurring(target,rule)+'? Next: '+new Date(first!).toLocaleString();
           setDraft('');setAlarmNotice('Review the device alarm confirmation. Nothing changed yet.');
-          const until=performance.now()+90000;
-          Alert.alert('Confirm recurring alarm',describeRecurring(target)+'\n'+confirmText,[
-            {text:'Keep unchanged',style:'cancel',onPress:()=>setAlarmNotice('Alarm unchanged.')},
-            {text:mutation.kind==='cancel'?'Cancel series':'Change alarm',onPress:()=>void(async()=>{
-              if(!current() || performance.now()>until || lock.current){setAlarmNotice('Alarm confirmation expired or consent changed. Nothing changed.');return;}
-              lock.current=true;setBusy(true);
-              try{
-                const result=mutation.kind==='cancel'?await eventAlarm.cancelRecurring(owner,target):await eventAlarm.editRecurring(owner,target,rule,first!);
-                if(!current())return;
-                const replacement=result.items.find(item=>item.eventId===target.eventId);
-                recentAlarm.current=replacement?{until:performance.now()+120000,selected:replacement.id,command:mutation}:null;
-                setAlarmNotice(mutation.kind==='cancel'?'Repeating series cancelled.':'Repeating alarm updated on this device.');
-              }catch{if(current())setAlarmNotice('Alarm change was not confirmed. Review Calendar & alarms and request again.');}
-              finally{lock.current=false;setBusy(false);}
-            })()}
-          ],{cancelable:false});
+          reviewRecurringAlarm({owner,target,mutation,rule,first,current,busy:()=>lock.current,
+            setBusy:value=>{lock.current=value;setBusy(value);},notice:setAlarmNotice,
+            applied:result=>{
+              const replacement=result.items.find(item=>item.eventId===target.eventId);
+              recentAlarm.current=replacement?{until:performance.now()+120000,selected:replacement.id,command:mutation}:null;
+            }});
           return null;
         }catch{if(current())return display('Recurring alarm query or preview unavailable. Check Calendar & alarms. Nothing changed.');return null;}
         finally{lock.current=false;setBusy(false);}

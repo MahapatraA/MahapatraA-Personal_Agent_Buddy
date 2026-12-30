@@ -37,7 +37,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F7.3 | Write OAuth, exact approval, idempotent Calendar creation | FULFILLED | FULFILLED |
 | F7.4 | Event-linked local alarm handoff | PARTIAL | FULFILLED |
 | F8.1 | Conversational reminders and standalone ringing without Calendar | FULFILLED | FULFILLED |
-| F8.2 | Manual, chat and voice proposals and explicit approval | PARTIAL | PARTIAL |
+| F8.2 | Manual, chat and voice proposals and explicit approval | PARTIAL | FULFILLED |
 | F8.3 | Server reminder jobs vs native registration and error truth | FULFILLED | FULFILLED |
 | F9.1 | Concurrent structured aggregation and on-demand refresh | FULFILLED | FULFILLED |
 | F9.2 | Today/upcoming, recurring, all-day, cancelled and timezones | PARTIAL | PARTIAL |
@@ -52,7 +52,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F9.11 | Continuous authorized follow-ups and semantic tools | FULFILLED | FULFILLED |
 | F9.12 | Real examples including interview, second email, next meeting and sleep window | PARTIAL | PARTIAL |
 | F10.1 | Preference storage, same-session restore and origin isolation | FULFILLED | FULFILLED |
-| F10.2 | Revocation, write failure, deletion and stale retries | PARTIAL | PARTIAL |
+| F10.2 | Revocation, write failure, deletion and stale retries | PARTIAL | FULFILLED |
 | F10.3 | Memory usage, retrieval, deletion and history boundaries | PARTIAL | PARTIAL |
 | F11.1 | System assistant role entry, protected service, no assist payload | FULFILLED | FULFILLED |
 | F11.2 | Explicit foreground arming, local wake, stop and expiry | FULFILLED | FULFILLED |
@@ -64,9 +64,9 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F13.2 | Locked web, Calendar, reminders and standalone create | FULFILLED | FULFILLED |
 | F13.3 | Explicit private scopes, auth-per-use and owner/session binding | FULFILLED | FULFILLED |
 | F13.4 | Private Gmail/Calendar historical filters, pages and references | PARTIAL | PARTIAL |
-| F13.5 | Private device reads, memory and reminder consent | PARTIAL | PARTIAL |
+| F13.5 | Private device reads, memory and reminder consent | PARTIAL | DEVICE_VERIFICATION_REQUIRED |
 | F13.6 | Authenticated unlocked fallback and no unintended submission | FULFILLED | FULFILLED |
-| F13.7 | Private session expiry, revocation and interruption | PARTIAL | PARTIAL |
+| F13.7 | Private session expiry, revocation and interruption | PARTIAL | DEVICE_VERIFICATION_REQUIRED |
 | F13.8 | Actual locked speech and authentication behavior | DEVICE_VERIFICATION_REQUIRED | DEVICE_VERIFICATION_REQUIRED |
 | F14.1 | Local natural contact resolution and ambiguous names/numbers | FULFILLED | FULFILLED |
 | F14.2 | Contextual contact references and callback | FULFILLED | FULFILLED |
@@ -89,7 +89,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F18.2 | Reboot, package, timezone, clock and permission recovery | FULFILLED | FULFILLED |
 | F18.3 | Snooze, dismissal, duplicates, missed occurrences | FULFILLED | FULFILLED |
 | F18.4 | Daily/weekday conversational series creation and zone | FULFILLED | FULFILLED |
-| F18.5 | Ordinary edits, contextual cancellation and stale protection | PARTIAL | PARTIAL |
+| F18.5 | Ordinary edits, contextual cancellation and stale protection | PARTIAL | FULFILLED |
 | F18.6 | Locked edit consent, local preview, exact fresh proof | FULFILLED | FULFILLED |
 | F18.7 | Locked commit revalidation, rollback, cancellation and fallback | FULFILLED | FULFILLED |
 | F18.8 | Foreground Calendar follow with original offset and exact binding | FULFILLED | FULFILLED |
@@ -114,18 +114,18 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F5 | 3 | 6 | 0 | 0 | 0 | 0 | 9 |
 | F6 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F7 | 3 | 1 | 0 | 0 | 0 | 0 | 4 |
-| F8 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
+| F8 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F9 | 5 | 7 | 0 | 0 | 0 | 0 | 12 |
-| F10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 |
+| F10 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F11 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F12 | 1 | 0 | 0 | 0 | 2 | 0 | 3 |
-| F13 | 4 | 3 | 0 | 0 | 1 | 0 | 8 |
+| F13 | 4 | 1 | 0 | 0 | 3 | 0 | 8 |
 | F14 | 3 | 0 | 0 | 0 | 1 | 0 | 4 |
 | F15 | 1 | 1 | 0 | 0 | 2 | 0 | 4 |
 | F16 | 2 | 0 | 0 | 0 | 1 | 0 | 3 |
 | F17 | 5 | 0 | 0 | 0 | 1 | 0 | 6 |
-| F18 | 7 | 2 | 0 | 0 | 1 | 0 | 10 |
+| F18 | 8 | 1 | 0 | 0 | 1 | 0 | 10 |
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
-| Total | 53 | 34 | 1 | 0 | 9 | 1 | 98 |
+| Total | 56 | 29 | 1 | 0 | 11 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 35. P1 remains open pending remaining production-path verification and exact-head checks; see RELEASE_ACCEPTANCE.md.
+Software/evidence gaps (PARTIAL + MISSING): 30. P1 changes are supported by preceding implementation evidence and local production-controller tests; final native and exact-head workflow verification remains required in PR #99. See RELEASE_ACCEPTANCE.md.
