@@ -9,20 +9,21 @@ internal object LockedCallPolicy {
   private fun clean(text: String) = text.trim()
     .replace(Regex("^(?:hey[ ,]+)?buddy[,: ]+", RegexOption.IGNORE_CASE), "")
     .replace(Regex("[.!?]+$"), "").trim()
-  private val request = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:call|dial|make a call to)(?:\\s+(?:contact\\s+)?(.*))?$", RegexOption.IGNORE_CASE)
+  private val request = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:call|dial|phone|ring|make a call to|find (?:a )?contact|look up (?:a )?contact)(?:\\s+(?:contact\\s+)?(.*))?$", RegexOption.IGNORE_CASE)
   private val control = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:(?:answer|reject|decline)(?:(?: this| the)? call)?$|hang up$|end (?:the )?call\\b|confirm(?: the)? call\\b|cancel(?: the)? call\\b|yes confirm(?: the)? call\\b)", RegexOption.IGNORE_CASE)
-  fun selectionIntent(text: String) = Regex("^(?:(?:choose|select) (?:number|option)\\b|option (?:one|two|three|[123])\\b)", RegexOption.IGNORE_CASE).containsMatchIn(clean(text))
-  fun handles(text: String): Boolean = request.matches(clean(text)) || control.containsMatchIn(clean(text)) || selectionIntent(text)
-  fun choice(text: String): Int? {
-    val value = Regex("^(?:choose|select)(?: number| option)? (one|two|three|[123])$|^option (one|two|three|[123])$", RegexOption.IGNORE_CASE)
-      .matchEntire(clean(text)) ?: return null
-    return when (value.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.lowercase(Locale.ROOT)) {
-      "one", "1" -> 0; "two", "2" -> 1; "three", "3" -> 2; else -> null
-    }
+  private val choicePattern = Regex("^(?:(?:choose|select|call|dial) (?:the )?(?:number |option )?|option )(one|two|three|first|second|third|[123])(?: one)?$", RegexOption.IGNORE_CASE)
+  fun selectionIntent(text: String) = choicePattern.matches(clean(text)) ||
+    Regex("^(?:choose|select) (?:number|option)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean(text))
+  fun contextual(text: String) = Regex("^(?:call|dial|phone|ring) (?:him|her|them|that contact|that person|this contact|this person|the selected contact)$", RegexOption.IGNORE_CASE).matches(clean(text))
+  fun lookupOnly(text: String) = Regex("^(?:(?:can|could|would) you )?(?:please )?(?:find|look up) ", RegexOption.IGNORE_CASE).containsMatchIn(clean(text))
+  fun handles(text: String): Boolean = request.matches(clean(text)) || control.containsMatchIn(clean(text)) || selectionIntent(text) || contextual(text)
+  fun choice(text: String): Int? = when (choicePattern.matchEntire(clean(text))?.groupValues?.get(1)?.lowercase(Locale.ROOT)) {
+    "one", "first", "1" -> 0; "two", "second", "2" -> 1; "three", "third", "3" -> 2; else -> null
   }
   fun confirms(text: String) = Regex("^(?:yes )?confirm(?: the)? call$", RegexOption.IGNORE_CASE).matches(clean(text))
   fun cancels(text: String) = Regex("^(?:cancel(?: the)? call|no|cancel)$", RegexOption.IGNORE_CASE).matches(clean(text))
   fun contact(text: String): String? {
+    if (contextual(text) || selectionIntent(text)) return null
     val name = request.matchEntire(clean(text))?.groupValues?.get(1)?.trim() ?: return null
     if (name.length !in 1..80 || !Regex("^[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N} .’'_-]*$").matches(name) ||
       !Regex("\\p{L}").containsMatchIn(name) || Regex("\\s{2,}").containsMatchIn(name) ||
@@ -36,20 +37,19 @@ internal object LockedCallPolicy {
     return value.filter { it == '+' || it in '0'..'9' }.takeIf { Regex("^\\+?[0-9]{7,15}$").matches(it) }
   }
   data class Contact(val name: String, val number: String)
-  data class Pending(val contact: Contact, val expires: Long, val options: List<Contact> = listOf(contact))
-  data class Choices(val options: List<Contact>, val expires: Long)
+  data class Pending(val contact: Contact, val expires: Long, val options: List<Contact> = listOf(contact), val query: String = contact.name)
+  data class Choices(val options: List<Contact>, val expires: Long, val query: String = options.firstOrNull()?.name.orEmpty())
   // The user can distinguish at most three numbers by their last four digits.
   // Ambiguous suffixes, unsafe numbers and changed options require unlocked selection.
   fun safeOptions(contacts: Collection<Contact>): List<Contact>? {
-    val options = contacts.distinct().sortedBy { it.number }
+    val options = contacts.distinct().sortedWith(compareBy<Contact> { it.name }.thenBy { it.number })
     return options.takeIf { it.size in 1..3 && it.all { c -> number(c.number) == c.number } &&
-      it.map { c -> c.number.takeLast(4) }.distinct().size == it.size &&
-      it.map { c -> c.name }.distinct().size == 1 }
+      it.map { c -> c.number.takeLast(4) }.distinct().size == it.size }
   }
   fun select(choices: Choices?, text: String, now: Long, current: List<Contact>?): Pending? {
     if (choices == null || now >= choices.expires || choices.options != current) return null
     val contact = choices.options.getOrNull(choice(text) ?: return null) ?: return null
-    return Pending(contact, choices.expires, choices.options)
+    return Pending(contact, choices.expires, choices.options, choices.query)
   }
   fun mayConfirmOptions(pending: Pending?, text: String, now: Long, permitted: Boolean, current: List<Contact>?): Boolean =
     pending != null && current == pending.options && pending.contact in pending.options &&

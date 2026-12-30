@@ -1,5 +1,8 @@
 package com.mahapatraa.buddy.telephony
 
+import com.mahapatraa.buddy.assistant.CallMicInterlock
+import android.os.SystemClock
+
 import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
@@ -176,7 +179,7 @@ class BuddyCallActivity : Activity() {
             if (voiceToken == null && IncomingCallControl.automaticForeground(this) && service?.canBeginAutomatic() == true &&
               runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
               if (!main.hasCallbacks(autoStart))
-                main.postDelayed(autoStart, 1_500L) // allow the wake service to release its microphone
+                main.post(autoStart) // actual microphone release is checked before capture
               label("Hands-free incoming voice enabled. Wait for listening.")
             }
           } else label("Use touch controls for this call.")
@@ -269,12 +272,24 @@ class BuddyCallActivity : Activity() {
     captureRetries = 0
     // One original window, regardless of retries. Never retry a dispatched action.
     main.postDelayed(expiry, 12_000L)
-    beginCapture(token, automatic)
+    if (!CallMicInterlock.reserve(token)) {
+      stopVoice(); statusMessage = "Microphone already reserved. Use touch controls."; render(); return
+    }
+    awaitMicrophone(token, automatic, SystemClock.elapsedRealtime() + 3500L)
+  }
+
+  private fun awaitMicrophone(token: String, automatic: Boolean, deadline: Long) {
+    if (voiceToken != token) return
+    if (!IncomingCallControl.voiceValid(this, token, automatic) || SystemClock.elapsedRealtime() >= deadline) {
+      stopVoice(); statusMessage = "Microphone release unavailable. Use touch controls."; render(); return
+    }
+    if (CallMicInterlock.ready(token)) beginCapture(token, automatic)
+    else main.postDelayed({ awaitMicrophone(token, automatic, deadline) }, 100L)
   }
 
   private fun activeCapture(token: String, generation: Int, automatic: Boolean): Boolean =
     voiceToken == token && captureGeneration == generation &&
-      IncomingCallControl.voiceValid(this, token, automatic)
+      CallMicInterlock.ready(token) && IncomingCallControl.voiceValid(this, token, automatic)
 
   private fun failCapture(token: String, generation: Int, automatic: Boolean, retryable: Boolean) {
     if (voiceToken != token || captureGeneration != generation) return
@@ -297,7 +312,7 @@ class BuddyCallActivity : Activity() {
   }
 
   private fun beginCapture(token: String, automatic: Boolean) {
-    if (!IncomingCallControl.voiceValid(this, token, automatic)) {
+    if (!CallMicInterlock.ready(token) || !IncomingCallControl.voiceValid(this, token, automatic)) {
       stopVoice(); statusMessage = "Voice command no longer available."; render(); return
     }
     val generation = ++captureGeneration
@@ -374,6 +389,6 @@ class BuddyCallActivity : Activity() {
     main.removeCallbacks(expiry)
     main.removeCallbacks(autoStart)
     releaseCapture()
-    if (token != null) IncomingCallControl.cancel(token)
+    if (token != null) { CallMicInterlock.release(token); IncomingCallControl.cancel(token) }
   }
 }

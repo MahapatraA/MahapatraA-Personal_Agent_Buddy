@@ -65,8 +65,9 @@ internal object IncomingCallControl {
   fun remainingAutomaticMinutes(context: Context): Long =
     if (automaticEnabled(context)) ((autoVoiceUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L) + 59_999L) / 60_000L else 0L
 
+  fun revokeAutomaticVoice() { autoVoiceUntil = 0L; service?.cancel() }
   fun setAutomaticVoice(activity: Activity, enabled: Boolean, minutes: Int = 15): Boolean {
-    if (!enabled) { autoVoiceUntil = 0L; service?.cancel(); return true }
+    if (!enabled) { revokeAutomaticVoice(); return true }
     if (!foreground(activity) || !roleHeld(activity) || Build.VERSION.SDK_INT < 31 ||
       activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
       activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED ||

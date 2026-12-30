@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDialNumber, parseContactCommand, validContactName, validatedContacts } from '../src/telephony';
+import { contactRank, isDialNumber, parseContactCommand, validContactName, validatedContacts } from '../src/telephony';
 
 describe('device contact commands', () => {
   it('recognizes explicit typed and dictated commands with exact names', () => {
@@ -19,6 +19,20 @@ describe('device contact commands', () => {
     }
     expect(validContactName('a'.repeat(81))).toBe(false);
     expect(validContactName('Mom\n')).toBe(false);
+  });
+
+  it('matches bounded name tokens, prefers exact names, and never interprets a pronoun as a contact', () => {
+    expect(parseContactCommand('Please ring Anish')).toEqual({kind:'contact',name:'Anish'});
+    expect(parseContactCommand('find contact Anish')).toEqual({kind:'contact',name:'Anish'});
+    expect(parseContactCommand('call them')).toEqual({kind:'invalid'});
+    expect(parseContactCommand('call them','Anish')).toEqual({kind:'contact',name:'Anish'});
+    expect(parseContactCommand('call the second one','Anish')).toEqual({kind:'invalid'});
+    expect(contactRank('Ani Mah','Anish Mahapatra')).toBe(1);
+    expect(contactRank('Ani Ani','Anish Mahapatra')).toBe(0);
+    expect(contactRank('nish','Anish')).toBe(0);
+    const a={name:'Anish Mahapatra',number:'9876543210'},b={name:'Anish',number:'9123456789'};
+    expect(validatedContacts([a,b],'Anish')).toEqual([b]);
+    expect(validatedContacts([a,{name:'Anish Das',number:'9123456789'}],'Anish')).toHaveLength(2);
   });
 
   it('accepts ordinary numbers only and forbids control sequences and URI injection', () => {

@@ -21,7 +21,7 @@ internal class PublicVoiceGrant(val origin: String, val token: String, val scope
   private val revoked = AtomicBoolean(false)
   fun resetAfterCall(): Boolean {
     if (revoked.get() || !PublicVoicePolicy.validGrant(origin, token)) return false
-    val conn = URL(origin + "/api/locked-voice/conversation/end").openConnection() as HttpsURLConnection
+    val conn = URL(origin + "/api/locked-voice/conversation/resume-after-call").openConnection() as HttpsURLConnection
     try {
       conn.requestMethod = "POST"
       conn.instanceFollowRedirects = false
@@ -343,17 +343,20 @@ internal class PublicVoiceSession(
     }
     val confirming = LockedCallPolicy.confirms(question)
     val choosing = LockedCallPolicy.selectionIntent(question) || (choices != null && LockedCallPolicy.choice(question) != null)
+    val referring = LockedCallPolicy.contextual(question)
+    val lookup = LockedCallPolicy.lookupOnly(question)
     val name = when {
-      confirming -> prior?.contact?.name
-      choosing -> choices?.options?.firstOrNull()?.name
+      confirming -> prior?.query
+      choosing -> choices?.query
+      referring -> prior?.query ?: choices?.query
       else -> LockedCallPolicy.contact(question)
     }
     val now = SystemClock.elapsedRealtime()
-    if (confirming && (prior == null || now >= prior.expires) || choosing && (choices == null || now >= choices.expires)) {
+    if (confirming && (prior == null || now >= prior.expires) || choosing && (choices == null || now >= choices.expires) || referring && (prior?.expires ?: choices?.expires ?: 0L) <= now) {
       speak("No active call selection or confirmation. Ask me to call the contact again.", ::listen); return
     }
     if (name == null) {
-      speak("No call requested. Use call followed by an exact saved contact name. Incoming calls use your phone app.", ::listen); return
+      speak("No call requested. Use call followed by a saved contact name. Incoming calls use your phone app.", ::listen); return
     }
     // Contact names, choices and confirmations are exclusively local; invalidate
     // any unrelated server-side draft before the next remote turn.
@@ -381,12 +384,19 @@ internal class PublicVoiceSession(
           val selected = LockedCallPolicy.select(choices, question, time, options)
           if (selected == null) speak("Selection expired, invalid or contact changed. Ask again.", ::listen)
           else confirmContact(selected)
-        } else if (options.size == 1) {
-          confirmContact(LockedCallPolicy.Pending(options.single(), time + LockedCallPolicy.CONFIRM_MS))
+        } else if (referring) {
+          val expected = prior?.options ?: choices?.options
+          val selected = prior?.contact ?: choices?.options?.singleOrNull()
+          if (expected != options || selected == null) {
+            if (expected == options && choices != null) pendingChoices = choices
+            speak("Choose a numbered contact first, or repeat the contact name.", ::listen)
+          } else confirmContact(LockedCallPolicy.Pending(selected, prior?.expires ?: requireNotNull(choices).expires, options, name))
+        } else if (options.size == 1 && !lookup) {
+          confirmContact(LockedCallPolicy.Pending(options.single(), time + LockedCallPolicy.CONFIRM_MS, options, name))
         } else {
-          pendingChoices = LockedCallPolicy.Choices(options, time + LockedCallPolicy.CONFIRM_MS)
-          val numbered = options.mapIndexed { index, contact -> "Number ${index + 1}, ending in ${digits(contact)}" }.joinToString(". ")
-          speak("I found ${options.size} numbers for $name. $numbered. Say choose number one, two or three, or cancel call.", ::listen)
+          pendingChoices = LockedCallPolicy.Choices(options, time + LockedCallPolicy.CONFIRM_MS, name)
+          val numbered = options.mapIndexed { index, contact -> "Option ${index + 1}, ${contact.name}, number ending in ${digits(contact)}" }.joinToString(". ")
+          speak("I found ${options.size} matching contact numbers. $numbered. Say choose number one, two or three, or cancel call.", ::listen)
         }
       }
     }, "BuddyLockedContactLookup").start()
@@ -462,8 +472,8 @@ internal class PublicVoiceSession(
         if (!live(request)) return@post
         if (!privateValid() || answer == null) { finish("Private authorization expired or service unavailable."); return@post }
         val local = answer.optJSONObject("local")
-        val text = if (local != null) privateLocal.answer(local.optString("kind"), local.optString("selector"), local.optInt("index", -1))
-          else { privateLocal.clear(); answer.optString("reply") }
+        val text = if (local != null) privateLocal.answer(local.optString("kind"), local.optString("selector"), local.optInt("index", -1), local.optString("reference"))
+          else answer.optString("reply")
         if (!privateValid() || !allowed() || text.isBlank()) { finish("Private information unavailable."); return@post }
         speak(text.take(700), ::listen)
       }

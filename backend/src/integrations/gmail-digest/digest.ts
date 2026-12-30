@@ -39,7 +39,7 @@ export function classifyDigestMessage(mail: InboxScan['items'][number]): DigestH
   return { category, subject: safeSubject, excerpt, actionCue, ...(actions.length ? { actions } : {}) };
 }
 const priority = (item: DigestHighlight) => item.actionCue ? 0 : item.category === 'career' ? 1 : item.category === 'security' ? 2 : item.category === 'finance' ? 3 : 4;
-const focusMatches = (item: DigestHighlight, focus: GmailFocus) => {
+export const focusMatches = (item: DigestHighlight, focus: GmailFocus) => {
   const text = item.subject + ' ' + item.excerpt;
   switch (focus) {
     case 'career': return item.category === 'career';

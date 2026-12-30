@@ -101,6 +101,23 @@ describe('public voice capability', () => {
     await expect(f.service.answer(token, 'Question')).rejects.toMatchObject({ status: 429 });
     f.service.revoke(token);
   });
+  it('resumes bounded public conversation after calls without extending the conversation quota', async () => {
+    const f=fixture();
+    const {token}=f.service.issue('owner','family',{autoRearm:true,minutes:30,chargingOnly:false});
+    const app=express(); app.use(express.json()); app.use('/voice',createLockedVoiceRouter(f.service));app.use(errorHandler);
+    await f.service.answer(token,'Explain a binary tree');
+    expect((await request(app).post('/voice/conversation/resume-after-call').set('Authorization','Bearer '+token)).status).toBe(204);
+    await f.service.answer(token,'What is the height?');
+    expect(f.generate.mock.calls[1]![0].messages).toHaveLength(4);
+    expect(f.generate.mock.calls[1]![0].messages[1]?.content).toBe('Explain a binary tree');
+    for(let i=2;i<12;i++) await f.service.answer(token,'General question');
+    await expect(f.service.resetConversation(token,true)).rejects.toMatchObject({status:429});
+    await f.service.resetConversation(token);
+    await f.service.answer(token,'New conversation');
+    expect(f.generate.mock.calls.at(-1)?.[0].messages).toHaveLength(2);
+    f.active.mockResolvedValue(false);
+    await expect(f.service.resetConversation(token,true)).rejects.toMatchObject({status:401});
+  });
   it('reset requires an active persistent lease and is refused while busy or expired', async () => {
     const f = fixture();
     await expect(f.service.resetConversation(f.token)).rejects.toMatchObject({ status: 401 });

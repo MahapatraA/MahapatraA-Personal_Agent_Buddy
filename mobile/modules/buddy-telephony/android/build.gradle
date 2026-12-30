@@ -36,4 +36,6 @@ android {
   }
 }
 
-dependencies { testImplementation 'junit:junit:4.13.2' }
+dependencies {
+  implementation project(':buddy-assistant')
+  testImplementation 'junit:junit:4.13.2' }

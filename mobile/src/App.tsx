@@ -26,7 +26,7 @@ import IncomingCallControlScreen from './IncomingCallControlScreen';
 import CallerRulesScreen from './CallerRulesScreen';
 import CallerAnnouncementsScreen from './CallerAnnouncementsScreen';
 import { CallerAnnouncementsController } from './caller-announcements';
-import { callerNative } from './native-telephony';
+import { callerNative, telephony } from './native-telephony';
 import { parseContactCommand } from './telephony';
 import { voice, voiceCapabilities, setVoiceLanguage, type VoiceCapabilities } from './native-voice';
 import { waitForVoiceWindow } from './voice-window';
@@ -250,6 +250,8 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
     return () => { current = false; };
   }, [panel, voiceLanguage]);
   const voiceGeneration = useRef(0);
+  // A local query, not a saved contact record or a server/model reference.
+  const recentContact = useRef<{name:string; until:number; conversation:string} | null>(null);
   const focused = useRef(false);
   const lock = useRef(false);
   // The long-lived session uses current render inputs, never the stale closure
@@ -401,10 +403,13 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
     if (!pending) {
-      const command = parseContactCommand(messageDraft);
+      const prior = recentContact.current;
+      recentContact.current = null;
+      const command = parseContactCommand(messageDraft, prior && prior.conversation === id && prior.until > performance.now() ? prior.name : undefined);
       if (command.kind !== 'chat') {
         if (!focused.current || AppState.currentState !== 'active') return null;
         if (command.kind === 'invalid') { setError('Use a saved contact name, for example: Buddy, call Mom.'); return null; }
+        recentContact.current = {name:command.name, until:performance.now()+60_000, conversation:id};
         setError(''); setDraft(''); setPanel(null);
         conversation.end();
         navigation.navigate('Contacts', { initialName: command.name });
@@ -722,7 +727,7 @@ export default function App() {
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
   const [api] = useState(() => {
-    try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }, () => preferences.close()); }
+    try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void telephony.revokeIncomingVoice().catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }, () => preferences.close()); }
     catch { return null; }
   });
   preferenceApi.current = api;
@@ -851,6 +856,7 @@ export default function App() {
     const clearingPreferences = preferences.close().then(() => true, () => false);
     try {
       await assistantNative.reconcileWake(null).catch(() => undefined);
+      await telephony.revokeIncomingVoice().catch(() => undefined);
       await eventAlarm.reconcile(null).catch(() => undefined);
       await briefingAlarm.reconcile(null).catch(() => undefined);
       const stopping = pushRef.current?.signOut();

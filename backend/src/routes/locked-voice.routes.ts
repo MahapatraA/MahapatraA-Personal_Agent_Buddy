@@ -53,6 +53,10 @@ export function createLockedVoiceRouter(service = new LockedVoiceService()) {
     await service.resetConversation(capability(req));
     res.status(204).end();
   });
+  router.post('/conversation/resume-after-call', async (req, res) => {
+    await service.resetConversation(capability(req), true);
+    res.status(204).end();
+  });
   router.delete('/lease', (req, res) => { service.revoke(capability(req)); res.status(204).end(); });
   return router;
 }

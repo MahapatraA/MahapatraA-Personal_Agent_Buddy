@@ -64,7 +64,7 @@ export default function ContactsScreen({ initialName = '' }: { initialName?: str
       const matches = await telephony.findContacts(query);
       if (active() && generation.current === epoch) setResults(matches);
     } catch {
-      if (active() && generation.current === epoch) setNotice('Could not look up the contact. Check permission and try an exact saved name.');
+      if (active() && generation.current === epoch) setNotice('Could not look up the contact. Check permission and try a saved name.');
     } finally {
       lock.current = false;
       if (focused.current) setBusy(false);
@@ -75,7 +75,16 @@ export default function ContactsScreen({ initialName = '' }: { initialName?: str
     if (!active() || lock.current || !results?.some(item => item.name === contact.name && item.number === contact.number)) return;
     lock.current = true; setBusy(true); setNotice(''); setResults(null);
     const epoch = ++generation.current;
-    try { await telephony.openDialer(contact.number); }
+    try {
+      // Revalidate the exact selected record and permission after the explicit
+      // tap; stale contacts or a provider change must never prefill a number.
+      const current = await telephony.findContacts(name.trim());
+      if (!active() || generation.current !== epoch) return;
+      if (!current.some(x => x.name === contact.name && x.number === contact.number)) {
+        setNotice('Contact changed. Search again before dialing.'); return;
+      }
+      await telephony.openDialer(contact.number);
+    }
     catch { if (active() && generation.current === epoch) setNotice('Could not open the phone dialer. Search again to retry.'); }
     finally { lock.current = false; if (focused.current) setBusy(false); }
   };
@@ -83,15 +92,15 @@ export default function ContactsScreen({ initialName = '' }: { initialName?: str
   return <PageScroll>
     <Text>Find a contact saved on this Android device. Names and numbers stay on your device and are not sent to the Buddy server or AI provider.</Text>
     {!available ? <Notice text="Contact dialing needs a native Android Buddy build. It is unavailable in this runtime." /> : <>
-      <TextInput accessibilityLabel="Exact contact name" placeholder="e.g. Mom" value={name} maxLength={80} editable={!busy} onChangeText={value => {
+      <TextInput accessibilityLabel="Contact name" placeholder="e.g. Mom" value={name} maxLength={80} editable={!busy} onChangeText={value => {
         generation.current++; setName(value); setResults(null); setNotice('');
       }} />
       <Button title="Find contact" tone="primary" disabled={busy || !validContactName(name.trim())} onPress={() => void search()} />
       <Busy visible={busy} label="Working on device…" />
       <Notice text={notice} />
-      {results?.length === 0 && <Text>No exact contact match. Check the saved name and try again.</Text>}
+      {results?.length === 0 && <Text>No matching contact. Check the saved name and try again.</Text>}
       {!!results?.length && <Text accessibilityRole="header">Choose a number to open in your phone app. You must tap Call there to place the call.</Text>}
-      {results?.map(contact => <View key={contact.number} style={styles.contact}>
+      {results?.map(contact => <View key={contact.name + ":" + contact.number} style={styles.contact}>
         <Text style={styles.name}>{contact.name}</Text>
         <Text selectable>{contact.number}</Text>
         <Button title="Open dialer" accessibilityLabel={'Open dialer for ' + contact.name + ', ' + contact.number} disabled={busy} onPress={() => void dial(contact)} />

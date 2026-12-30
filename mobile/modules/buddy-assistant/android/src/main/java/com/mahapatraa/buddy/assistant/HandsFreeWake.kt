@@ -41,7 +41,7 @@ internal object HandsFreeWake {
   var session: Session? = null
     private set
   private var serviceToken: String? = null
-  val microphoneBusy: Boolean get() = session != null || serviceToken != null || OfflineWakeEngine.busy
+  val microphoneBusy: Boolean get() = session != null || serviceToken != null || OfflineWakeEngine.busy || CallMicInterlock.held
   fun serviceStarted(token: String) { serviceToken = token }
   fun serviceDestroyed(token: String) { if (serviceToken == token) serviceToken = null }
   // System assistant invocation never starts a new microphone foreground service.
@@ -266,11 +266,13 @@ class BuddyHandsFreeWakeService : Service() {
     current = session
     tryOfflineModel = OfflineWakeEngine.available(this)
     HandsFreeWake.serviceStarted(session.token)
+    CallMicInterlock.attach(session.token, { pauseForCall(LockedCall.state(this) == true) },
+      { (finishing || callPause != null) && offline == null && recognizer == null && publicConversation == null })
     try {
       HandsFreeWake.channels(this)
       startForeground(HandsFreeWake.LISTENING_ID, foregroundNotification(session, false),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-      if (!leaseAllowed() || LockedCall.inCall(this)) { end("Listening permission or device capability unavailable."); return START_NOT_STICKY }
+      if (!leaseAllowed() || LockedCall.inCall(this) || CallMicInterlock.held) { end("Listening permission or device capability unavailable."); return START_NOT_STICKY }
       wakeLock = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Buddy:WakeSession")
       wakeLock?.acquire((session.until - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
       val filter = IntentFilter(Intent.ACTION_POWER_DISCONNECTED)
@@ -305,20 +307,20 @@ class BuddyHandsFreeWakeService : Service() {
       !finishing && HandsFreeWake.session?.token == active.token &&
         HandsFreeWakePolicy.leaseValid(SystemClock.elapsedRealtime(), active.until, failures, active.chargingOnly, !active.chargingOnly || isPlugged(this)) &&
         (active.publicVoice?.let { !PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) || LockedCall.authorized(this) } ?: true) &&
+        (active.publicVoice?.let { !PublicVoicePolicy.callRecovery(it.scopes,active.autoRearm) || LockedCall.monitorReady(this) } ?: true) &&
         HandsFreeWake.microphone(this) && !HandsFreeWake.micMuted(this) && HandsFreeWake.powerAllowed(this) &&
         HandsFreeWakePolicy.roleAuthorized(active.roleBound, voiceInteractionSelected(this)) && HandsFreeWake.notifications(this)
     }.getOrDefault(false)
   }
   private fun allowed(): Boolean {
     if (callPause != null || !leaseAllowed()) return false
-    if (LockedCall.inCall(this)) {
+    if (LockedCall.inCall(this) || CallMicInterlock.held) {
       pauseForCall(LockedCall.state(this) == true)
       return false
     }
     return true
   }
-  private fun canPause(active: HandsFreeWake.Session) = active.autoRearm &&
-    active.publicVoice?.let { PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) } == true
+  private fun canPause(active: HandsFreeWake.Session) = active.publicVoice?.let { PublicVoicePolicy.callRecovery(it.scopes,active.autoRearm) } == true
   private fun pauseForCall(observedBusy: Boolean) {
     val active = current ?: return
     if (!canPause(active) || !leaseAllowed()) { end("Phone call active. Wake listening stopped."); return }
@@ -343,13 +345,13 @@ class BuddyHandsFreeWakeService : Service() {
     }
     val pause = callPause
     if (pause == null) {
-      if (LockedCall.inCall(this)) pauseForCall(LockedCall.state(this) == true)
+      if (LockedCall.inCall(this) || CallMicInterlock.held) pauseForCall(LockedCall.state(this) == true)
       else if (offline?.stalled(SystemClock.elapsedRealtime()) == true) offlineFailure()
     } else {
       when (pause.update(SystemClock.elapsedRealtime(), LockedCall.state(this), leaseAllowed())) {
         CallPausePolicy.Result.STOP -> { end("Call ended without a verifiable rearm window, or authorization expired."); return }
         CallPausePolicy.Result.WAIT -> {}
-        CallPausePolicy.Result.RESUME -> if (!resettingCall) {
+        CallPausePolicy.Result.RESUME -> if (!resettingCall && !CallMicInterlock.held && !OfflineWakeEngine.busy) {
           resettingCall = true
           val grant = active.publicVoice ?: run { end("Voice session unavailable."); return }
           HandsFreeWake.update(active.token, "voice-resetting")
@@ -361,6 +363,10 @@ class BuddyHandsFreeWakeService : Service() {
               if (!reset || !leaseAllowed()) { end("Could not rearm after call. Arm again manually."); return@post }
               when (pause.update(SystemClock.elapsedRealtime(), LockedCall.state(this), leaseAllowed())) {
                 CallPausePolicy.Result.RESUME -> {
+                  if (CallMicInterlock.held || OfflineWakeEngine.busy) {
+                    HandsFreeWake.update(active.token, "voice-call-paused")
+                    return@post
+                  }
                   callPause = null
                   HandsFreeWake.update(active.token, "waiting")
                   showListeningState(active, false)
@@ -554,6 +560,7 @@ class BuddyHandsFreeWakeService : Service() {
     runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
     current?.let {
       HandsFreeWake.ended(this, it.token, "Listening service stopped.")
+      CallMicInterlock.detach(it.token)
       HandsFreeWake.serviceDestroyed(it.token)
     }
     stopForeground(STOP_FOREGROUND_REMOVE)
