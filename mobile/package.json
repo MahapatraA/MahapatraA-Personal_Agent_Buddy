@@ -25,7 +25,7 @@
     "expo-speech": "~58.0.4",
     "expo-speech-recognition": "58.2.0",
     "react": "19.3.0",
-    "react-native": "0.88.2",
+    "react-native": "0.89.1",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.31.0",
     "zod": "^4.6.7"
