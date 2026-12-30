@@ -1,7 +1,9 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { HttpError } from '../../errors/http-error';
 import { fcmConfig, openToken, sealToken, tokenHash, type FcmConfig } from './config';
-import { FcmClient, type NotificationKind, type DeliveryResult } from './fcm';
+import { FcmClient, type NotificationKind, type DeliveryResult, type RetryRejection } from './fcm';
+import { BriefingRepository } from '../../briefings/repository';
+import { nextDeliveryRetry, retrySourceAuthorized } from './retry-policy';
 import { DatabaseDeviceStore, type DeviceSession, type DeviceStore, type DeviceRecord, type DeviceReceipt } from './repository';
 
 export type TestFailure = 'unregistered' | 'sender_mismatch' | 'authorization_failed' | 'quota' | 'unavailable' | 'failed' | 'not_registered';
@@ -17,7 +19,8 @@ export class NotificationService {
   constructor(private readonly store: DeviceStore = new DatabaseDeviceStore(),
     private readonly configuration: () => FcmConfig | null = fcmConfig,
     private readonly factory: (cfg: FcmConfig) => Pick<FcmClient, 'send'> = cfg => new FcmClient(cfg),
-    private readonly now: () => Date = () => new Date()) {}
+    private readonly now: () => Date = () => new Date(),
+    private readonly briefings: Pick<BriefingRepository,'active'> = new BriefingRepository()) {}
   status() { return { enabled: !!this.configuration() }; }
   private config() { const cfg = this.configuration(); if (!cfg) throw new HttpError(503, 'Push notifications are not configured.'); return cfg; }
   private client(cfg: FcmConfig) {
@@ -38,29 +41,67 @@ export class NotificationService {
     await this.store.remove(session, installationId);
     return { registered: false };
   }
-  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string, expiresAt?: Date, deliveryId?: string, authorized?: () => Promise<boolean>): Promise<DeliveryResult> {
-    let token: string;
-    try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); } catch { return 'failed'; }
-    const current = async () => {
+  private current(device: DeviceRecord, authorized?: () => Promise<boolean>) {
+    return async () => {
       try {
         if (authorized && !await authorized()) return false;
         const live = await this.store.owned(device, device.installationId, this.now());
         return !!live && live.tokenHash === device.tokenHash && live.tracked === device.tracked;
       } catch { return false; }
     };
-    if (!await current()) return 'failed';
-    const reservation = await this.store.reserve(device, kind, deliveryId ?? testId ?? randomUUID(), this.now());
-    if (!reservation) return 'failed';
-    if (!reservation.fresh) return reservation.status === 'pending' ? 'failed' : reservation.status;
-    if (!await current()) { await this.store.finish(reservation.id, 'failed'); return 'failed'; }
+  }
+  private async sendReserved(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, reservationId: string,
+    current: () => Promise<boolean>, testId?: string, expiresAt?: Date, durable = false, attempt = 1): Promise<DeliveryResult> {
+    let token: string;
+    try { token = openToken(device.tokenCiphertext, cfg.tokenKey, binding(device)); }
+    catch { await this.store.finish(reservationId,'failed'); return 'failed'; }
+    if (!await current()) { await this.store.finish(reservationId,'failed'); return 'failed'; }
+    const tracked = device.tracked ? { binding: deliveryBinding(device,cfg), id:reservationId,current } : undefined;
+    let rejection: RetryRejection | undefined;
     let outcome: DeliveryResult;
-    try { outcome = device.tracked ? await this.client(cfg).send(token, kind, testId, expiresAt, {
-      binding: deliveryBinding(device, cfg), id: reservation.id, current
-    }) : expiresAt ? await this.client(cfg).send(token, kind, undefined, expiresAt) : testId ? await this.client(cfg).send(token, kind, testId) : await this.client(cfg).send(token, kind); }
-    catch { outcome = 'failed'; }
-    await this.store.finish(reservation.id, outcome);
+    try {
+      const client = this.client(cfg);
+      outcome = durable && expiresAt
+        ? await client.send(token,kind,testId,expiresAt,tracked,{ current,rejected: r => { rejection=r; } })
+        : tracked ? await client.send(token,kind,testId,expiresAt,tracked)
+        : expiresAt ? await client.send(token,kind,undefined,expiresAt)
+        : testId ? await client.send(token,kind,testId) : await client.send(token,kind);
+    } catch { outcome='failed'; }
+    const schedule = rejection && rejection.reason === outcome && expiresAt && durable && await current()
+      ? nextDeliveryRetry(rejection,attempt,this.now(),expiresAt,Math.random()*5000) : undefined;
+    if (schedule) await this.store.finish(reservationId,outcome,schedule);
+    else await this.store.finish(reservationId,outcome);
     if (outcome === 'unregistered') await this.store.prune(device);
     return outcome;
+  }
+  private async deliver(device: DeviceRecord, kind: NotificationKind, cfg: FcmConfig, testId?: string, expiresAt?: Date, deliveryId?: string, authorized?: () => Promise<boolean>): Promise<DeliveryResult> {
+    const current=this.current(device,authorized);
+    if (!await current()) return 'failed';
+    const reservation=await this.store.reserve(device,kind,deliveryId ?? testId ?? randomUUID(),this.now());
+    if (!reservation) return 'failed';
+    if (!reservation.fresh) return reservation.status === 'pending' ? 'failed' : reservation.status;
+    const durable=!!deliveryId && !!expiresAt && (kind === 'reminder' || kind === 'briefing' || kind === 'briefing_voice');
+    return this.sendReserved(device,kind,cfg,reservation.id,current,testId,expiresAt,durable);
+  }
+  /** Trusted worker-only path. Replays neither the original job nor another device's send. */
+  async retryDelivery(id: string, attempt: number): Promise<'completed'|'delivery_unconfirmed'> {
+    const claim=await this.store.claimRetry(id,attempt,this.now());
+    if (!claim) return 'completed'; // duplicate, expired or revoked: no provider I/O
+    const {device,delivery,source}=claim;
+    const deadline=delivery.expiresAt!;
+    const authorized=async()=>{
+      const live=await this.store.retrySource(source.id);
+      if (!live || !retrySourceAuthorized(live,device.userId,delivery.kind,deadline,this.now())) return false;
+      if (live.kind === 'briefing') {
+        const settings=await this.briefings.active(live);
+        return !!settings?.push && !!settings.voiceCall === (delivery.kind === 'briefing_voice');
+      }
+      return true;
+    };
+    const cfg=this.configuration();
+    if (!cfg) { await this.store.finish(id,'failed'); return 'delivery_unconfirmed'; }
+    const outcome=await this.sendReserved(device,delivery.kind,cfg,id,this.current(device,authorized),undefined,deadline,true,attempt);
+    return outcome === 'accepted' ? 'completed' : 'delivery_unconfirmed';
   }
   async test(session: DeviceSession, installationId: string, testId?: string) {
     const cfg = this.config(), device = await this.store.owned(session, installationId, this.now());

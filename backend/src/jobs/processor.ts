@@ -13,7 +13,8 @@ export class JobProcessor {
     private readonly maintenance: () => Promise<unknown> = runMaintenance,
     private readonly notify: (userId: string, expiresAt: Date, deliveryId: string) => Promise<{ attempted: number; accepted: number }> = (id, expiresAt, deliveryId) => notifications.sendUpdate(id, 'reminder', expiresAt, deliveryId),
     private readonly clock = () => new Date(),
-    private readonly briefings = new BriefingService(), private readonly monitoring = new MonitoringService()) {}
+    private readonly briefings = new BriefingService(), private readonly monitoring = new MonitoringService(),
+    private readonly retryNotification = (id: string, attempt: number) => notifications.retryDelivery(id,attempt)) {}
   async process(data: unknown) {
     const parsed = dispatchSchema.safeParse(data);
     if (!parsed.success) return;
@@ -23,6 +24,11 @@ export class JobProcessor {
     let result: 'completed' | 'failed' | 'delivery_unconfirmed' = 'completed';
     try {
       if (job.kind === 'maintenance') await this.maintenance();
+      else if (job.kind === 'notification_retry') {
+        const key=/^notification-retry:([0-9a-f-]{36}):([23])$/.exec(job.scheduleKey ?? '');
+        if (!key || !z.uuid().safeParse(key[1]).success || job.userId !== null) result='failed';
+        else result=await this.retryNotification(key[1]!,Number(key[2]));
+      }
       else if (job.kind === 'job_monitor') result = await this.monitoring.run(job);
       else if (job.kind === 'briefing') result = await this.briefings.run(job);
       else if (this.clock().getTime() - job.scheduledAt.getTime() >= 24 * 60 * 60 * 1000) result = 'failed';

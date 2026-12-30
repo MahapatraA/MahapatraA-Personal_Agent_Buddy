@@ -1,6 +1,6 @@
-import { and, count, desc, eq, exists, gt, isNull, lte, ne, notExists, or } from 'drizzle-orm';
+import { and, count, desc, eq, exists, gt, isNull, lte, ne, notExists, or, sql } from 'drizzle-orm';
 import { getDatabase, type Database, type DatabaseExecutor } from '../../db/client';
-import { notificationDevices, notificationDeliveries, refreshTokens, users } from '../../db/schema';
+import { notificationDevices, notificationDeliveries, backgroundJobs, refreshTokens, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { isUniqueViolation } from '../../errors/pg-error';
 import { lockRefreshFamily } from '../../repositories/refresh-token.repository';
@@ -8,9 +8,12 @@ import { lockRefreshFamily } from '../../repositories/refresh-token.repository';
 export interface DeviceSession { userId: string; familyId: string }
 export type DeviceRecord = typeof notificationDevices.$inferSelect;
 import type { DeliveryResult, NotificationKind } from './fcm';
+import { MAX_DELIVERY_ATTEMPTS, retryKey, retrySourceAuthorized, type RetrySchedule } from './retry-policy';
+import type { BackgroundJob } from '../../jobs/repository';
+export type ClaimedDelivery = { device: DeviceRecord; delivery: typeof notificationDeliveries.$inferSelect; source: BackgroundJob };
 export type DeviceReceipt = { deliveryId: string; receivedAt: number; display: 'posted' | 'blocked' | 'unavailable' | 'unknown' };
 export type DeliveryReservation = { id: string; fresh: boolean; status: DeliveryResult | 'pending' };
-export type DeliveryView = { id: string; kind: NotificationKind; status: DeliveryResult | 'pending'; createdAt: Date; receivedAt: Date | null; display: DeviceReceipt['display'] | null };
+export type DeliveryView = { id: string; kind: NotificationKind; status: DeliveryResult | 'pending'; createdAt: Date; receivedAt: Date | null; display: DeviceReceipt['display'] | null; retryAt?: Date | null; attempts?: number };
 export type DeviceInput = Pick<DeviceRecord, 'installationId' | 'platform' | 'tokenHash' | 'tokenCiphertext'> & { tracked?: boolean };
 const cutoff = (now: Date) => new Date(now.getTime() - 30 * 86400000);
 function activeSession(db: DatabaseExecutor, now: Date) {
@@ -31,7 +34,9 @@ export interface DeviceStore {
   active(userId: string, now: Date): Promise<DeviceRecord[]>;
   prune(device: DeviceRecord): Promise<void>;
   reserve(device: DeviceRecord, kind: NotificationKind, requestId: string, now: Date): Promise<DeliveryReservation | null>;
-  finish(id: string, status: DeliveryResult): Promise<void>;
+  finish(id: string, status: DeliveryResult, retry?: RetrySchedule): Promise<void>;
+  claimRetry(id: string, attempt: number, now: Date): Promise<ClaimedDelivery | null>;
+  retrySource(id: string): Promise<BackgroundJob | null>;
   receipts(session: DeviceSession, installationId: string, records: DeviceReceipt[], now: Date): Promise<void>;
   deliveries(session: DeviceSession, installationId: string, now: Date): Promise<DeliveryView[]>;
 }
@@ -91,7 +96,7 @@ export class DatabaseDeviceStore implements DeviceStore {
         .where(and(this.identity(device), gt(notificationDevices.updatedAt, cutoff(now)))).for('update');
       if (!live) return null;
       const key = { installationId: device.installationId, familyId: device.familyId, kind, requestId };
-      const [fresh] = await tx.insert(notificationDeliveries).values({ ...key, tokenHash: device.tokenHash, createdAt: now })
+      const [fresh] = await tx.insert(notificationDeliveries).values({ ...key, tokenHash: device.tokenHash, tracked: device.tracked, createdAt: now, lastAttemptAt: now })
         .onConflictDoNothing().returning({ id: notificationDeliveries.id, status: notificationDeliveries.status });
       if (fresh) return { ...fresh, fresh: true };
       const [existing] = await tx.select({ id: notificationDeliveries.id, status: notificationDeliveries.status }).from(notificationDeliveries)
@@ -100,8 +105,53 @@ export class DatabaseDeviceStore implements DeviceStore {
       return existing ? { ...existing, fresh: false } : null;
     });
   }
-  async finish(id: string, status: DeliveryResult) {
-    await this.database().update(notificationDeliveries).set({ status }).where(and(eq(notificationDeliveries.id, id), eq(notificationDeliveries.status, 'pending')));
+  async finish(id: string, status: DeliveryResult, retry?: RetrySchedule) {
+    await this.database().transaction(async tx => {
+      const [row] = await tx.select().from(notificationDeliveries).where(and(eq(notificationDeliveries.id,id),
+        eq(notificationDeliveries.status,'pending'))).for('update');
+      if (!row) return;
+      // A receipt is positive evidence of an actual delivery, not a retry opportunity.
+      let eligible = false;
+      if (retry && !row.receivedAt && (status === 'quota' || status === 'unavailable') &&
+          retry.attempt === row.attempts + 1 && retry.attempt <= MAX_DELIVERY_ATTEMPTS && retry.at < retry.deadline) {
+        const [source] = await tx.select().from(backgroundJobs).where(eq(backgroundJobs.id,row.requestId));
+        const [device] = await tx.select().from(notificationDevices).where(and(eq(notificationDevices.installationId,row.installationId),
+          eq(notificationDevices.familyId,row.familyId),eq(notificationDevices.tokenHash,row.tokenHash),eq(notificationDevices.tracked,row.tracked)));
+        eligible = !!source && !!device && retrySourceAuthorized(source,device.userId,row.kind,retry.deadline,retry.at);
+      }
+      await tx.update(notificationDeliveries).set({ status, retryAt: eligible ? retry!.at : null,
+        ...(eligible ? { expiresAt: retry!.deadline } : {}) }).where(eq(notificationDeliveries.id,id));
+      if (eligible) await tx.insert(backgroundJobs).values({ kind:'notification_retry', scheduleKey:retryKey(id,retry!.attempt),
+        scheduledAt:retry!.at,nextAttemptAt:retry!.at,maxAttempts:3 }).onConflictDoNothing();
+    });
+  }
+  async retrySource(id: string) {
+    const [row] = await this.database().select().from(backgroundJobs).where(eq(backgroundJobs.id,id));
+    return row ?? null;
+  }
+  async claimRetry(id: string, attempt: number, now: Date): Promise<ClaimedDelivery | null> {
+    if (!Number.isInteger(attempt) || attempt < 2 || attempt > MAX_DELIVERY_ATTEMPTS) return null;
+    return this.database().transaction(async tx => {
+      const [hint] = await tx.select().from(notificationDeliveries).where(eq(notificationDeliveries.id,id));
+      if (!hint) return null;
+      await lockRefreshFamily(tx,hint.familyId);
+      // Lock order matches registration/revocation (family -> device -> delivery).
+      const [device] = await tx.select().from(notificationDevices).where(and(eq(notificationDevices.installationId,hint.installationId),
+        eq(notificationDevices.familyId,hint.familyId),eq(notificationDevices.tokenHash,hint.tokenHash),eq(notificationDevices.tracked,hint.tracked),
+        gt(notificationDevices.updatedAt,cutoff(now)),exists(activeSession(tx,now)))).for('update');
+      const [row] = await tx.select().from(notificationDeliveries).where(eq(notificationDeliveries.id,id)).for('update');
+      if (!row || !row.retryAt || row.retryAt > now || row.attempts + 1 !== attempt ||
+          (row.status !== 'quota' && row.status !== 'unavailable')) return null;
+      const [source] = await tx.select().from(backgroundJobs).where(eq(backgroundJobs.id,row.requestId));
+      if (!device || !source || row.receivedAt || !row.expiresAt || !retrySourceAuthorized(source,device.userId,row.kind,row.expiresAt,now)) {
+        await tx.update(notificationDeliveries).set({ retryAt:null }).where(eq(notificationDeliveries.id,id));
+        return null;
+      }
+      const [delivery] = await tx.update(notificationDeliveries).set({status:'pending',attempts:attempt,lastAttemptAt:now,retryAt:null})
+        .where(eq(notificationDeliveries.id,id)).returning();
+      // An interrupted in-flight attempt remains pending/ambiguous; no lease replay.
+      return {device,delivery,source};
+    });
   }
   async receipts(session: DeviceSession, installationId: string, records: DeviceReceipt[], now: Date) {
     await this.database().transaction(async tx => {
@@ -119,8 +169,8 @@ export class DatabaseDeviceStore implements DeviceStore {
         await tx.update(notificationDeliveries).set({ receivedAt: at, display: record.display }).where(and(
           eq(notificationDeliveries.id, record.deliveryId), eq(notificationDeliveries.installationId, installationId),
           eq(notificationDeliveries.familyId, session.familyId), eq(notificationDeliveries.tokenHash, device.tokenHash),
-          isNull(notificationDeliveries.receivedAt), lte(notificationDeliveries.createdAt, new Date(at.getTime() + 60000)),
-          gt(notificationDeliveries.createdAt, new Date(at.getTime() - 420000))));
+          isNull(notificationDeliveries.receivedAt), lte(sql<Date>`coalesce(${notificationDeliveries.lastAttemptAt}, ${notificationDeliveries.createdAt})`, new Date(at.getTime() + 60000)),
+          gt(sql<Date>`coalesce(${notificationDeliveries.lastAttemptAt}, ${notificationDeliveries.createdAt})`, new Date(at.getTime() - 420000))));
       }
     });
   }
@@ -129,7 +179,7 @@ export class DatabaseDeviceStore implements DeviceStore {
     if (!device) throw new HttpError(404, 'No active notification registration.');
     return this.database().select({ id: notificationDeliveries.id, kind: notificationDeliveries.kind,
       status: notificationDeliveries.status, createdAt: notificationDeliveries.createdAt, receivedAt: notificationDeliveries.receivedAt,
-      display: notificationDeliveries.display }).from(notificationDeliveries)
+      display: notificationDeliveries.display, retryAt: notificationDeliveries.retryAt, attempts: notificationDeliveries.attempts }).from(notificationDeliveries)
       .where(and(eq(notificationDeliveries.installationId, installationId), eq(notificationDeliveries.familyId, session.familyId),
         eq(notificationDeliveries.tokenHash, device.tokenHash))).orderBy(desc(notificationDeliveries.createdAt)).limit(30);
   }

@@ -66,7 +66,8 @@ describe('Calendar read-only integration', () => {
     const service = new CalendarService();
     const start = vi.spyOn(service, 'start').mockResolvedValue({ authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
     const callback = vi.spyOn(service, 'callback').mockResolvedValue(secret());
-    const list = vi.spyOn(service, 'list').mockResolvedValue({ items: [event], nextPageToken: null });
+    const connectionId=randomUUID();
+    const list = vi.spyOn(service, 'listBound').mockResolvedValue({ items: [event], nextPageToken: null,connectionId });
     const app = express(); app.use(express.json()); app.use('/calendar', createCalendarRouter(service)); app.use(errorHandler);
     const auth = 'Bearer ' + signAccessToken(userId, randomUUID());
     expect((await request(app).post('/calendar/start').send({ consent: true })).status).toBe(401);
@@ -77,6 +78,13 @@ describe('Calendar read-only integration', () => {
     expect((await request(app).get('/calendar/events').set('Authorization', auth).query({ from: from.toISOString(), to: to.toISOString(), calendarId: 'other' })).status).toBe(400);
     expect((await request(app).get('/calendar/events').set('Authorization', auth).query({ from: from.toISOString(), to: to.toISOString() })).body.items).toEqual([event]);
     expect(list.mock.calls[0].slice(0, 3)).toEqual([userId, from, to]);
+    const changes=vi.spyOn(service,'alarmChanges').mockResolvedValue({connectionId,status:'available',items:[{id:'e1',state:'cancelled'}]});
+    const alarmQuery={connectionId,eventIds:['e1'],consent:true};
+    expect((await request(app).post('/calendar/events/alarm-status').send(alarmQuery)).status).toBe(401);
+    expect((await request(app).post('/calendar/events/alarm-status').set('Authorization',auth).send({...alarmQuery,consent:false})).status).toBe(400);
+    expect((await request(app).post('/calendar/events/alarm-status').set('Authorization',auth).send({...alarmQuery,eventIds:['e1','e1']})).status).toBe(400);
+    expect((await request(app).post('/calendar/events/alarm-status').set('Authorization',auth).send(alarmQuery)).body.items).toEqual([{id:'e1',state:'cancelled'}]);
+    expect(changes).toHaveBeenCalledExactlyOnceWith(userId,connectionId,['e1'],expect.any(AbortSignal));
     const reply = await request(app).get('/calendar/callback').query({ state: secret(), code: 'oauth-code' });
     expect(reply.headers['cache-control']).toBe('no-store'); expect(reply.text).not.toContain('oauth-code'); expect(callback).toHaveBeenCalledOnce();
   });

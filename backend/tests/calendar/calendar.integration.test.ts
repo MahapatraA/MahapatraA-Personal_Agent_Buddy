@@ -22,9 +22,10 @@ function setup() {
   const exchange = vi.spyOn(client, 'exchange').mockResolvedValue({ access: 'access', refresh: 'refresh-calendar' });
   const refresh = vi.spyOn(client, 'refresh').mockResolvedValue({ access: 'new-access', refresh: 'rotated-calendar' });
   const list = vi.spyOn(client, 'list').mockResolvedValue({ items: [], nextPageToken: null });
+  const alarmState=vi.spyOn(client,'alarmState').mockResolvedValue({id:'e1',state:'cancelled'});
   const revoke = vi.spyOn(client, 'revoke').mockResolvedValue(true);
   const service = new CalendarService(getDatabase, () => cfg, () => client, () => true);
-  return { service, exchange, refresh, list, revoke };
+  return { service, exchange, refresh, list, revoke,alarmState };
 }
 async function connect(service: CalendarService, userId: string) {
   const start = new URL((await service.start(userId)).authorizationUrl);
@@ -34,6 +35,21 @@ async function connect(service: CalendarService, userId: string) {
 describe('Calendar OAuth and briefing persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('binds alarm lookups to the original owner connection and fences provider revocation and reconnect',async()=>{
+    const a=await account(),b=await account(),{service,refresh,alarmState}=setup();
+    await connect(service,a);await connect(service,b);
+    const page=await service.listBound(a,before,to);
+    const binding=page.connectionId;
+    const signal=new AbortController().signal;
+    expect(await service.alarmChanges(b,binding,['e1'],signal)).toMatchObject({status:'connection_changed',items:[]});
+    expect(alarmState).not.toHaveBeenCalled();
+    expect(await service.alarmChanges(a,binding,['e1'],signal)).toEqual({connectionId:binding,status:'available',items:[{id:'e1',state:'cancelled'}]});
+    refresh.mockRejectedValueOnce(new GoogleGrantRevoked());
+    expect(await service.alarmChanges(a,binding,['e1'],signal)).toMatchObject({status:'connection_changed',items:[]});
+    await connect(service,a);
+    expect(await service.alarmChanges(a,binding,['e1'],signal)).toMatchObject({status:'connection_changed',items:[]});
+    expect(alarmState).toHaveBeenCalledOnce();
+  });
   it('invalidates only a confirmed revoked Calendar grant and never retries or reads that account',async()=>{
     const a=await account(),b=await account(),{service,refresh,list}=setup();
     await connect(service,a);await connect(service,b);

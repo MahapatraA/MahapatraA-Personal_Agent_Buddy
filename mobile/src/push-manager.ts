@@ -1,6 +1,7 @@
 export type PlatformName = 'android' | 'ios';
 export interface PushApi {
   notificationStatus(): Promise<{ enabled: boolean }>;
+  notificationDeliveries?(id:string):Promise<{items:ProviderDelivery[]}>;
   notificationRegistration(id: string): Promise<{ registered: boolean }>;
   registerNotification(id: string, token: string, platform: PlatformName, tracked?: true): Promise<{ registered: boolean; deliveryBinding?: string }>;
   uploadNotificationReceipts?(id: string, items: { deliveryId: string; receivedAt: number; display: 'posted' | 'blocked' | 'unavailable' | 'unknown' }[]): Promise<{ saved: boolean }>;
@@ -15,6 +16,7 @@ export interface PushStorage {
   setOwner(owner: string | null): Promise<void>;
 }
 export type BackgroundRun = { id: string; kind: 'maintenance' | 'reminder' | 'briefing' | 'job_monitor'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; scheduledAt: string; finishedAt: string | null; errorCode: string | null };
+export type ProviderDelivery={id:string;kind:PushEvent['kind'];status:string;createdAt:string;receivedAt:string|null;display:string|null;attempts?:number;retryAt?:string|null};
 export type PushDisplay = 'posted' | 'blocked' | 'unavailable' | 'system_opened' | 'unknown';
 export type PushEvent = { kind: 'briefing_voice' | 'briefing' | 'reminder' | 'update' | 'test'; opened: boolean; testId?: string; display?: PushDisplay };
 export type PushReceipt = { deliveryId: string; kind: PushEvent['kind']; receivedAt: number; display: PushDisplay; testId?: string };
@@ -90,6 +92,14 @@ export class PushManager {
   diagnostics() { return this.testState ? { ...this.testState } : null; }
   subscribeDiagnostics(listener: () => void) { this.observers.add(listener); return () => { this.observers.delete(listener); }; }
   private changed() { for (const listener of this.observers) try { listener(); } catch { /* UI observer only */ } }
+  async providerHistory():Promise<ProviderDelivery[]|null> {
+    if (!this.api.notificationDeliveries || this.closed || await this.storage.owner()!==this.userId) return null;
+    const revision=this.receiptRevision;
+    try {
+      const data=await this.api.notificationDeliveries(await this.storage.installationId());
+      return !this.closed && revision===this.receiptRevision && await this.storage.owner()===this.userId ? data.items : null;
+    } catch {return null;}
+  }
   async schedulerDiagnostics() {
     const [config, recent] = await Promise.allSettled([this.api.backgroundStatus?.() ?? Promise.reject(), this.api.backgroundHistory?.() ?? Promise.reject()]);
     return { enabled: config.status === 'fulfilled' ? config.value.enabled : null,

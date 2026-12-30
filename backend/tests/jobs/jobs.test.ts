@@ -70,6 +70,18 @@ describe('background jobs', () => {
     expect(finish).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenLastCalledWith(record('reminder'), 'delivery_unconfirmed', now);
   });
+  it('dispatches a durable retry to the original reservation only, never regenerates a reminder or briefing',async()=>{
+    const repo=new JobRepository(),deliveryId=randomUUID();
+    const job:BackgroundJob={...record('maintenance'),kind:'notification_retry',scheduleKey:'notification-retry:'+deliveryId+':2'};
+    vi.spyOn(repo,'claim').mockResolvedValueOnce(job).mockResolvedValueOnce(null);
+    const finish=vi.spyOn(repo,'finish').mockResolvedValue(undefined);
+    const retry=vi.fn().mockResolvedValue('completed'),notify=vi.fn(),maintenance=vi.fn();
+    const processor=new JobProcessor(repo,maintenance,notify,()=>now,undefined,undefined,retry);
+    await processor.process({id,attempt:1});await processor.process({id,attempt:1});
+    expect(retry).toHaveBeenCalledExactlyOnceWith(deliveryId,2);
+    expect(notify).not.toHaveBeenCalled();expect(maintenance).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(job,'completed',now);
+  });
   it('requires authentication, explicit consent and only scheduled reminder inputs', async () => {
     const repo = new JobRepository(), create = vi.spyOn(repo, 'createReminder').mockResolvedValue({ id, requestId: randomUUID(), kind: 'reminder', status: 'queued', scheduledAt: now, nextAttemptAt: now, attempts: 0, errorCode: null, createdAt: now, finishedAt: null });
     const app = express(); app.use(express.json()); app.use('/jobs', createJobsRouter(repo, () => true)); app.use(errorHandler);

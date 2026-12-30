@@ -17,6 +17,18 @@ export function validateWindow(from: Date, to: Date) {
   const duration = to.getTime() - from.getTime();
   if (!Number.isFinite(duration) || duration <= 0 || duration > 31 * 86400000) throw new HttpError(400, 'Choose an event window of up to 31 days.');
 }
+export type AlarmEventState = { id: string; state: 'cancelled' | 'untimed' | 'unavailable' } | { id: string; state: 'timed'; start: string };
+export function alarmEventState(eventId: string, raw: unknown): AlarmEventState {
+  const parsed = rawEvent.safeParse(raw);
+  if (!parsed.success || parsed.data.id !== eventId) return { id: eventId, state: 'unavailable' };
+  const event = parsed.data;
+  if (event.status === 'cancelled') return { id: eventId, state: 'cancelled' };
+  if (event.status !== 'confirmed' && event.status !== 'tentative') return { id: eventId, state: 'unavailable' };
+  if (event.start?.dateTime && !event.start.date && Number.isFinite(Date.parse(event.start.dateTime)))
+    return { id: eventId, state: 'timed', start: new Date(event.start.dateTime).toISOString() };
+  if (event.start?.date && !event.start.dateTime) return { id: eventId, state: 'untimed' };
+  return { id: eventId, state: 'unavailable' };
+}
 export class CalendarClient extends GoogleOAuthClient {
   constructor(cfg: GoogleConfig, fetcher: typeof fetch = fetch, private readonly writeAccess = false) {
     super(cfg, writeAccess ? CALENDAR_WRITE_SCOPE : CALENDAR_SCOPE, fetcher);
@@ -36,6 +48,16 @@ export class CalendarClient extends GoogleOAuthClient {
     if (!z.object({ id: z.literal(id), status: z.literal('confirmed') }).safeParse(raw).success)
       throw new HttpError(502, 'Calendar creation outcome could not be confirmed.');
     return approvalId;
+  }
+  async alarmState(access: string, eventId: string, signal?: AbortSignal): Promise<AlarmEventState> {
+    id.parse(eventId);
+    if (eventId === "." || eventId === "..") return {id:eventId,state:"unavailable"};
+    try {
+      const raw = await this.request('https://www.googleapis.com/calendar/v3/calendars/primary/events/' +
+        encodeURIComponent(eventId) + '?fields=id,status,start(date,dateTime)',
+        { method: 'GET', headers: { Authorization: 'Bearer ' + access } }, signal);
+      return alarmEventState(eventId, raw);
+    } catch { return { id: eventId, state: 'unavailable' }; }
   }
   async list(access: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);

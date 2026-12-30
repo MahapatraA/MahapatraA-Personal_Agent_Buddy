@@ -1,6 +1,6 @@
 import { and, count, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
-import { backgroundJobs, users } from '../db/schema';
+import { backgroundJobs, users, notificationDeliveries } from '../db/schema';
 import { MonitoringRepository } from '../monitoring/repository';
 import { BriefingRepository } from '../briefings/repository';
 import { HttpError } from '../errors/http-error';
@@ -50,7 +50,28 @@ export class JobRepository {
     return r ?? null;
   }
   async finish(job: BackgroundJob, outcome: 'completed' | 'failed' | 'delivery_unconfirmed', now: Date) {
-    const retry = outcome === 'failed' && job.kind === 'maintenance' && job.attempts < job.maxAttempts;
+    if (job.kind === 'notification_retry' && outcome !== 'completed') {
+      const key = /^notification-retry:([0-9a-f-]{36}):([23])$/.exec(job.scheduleKey ?? '');
+      if (key && job.userId === null) {
+        // Requeue only if the exact ledger attempt was never claimed. Pending
+        // means the outcome may be ambiguous, even after a worker crash.
+        await this.database().transaction(async tx => {
+          const [live] = await tx.select().from(backgroundJobs).where(and(eq(backgroundJobs.id,job.id),
+            eq(backgroundJobs.status,'running'),eq(backgroundJobs.attempts,job.attempts))).for('update');
+          if (!live) return;
+          const [delivery] = await tx.select().from(notificationDeliveries).where(eq(notificationDeliveries.id,key[1]!)).for('update');
+          const unclaimed = delivery && delivery.retryAt && delivery.attempts + 1 === Number(key[2]) &&
+            (delivery.status === 'quota' || delivery.status === 'unavailable');
+          const due = new Date(Math.max(retryAt(now,job.attempts).getTime(),delivery?.retryAt?.getTime() ?? 0));
+          const safe = unclaimed && !delivery.receivedAt && delivery.expiresAt && due < delivery.expiresAt && job.attempts < job.maxAttempts;
+          await tx.update(backgroundJobs).set({ status:safe?'queued':'failed', leaseExpiresAt:null,
+            ...(safe ? {nextAttemptAt:due,finishedAt:null} : {finishedAt:now}),errorCode:outcome }).where(eq(backgroundJobs.id,job.id));
+          if (unclaimed && !safe) await tx.update(notificationDeliveries).set({retryAt:null}).where(eq(notificationDeliveries.id,delivery.id));
+        });
+        return;
+      }
+    }
+    const retry = outcome === 'failed'  && job.kind === 'maintenance' && job.attempts < job.maxAttempts;
     const state = retry ? 'queued' : outcome === 'completed' ? 'completed' : 'failed';
     await this.database().update(backgroundJobs).set({ status: state, leaseExpiresAt: null,
       ...(retry ? { nextAttemptAt: retryAt(now, job.attempts), finishedAt: null } : { finishedAt: now }),

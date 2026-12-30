@@ -24,6 +24,7 @@ function fixture() {
     prune: vi.fn(async () => { device = null; }),
     reserve: vi.fn(async () => ({ id: randomUUID(), fresh: true, status: 'pending' as const })),
     finish: vi.fn(async () => undefined),
+    claimRetry: vi.fn(async () => null), retrySource: vi.fn(async () => null),
     receipts: vi.fn(async () => undefined),
     deliveries: vi.fn(async () => [])
   };
@@ -133,6 +134,20 @@ describe('FCM notifications', () => {
     expect(f.store.active).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled();
     await expect(service.test(session, id)).rejects.toThrow('not configured');
+  });
+  it('persists a provider rejection through the reservation without inline retry or changed identity',async()=>{
+    const f=fixture();await f.service.register(session,id,{platform:'android',token,tracked:true});
+    const deadline=new Date(Date.now()+300000),requestId=randomUUID();
+    f.send.mockImplementation(async(_token,_kind,_test,_expiry,tracked,deferred)=>{
+      expect(tracked?.id).toBeTruthy();
+      expect(await deferred?.current()).toBe(true);
+      deferred?.rejected({reason:'quota',delayMs:60000});
+      return 'quota';
+    });
+    expect(await f.service.sendUpdate(session.userId,'reminder',deadline,requestId)).toEqual({attempted:1,accepted:0});
+    expect(f.store.reserve).toHaveBeenCalledWith(expect.anything(),'reminder',requestId,expect.any(Date));
+    expect(f.store.finish).toHaveBeenCalledWith(expect.any(String),'quota',{at:expect.any(Date),deadline,attempt:2});
+    expect(f.send).toHaveBeenCalledOnce();
   });
   it('removes confirmed invalid tokens only after provider response', async () => {
     const f = fixture(); await f.service.register(session, id, { platform: 'ios', token });

@@ -42,4 +42,30 @@ class EventAlarmPolicyTest {
     assertNotEquals(eventAlarmIdentity("same-id", 1000), eventAlarmIdentity("same-id", 301000))
     assertNotEquals(eventAlarmIdentity("old-id", 1000), eventAlarmIdentity("new-id", 1000))
   }
+  private fun instant(value: String) = java.time.Instant.parse(value).toEpochMilli()
+  @Test fun recurrenceWeekdayDstAndClockRollback() {
+    val daily = RecurringAlarmRule("America/New_York","02:30",(1..7).toList())
+    assertEquals(instant("2027-03-14T07:00:00Z"), nextRecurringAlarm(daily,instant("2027-03-13T08:00:00Z")))
+    val overlap = RecurringAlarmRule("America/New_York","01:30",listOf(7))
+    val first = instant("2027-11-07T05:30:00Z")
+    assertEquals(first,nextRecurringAlarm(overlap,first-1))
+    assertEquals(instant("2027-11-14T06:30:00Z"),nextRecurringAlarm(overlap,first))
+    assertEquals(instant("2027-11-14T06:30:00Z"),recurringAdvance(overlap,first,first,null,first-60000))
+  }
+  @Test fun recurrenceRecoveryAndSnoozeDoNotOverlap() {
+    val rule=RecurringAlarmRule("UTC","08:00",(1..7).toList())
+    val at=instant("2031-01-01T08:00:00Z")
+    val next=at+86400000
+    assertEquals(next,recurringAdvance(rule,at,at,next,next+1000))
+    assertEquals(next+86400000,recurringAdvance(rule,at,at,next,next+EVENT_ALARM_GRACE_MS))
+    assertNull(recurringSnooze(next-EVENT_ALARM_SNOOZE_MS,next))
+    assertEquals(at+EVENT_ALARM_SNOOZE_MS,recurringSnooze(at,next))
+  }
+  @Test fun calendarReconciliationRejectsStaleOrUnboundSnapshots() {
+    assertTrue(matchingCalendarAlarm("binding","binding",1000,1000,500,500,false))
+    assertFalse(matchingCalendarAlarm(null,"binding",1000,1000,500,500,false))
+    assertFalse(matchingCalendarAlarm("other","binding",1000,1000,500,500,false))
+    assertFalse(matchingCalendarAlarm("binding","binding",1000,1000,800,500,false))
+    assertFalse(matchingCalendarAlarm("binding","binding",1000,1000,500,500,true))
+  }
 }

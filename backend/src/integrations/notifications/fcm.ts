@@ -23,30 +23,41 @@ function accessProvider(cfg: FcmConfig) {
   };
 }
 export interface TrackedDelivery { binding: string; id: string; current: () => Promise<boolean> }
+/** Only an explicit, structured provider rejection may enter the durable queue. */
+export type RetryRejection = { reason: 'quota' | 'unavailable'; delayMs: number };
+export interface DeferredDelivery { current: () => Promise<boolean>; rejected: (rejection: RetryRejection) => void }
+export function providerRetryDelay(header: string | null, now: number, minimum: number): number | null {
+  const delay = !header ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - now;
+  return Number.isSafeInteger(delay) ? Math.max(minimum, delay) : null;
+}
 export class FcmClient {
   constructor(private readonly cfg: FcmConfig, private readonly tokenProvider = accessProvider(cfg), private readonly fetcher: typeof fetch = fetch, private readonly pause: (ms: number) => Promise<unknown> = sleep) {}
-  async send(token: string, kind: NotificationKind, testId?: string, expiresAt?: Date, tracked?: TrackedDelivery): Promise<DeliveryResult> {
+  async send(token: string, kind: NotificationKind, testId?: string, expiresAt?: Date, tracked?: TrackedDelivery, deferred?: DeferredDelivery): Promise<DeliveryResult> {
     const deadline = expiresAt ?? new Date(Date.now() + 300000);
     let retryDelay: number | undefined;
-    const first = await this.attempt(token, kind, testId, expiresAt, tracked, delay => { retryDelay = delay; });
+    const first = await this.attempt(token, kind, testId, expiresAt, tracked, rejection => {
+      if (deferred) deferred.rejected(rejection);
+      else if (rejection.reason === 'unavailable') retryDelay = rejection.delayMs;
+    }, deferred?.current);
     // A trustworthy explicit UNAVAILABLE rejection is retryable. A timeout, malformed
     // response or transport failure is ambiguous; never retry it. Quota requests
     // need at least one minute backoff and are reported, not retried in a short job.
-    if (first !== 'unavailable' || !tracked || retryDelay === undefined ||
+    if (deferred || first !== 'unavailable' || !tracked || retryDelay === undefined ||
         retryDelay > 15000 || Date.now() + retryDelay + 10000 >= deadline.getTime()) return first;
     await this.pause(retryDelay);
     if (!await tracked.current()) return 'failed';
     return this.attempt(token, kind, testId, deadline, tracked, () => undefined);
   }
   private async attempt(token: string, kind: NotificationKind, testId: string | undefined, expiresAt: Date | undefined,
-    tracked: TrackedDelivery | undefined, retry: (delay: number) => void): Promise<DeliveryResult> {
+    tracked: TrackedDelivery | undefined, retry: (rejection: RetryRejection) => void, guard?: () => Promise<boolean>): Promise<DeliveryResult> {
     const signal = AbortSignal.timeout(10000);
     try {
       let access: string;
       try { access = await withAbort(signal, this.tokenProvider); }
       catch { return 'authorization_failed'; }
       // Recheck after authorization, since a worker can finish near the delivery deadline.
-      if (tracked && !await tracked.current()) return 'failed';
+      const current = guard ?? tracked?.current;
+      if (current && !await current()) return 'failed';
       const now = Date.now();
       const ttl = expiresAt ? Math.min(300, Math.floor((expiresAt.getTime() - now) / 1000)) : 300;
       if (!Number.isFinite(ttl) || ttl <= 0) return 'failed';
@@ -77,12 +88,17 @@ export class FcmClient {
       if (response.status === 404 && hasCode('UNREGISTERED')) return 'unregistered';
       if (response.status === 403 && hasCode('SENDER_ID_MISMATCH')) return 'sender_mismatch';
       if (response.status === 401 || response.status === 403) return 'authorization_failed';
-      if (response.status === 429) return 'quota';
+      if (response.status === 429) {
+        if (error.success && (error.data.error.status === 'RESOURCE_EXHAUSTED' || hasCode('QUOTA_EXCEEDED'))) {
+          const delayMs = providerRetryDelay(response.headers.get('retry-after'), Date.now(), 60000);
+          if (delayMs !== null) retry({ reason: 'quota', delayMs });
+        }
+        return 'quota';
+      }
       if (response.status >= 500) {
         if (response.status === 503 && error.success && error.data.error.status === 'UNAVAILABLE') {
-          const header = response.headers.get('retry-after');
-          const wait = !header ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-          if (Number.isFinite(wait)) retry(Math.max(10000, wait));
+          const delayMs = providerRetryDelay(response.headers.get('retry-after'), Date.now(), 10000);
+          if (delayMs !== null) retry({ reason: 'unavailable', delayMs });
         }
         return 'unavailable';
       }

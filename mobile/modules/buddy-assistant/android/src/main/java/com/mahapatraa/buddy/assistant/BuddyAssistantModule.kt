@@ -218,6 +218,24 @@ class BuddyAssistantModule : Module() {
       check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
       EventAlarm.addStandalone(requireNotNull(appContext.reactContext), owner, id, label, at.toLong())
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addRecurringStandaloneAlarm") { owner: String, id: String, label: String, at: Double, zone: String, time: String, days: List<Int> ->
+      check(at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.addRecurring(requireNotNull(appContext.reactContext),owner,id,label,at.toLong(),RecurringAlarmRule(zone,time,days))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addFollowingCalendarAlarm") { owner: String, eventId: String, start: Double, at: Double, connection: String ->
+      check(start.isFinite() && at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.addFollowing(requireNotNull(appContext.reactContext),owner,eventId,start.toLong(),at.toLong(),connection)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reconcileCalendarAlarm") { owner: String, id: String, start: Double, at: Double, connection: String, state: String, nextStart: Double? ->
+      check(start.isFinite() && at.isFinite() && (nextStart == null || nextStart.isFinite()))
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.reconcileCalendar(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong(),connection,state,nextStart?.toLong())
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("clearCalendarAlarms") { owner: String ->
       EventAlarm.clearCalendar(requireNotNull(appContext.reactContext), owner)
     }.runOnQueue(Queues.MAIN)

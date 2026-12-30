@@ -843,7 +843,10 @@ export default function App() {
         if (!current()) return;
         await briefingAlarm.reconcile(owner).catch(() => undefined);
         if (!owner || !active || entryAccount.current !== owner) return;
-        await briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), current);
+        await Promise.all([
+          briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), current),
+          eventAlarm.refreshCalendar(owner,(connection,ids)=>api.calendarAlarmStatus(connection,ids),()=>current() && AppState.currentState==='active')
+        ]);
       } catch { /* Keep bounded native schedule when offline; no private data in alarms. */ }
     };
     void sync();

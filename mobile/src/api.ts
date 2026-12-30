@@ -82,7 +82,13 @@ export type JobDiscoveryResult = z.infer<typeof discoveryResultSchema>;
 export type JobDiscoveryStatus = z.infer<typeof discoveryStatusSchema>;
 const calendarStatusSchema = z.object({ configured: z.boolean(), connected: z.boolean(), writeAvailable: z.boolean().optional(), writeAccess: z.boolean().optional() });
 const calendarEventSchema = z.object({ id: z.string(), title: z.string().max(200), start: z.string(), end: z.string(), allDay: z.boolean() });
-const calendarPageSchema = z.object({ items: z.array(calendarEventSchema).max(10), nextPageToken: z.string().nullable() });
+const calendarPageSchema = z.object({ items: z.array(calendarEventSchema).max(10), nextPageToken: z.string().nullable(), connectionId: z.uuid().optional() });
+const alarmChangeSchema = z.discriminatedUnion('state', [
+  z.object({id:z.string().min(1).max(1024),state:z.literal('timed'),start:z.iso.datetime({offset:true})}),
+  z.object({id:z.string().min(1).max(1024),state:z.enum(['cancelled','untimed','unavailable'])})
+]);
+const calendarAlarmStatusSchema=z.object({connectionId:z.uuid(),status:z.enum(['available','connection_changed','unavailable']),items:z.array(alarmChangeSchema).max(32)});
+export type CalendarAlarmStatus=z.infer<typeof calendarAlarmStatusSchema>;
 export type CalendarEvent = z.infer<typeof calendarEventSchema>;
 export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
 const digestCategory = z.enum(['career', 'action', 'security', 'finance', 'updates', 'other']);
@@ -413,6 +419,9 @@ export class BuddyApi {
   calendarCreate(requestId: string, event: CalendarPreview) {
     return this.get(z.object({ id: z.string().regex(/^[0-9a-f]{32}$/) }), '/api/integrations/calendar/events/create', 'POST', { requestId, event, consent: true }, 25000);
   }
+  calendarAlarmStatus(connectionId: string, eventIds: string[]) {
+    return this.get(calendarAlarmStatusSchema, '/api/integrations/calendar/events/alarm-status', 'POST', { connectionId,eventIds,consent:true },20000);
+  }
   calendarEvents(from: string, to: string, pageToken?: string) {
     const params = new URLSearchParams({ from, to });
     if (pageToken) params.set('pageToken', pageToken);
@@ -444,6 +453,13 @@ export class BuddyApi {
   notificationRegistration(id: string) { return this.get(z.object({ registered: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id)); }
   registerNotification(id: string, token: string, platform: 'android' | 'ios', tracked?: true) {
     return this.get(z.object({ registered: z.boolean(), deliveryBinding: z.string().regex(/^[a-f0-9]{64}$/).optional() }), '/api/notifications/devices/' + encodeURIComponent(id), 'PUT', { token, platform, consent: true, ...(tracked ? { tracked } : {}) });
+  }
+  notificationDeliveries(id:string) {
+    return this.get(z.object({items:z.array(z.object({id:z.uuid(),kind:z.enum(['test','update','briefing_voice','briefing','reminder']),
+      status:z.enum(['pending','accepted','unregistered','sender_mismatch','authorization_failed','quota','unavailable','failed']),
+      createdAt:z.iso.datetime(),receivedAt:z.iso.datetime().nullable(),display:z.enum(['posted','blocked','unavailable','unknown']).nullable(),
+      attempts:z.number().int().min(1).max(3).optional(),retryAt:z.iso.datetime().nullable().optional()})).max(30)}),
+      '/api/notifications/devices/'+encodeURIComponent(id)+'/deliveries');
   }
   uploadNotificationReceipts(id: string, items: { deliveryId: string; receivedAt: number; display: 'posted' | 'blocked' | 'unavailable' | 'unknown' }[]) {
     return this.get(z.object({ saved: z.boolean() }), '/api/notifications/devices/' + encodeURIComponent(id) + '/receipts', 'POST', { items });

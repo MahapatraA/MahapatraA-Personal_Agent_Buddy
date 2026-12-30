@@ -24,7 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** Local, explicitly opted-in one-shot alarms. No event title, OAuth token, audio or chat text
+/** Local, explicitly opted-in alarms. No event title, OAuth token, audio or chat text
  * is stored for Calendar alarms. Standalone labels are kept only in private app storage and never in notifications. Generic ringing is independent of Firebase, network and the briefing schedule. */
 internal object EventAlarm {
   private const val CHANNEL = "buddy_event_alarm"
@@ -34,10 +34,20 @@ internal object EventAlarm {
   private const val NOTIFICATION_ID = 3820
   private const val MAX = 32
   private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long, val ringing: Boolean = false, val scheduled: Boolean = false, val label: String? = null) {
+  private data class Entry(val id: String, val eventId: String, val start: Long, val at: Long,
+    val ringing: Boolean = false, val scheduled: Boolean = false, val label: String? = null,
+    val recurrence: RecurringAlarmRule? = null, val nextAt: Long? = null,
+    val connectionId: String? = null, val leadMs: Long? = null) {
     val standalone get() = label != null
-    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at).put("ringing", ringing).put("scheduled", scheduled).put("label", label ?: JSONObject.NULL)
-    fun view() = mapOf<String, Any>("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing, "scheduled" to scheduled) + (label?.let { mapOf("label" to it) } ?: emptyMap())
+    fun json() = JSONObject().put("id", id).put("eventId", eventId).put("start", start).put("at", at)
+      .put("ringing", ringing).put("scheduled", scheduled).put("label", label ?: JSONObject.NULL)
+      .put("recurrence", recurrence?.let { JSONObject().put("zone",it.zone).put("time",it.time).put("days",JSONArray(it.days)) } ?: JSONObject.NULL)
+      .put("nextAt",nextAt ?: JSONObject.NULL).put("connectionId",connectionId ?: JSONObject.NULL).put("leadMs",leadMs ?: JSONObject.NULL)
+    fun view() = mapOf<String, Any>("id" to id, "eventId" to eventId, "start" to start, "at" to at, "ringing" to ringing, "scheduled" to scheduled) +
+      (label?.let { mapOf("label" to it) } ?: emptyMap()) +
+      (recurrence?.let { mapOf("recurrence" to mapOf("zone" to it.zone,"time" to it.time,"days" to it.days)) } ?: emptyMap()) +
+      (nextAt?.let { mapOf("nextAt" to it) } ?: emptyMap()) +
+      (connectionId?.let { mapOf("connectionId" to it) } ?: emptyMap())
   }
   private fun prefs(c: Context) = c.getSharedPreferences("buddy_event_alarms", Context.MODE_PRIVATE)
   private fun manager(c: Context) = requireNotNull(c.getSystemService(NotificationManager::class.java))
@@ -63,7 +73,12 @@ internal object EventAlarm {
     val array = JSONArray(prefs(c).getString("entries", "[]") ?: "[]")
     return (0 until minOf(array.length(), MAX)).map { i ->
       val obj = array.getJSONObject(i)
-      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"), obj.optBoolean("scheduled"), if (obj.isNull("label")) null else obj.getString("label"))
+      Entry(obj.getString("id"), obj.getString("eventId"), obj.getLong("start"), obj.getLong("at"), obj.optBoolean("ringing"), obj.optBoolean("scheduled"), if (obj.isNull("label")) null else obj.getString("label"),
+        obj.optJSONObject("recurrence")?.let { rule -> RecurringAlarmRule(rule.getString("zone"),rule.getString("time"),
+          rule.getJSONArray("days").let { days -> (0 until days.length()).map { days.getInt(it) } }) },
+        if (obj.isNull("nextAt")) null else obj.getLong("nextAt"),
+        if (obj.isNull("connectionId")) null else obj.getString("connectionId"),
+        if (obj.isNull("leadMs")) null else obj.getLong("leadMs"))
     }
   }
   // Standalone IDs are approval/occurrence IDs. Keep cancellation/consumption
@@ -92,7 +107,7 @@ internal object EventAlarm {
   private fun cancelRegistration(c: Context, item: Entry) {
     // Cancel legacy registrations without creating or updating any PendingIntent.
     for (intent in listOf(alarmIntent(c, item.id, RING, item.at),
-      Intent(c, BuddyEventAlarmReceiver::class.java).setAction(RING).setData(Uri.parse("buddy-event-alarm:" + item.id)))) {
+      Intent(c, BuddyEventAlarmReceiver::class.java).setAction(RING).setData(Uri.parse("buddy-event-alarm:" + item.id))) + listOfNotNull(item.nextAt?.let { alarmIntent(c,item.id,RING,it) })) {
       runCatching {
         PendingIntent.getBroadcast(c, 0, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
           ?.let { alarms(c).cancel(it); it.cancel() }
@@ -128,25 +143,48 @@ internal object EventAlarm {
     else restore(c)
   }
   private fun replace(c: Context, item: Entry) = save(c, entries(c).map { if (it.id == item.id) item else it })
+  private fun scheduleSaved(c: Context, item: Entry) {
+    if (!exact(c) || !canNotify(c)) return
+    if (item.ringing) {
+      item.nextAt?.let { schedule(c,item.copy(at=it)) }
+    } else {
+      if (item.at <= System.currentTimeMillis()) {
+        receive(c, Intent().setAction(RING).putExtra("id",item.id).putExtra("at",item.at))
+      } else {
+        schedule(c,item)
+        replace(c,item.copy(scheduled=true))
+        item.nextAt?.let { schedule(c,item.copy(at=it)) }
+      }
+    }
+  }
+  // Persist the replacement before cancelling the old registration. A stale
+  // PendingIntent for the consumed occurrence cannot match the new timestamp.
+  private fun finishOccurrence(c: Context, item: Entry, reason: String) {
+    val rule = item.recurrence
+    if (rule == null) { remove(c,item.id); outcome(c,reason); return }
+    val next = recurringAdvance(rule,item.start,item.at,item.nextAt,System.currentTimeMillis())
+    val replacement = item.copy(start=next,at=next,ringing=false,scheduled=false,nextAt=null)
+    replace(c,replacement)
+    stop(c,item)
+    outcome(c,reason)
+    try { scheduleSaved(c,replacement) } catch (_: Exception) { outcome(c,"registration_failed") }
+  }
   private fun restore(c: Context) {
     val now = System.currentTimeMillis()
-    val old = entries(c)
     val activeTags = runCatching { manager(c).activeNotifications.filter { it.id == NOTIFICATION_ID }.map { it.tag }.toSet() }.getOrNull()
     val allowed = exact(c) && canNotify(c)
-    val keep = old.filter {
-      if (it.ringing) allowed && eventAlarmRinging(it.at, now) && (activeTags == null || it.id in activeTags)
-      else it.at > now || eventAlarmRinging(it.at, now)
-    }
-    val removed = old.filter { it !in keep }
-    if (removed.isNotEmpty()) save(c, keep, removed, if (removed.any { !it.ringing }) "missed" else if (!allowed) "blocked" else "ended")
-    removed.forEach { stop(c, it) }
-    keep.filterNot { it.ringing }.forEach { item ->
-      cancelRegistration(c, item)
-      replace(c, item.copy(scheduled = false))
-      if (allowed) try {
-        if (item.at <= now) receive(c, Intent().setAction(RING).putExtra("id", item.id).putExtra("at", item.at))
-        else { schedule(c, item); replace(c, item.copy(scheduled = true)) }
-      } catch (_: Exception) { cancelRegistration(c, item); outcome(c,"registration_failed") }
+    for (item in entries(c)) {
+      if (item.ringing && (!allowed || !eventAlarmRinging(item.at,now) || (activeTags != null && item.id !in activeTags))) {
+        finishOccurrence(c,item,if (!allowed) "blocked" else "ended")
+      } else if (!item.ringing && item.at <= now && !eventAlarmRinging(item.at,now)) {
+        finishOccurrence(c,item,"missed")
+      } else {
+        if (!item.ringing) {
+          cancelRegistration(c,item)
+          replace(c,item.copy(scheduled=false))
+        }
+        try { scheduleSaved(c,item) } catch (_: Exception) { outcome(c,"registration_failed") }
+      }
     }
   }
   /** Read only; unlike foreground status this never repairs or registers alarms. */
@@ -162,7 +200,7 @@ internal object EventAlarm {
     val now = System.currentTimeMillis()
     // Refresh can repair a failed registration without depending on a network request.
     if (matching && (!exact(c) || !allowed ||
-      entries(c).any { (it.ringing && !eventAlarmRinging(it.at, now)) || (!it.ringing && (!it.scheduled || it.at <= now)) }))
+      entries(c).any { (it.ringing && (!eventAlarmRinging(it.at, now) || it.nextAt != null)) || (!it.ringing && (!it.scheduled || it.at <= now || it.nextAt != null)) }))
       restore(c)
     val list = if (matching) entries(c).filter { if (it.ringing) eventAlarmRinging(it.at, now) else it.at > now || eventAlarmRinging(it.at, now) } else emptyList()
     return mapOf("supported" to (Build.VERSION.SDK_INT >= 26), "exact" to exact(c), "notifications" to allowed,
@@ -182,6 +220,41 @@ internal object EventAlarm {
     require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
     require(validStandaloneAlarm(label, at, System.currentTimeMillis()))
     return addAuthorized(c, owner, STANDALONE_ALARM_PREFIX + id, at, at, label)
+  }
+  fun addRecurring(c: Context, owner: String, id: String, label: String, at: Long, rule: RecurringAlarmRule): Map<String, Any> {
+    check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    check(manager(c).getNotificationChannel(CHANNEL)?.sound != null)
+    require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
+    require(validStandaloneAlarm(label,at,System.currentTimeMillis()) && nextRecurringAlarm(rule,at-1) == at)
+    return addAuthorized(c,owner,STANDALONE_ALARM_PREFIX+id,at,at,label,rule)
+  }
+  fun addFollowing(c: Context, owner: String, eventId: String, start: Long, at: Long, connection: String): Map<String, Any> {
+    check(Build.VERSION.SDK_INT >= 26 && unlocked(c) && sessionOwner == owner && exact(c) && canNotify(c))
+    require(!eventId.startsWith(STANDALONE_ALARM_PREFIX) && !eventId.startsWith("buddy-test:"))
+    require(runCatching { UUID.fromString(connection).toString() == connection }.getOrDefault(false))
+    return addAuthorized(c,owner,eventId,start,at,connectionId=connection,leadMs=start-at)
+  }
+  fun reconcileCalendar(c: Context, owner: String, id: String, start: Long, at: Long, connection: String,
+    state: String, nextStart: Long?): Boolean {
+    check(sessionOwner == owner && unlocked(c))
+    if (prefs(c).getString("owner",null) != owner) return false
+    val item = entries(c).find { it.id == id } ?: return false
+    if (!matchingCalendarAlarm(item.connectionId,connection,item.start,start,item.at,at,item.standalone)) return false
+    val lead = item.leadMs ?: return false
+    if (state == "cancelled" || state == "untimed" || state == "connection_changed") {
+      remove(c,id); outcome(c,"calendar_"+state); return true
+    }
+    if (state != "timed" || nextStart == null || nextStart == start) return false
+    val nextAt = nextStart-lead
+    if (!validEventAlarm(nextStart,nextAt,System.currentTimeMillis())) {
+      remove(c,id); outcome(c,"calendar_outside_window"); return true
+    }
+    val replacement = item.copy(id=UUID.randomUUID().toString(),start=nextStart,at=nextAt,ringing=false,scheduled=false)
+    save(c,entries(c).map { if (it.id == id) replacement else it })
+    stop(c,item)
+    outcome(c,"calendar_rescheduled")
+    try { scheduleSaved(c,replacement) } catch (_: Exception) { outcome(c,"registration_failed") }
+    return true
   }
   // Only the live native voice service can use this path. Never exposed over the JS bridge.
   fun voiceReady(c: Context, owner: String): Boolean = runCatching {
@@ -208,7 +281,7 @@ internal object EventAlarm {
     addAuthorized(c, owner, key, at, at, label)
     check(entries(c).any { it.eventId == key && it.label == label && it.at == at && it.scheduled })
   }
-  private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long, label: String? = null): Map<String, Any> {
+  private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long, label: String? = null, recurrence: RecurringAlarmRule? = null, connectionId: String? = null, leadMs: Long? = null): Map<String, Any> {
     require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
     if (prefs(c).getString("owner", null) != owner) clear(c) else restore(c)
     val old = entries(c)
@@ -220,14 +293,14 @@ internal object EventAlarm {
       val history = consumed(c,now)
       check(eventId !in history) { "Alarm occurrence was already consumed or cancelled." }
       if (previous != null) {
-        check(previous.label == label)
+        check(previous.label == label && previous.recurrence == recurrence)
         return status(c, owner)
       }
       check(standaloneHistoryAvailable(history.size, old.count { it.standalone })) { "Alarm history is full. Try again after earlier occurrences expire." }
-    } else if (previous != null && previous.start == start && previous.at == at) return status(c,owner)
+    } else if (previous != null && previous.start == start && previous.at == at && previous.connectionId == connectionId) return status(c,owner)
     check(previous == null || !previous.ringing)
     check(old.size < MAX || previous != null)
-    val item = Entry(UUID.randomUUID().toString(), eventId, start, at, label = label)
+    val item = Entry(UUID.randomUUID().toString(), eventId, start, at, label = label, recurrence=recurrence, connectionId=connectionId,leadMs=leadMs)
     val next = old.filterNot { it.eventId == eventId } + item
     check(prefs(c).edit().putString("owner", owner).commit())
     save(c, next)
@@ -252,20 +325,23 @@ internal object EventAlarm {
     it.id == id && it.ringing && eventAlarmRinging(it.at, System.currentTimeMillis()) && exact(c) && canNotify(c)
   }
   fun valid(c: Context, id: String?, at: Long) = active(c, id)?.at == at
-  fun canSnooze(c: Context, id: String?) = active(c, id)?.let { alarmSnooze(it.standalone, it.start, System.currentTimeMillis()) != null } == true
+  private fun snoozeAt(item: Entry, now: Long) = if (item.recurrence != null) recurringSnooze(now,item.nextAt) else alarmSnooze(item.standalone,item.start,now)
+  fun canSnooze(c: Context, id: String?) = active(c, id)?.let { snoozeAt(it,System.currentTimeMillis()) != null } == true
   fun standalone(c: Context, id: String?) = active(c, id)?.standalone == true
-  fun dismiss(c: Context, id: String?) { if (active(c, id) != null && id != null) remove(c, id) }
+  fun dismiss(c: Context, id: String?) { active(c,id)?.let { finishOccurrence(c,it,"dismissed") } }
   fun snooze(c: Context, id: String?) {
     val current = active(c, id) ?: return
-    val next = alarmSnooze(current.standalone, current.start, System.currentTimeMillis()) ?: return
+    val next = snoozeAt(current,System.currentTimeMillis()) ?: return
     if (!exact(c) || !canNotify(c)) return
     val old = entries(c)
-    val item = current.copy(start = if (current.standalone) next else current.start, at = next, ringing = false, scheduled = false)
+    val item = current.copy(start = if (current.standalone && current.recurrence == null) next else current.start, at = next, ringing = false, scheduled = false)
     save(c, old.map { if (it.id == item.id) item else it })
     try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
-    catch (_: Exception) { cancelRegistration(c, item); save(c, old); return }
+    catch (_: Exception) { cancelRegistration(c, item.copy(nextAt=null)); save(c, old); return }
+    var successorFailed=false
+    item.nextAt?.let { try { schedule(c,item.copy(at=it)) } catch (_:Exception) { successorFailed=true } }
     manager(c).cancel(item.id, NOTIFICATION_ID)
-    outcome(c,"snoozed")
+    outcome(c,if (successorFailed) "registration_failed" else "snoozed")
   }
   fun receive(c: Context, intent: Intent) {
     when (intent.action) {
@@ -275,20 +351,36 @@ internal object EventAlarm {
       SNOOZE -> { val item = active(c, intent.getStringExtra("id")); if (item != null && item.at == intent.getLongExtra("at", 0)) snooze(c, item.id) }
       RING -> {
         val id = intent.getStringExtra("id")
-        val item = entries(c).firstOrNull { it.id == id && !it.ringing && it.at == intent.getLongExtra("at", 0) } ?: return
+        val due = intent.getLongExtra("at",0)
+        var item = entries(c).firstOrNull { it.id == id } ?: return
         val now = System.currentTimeMillis()
+        // The successor is independently registered before notification posting.
+        // It can advance the series even when Android never sends deleteIntent.
+        if (item.nextAt == due && item.recurrence != null) {
+          if (now < due) {
+            if (exact(c) && canNotify(c)) schedule(c,item.copy(at=due))
+            return
+          }
+          val old = item
+          item = item.copy(start=due,at=due,ringing=false,scheduled=false,nextAt=null)
+          replace(c,item); stop(c,old)
+        }
+        if (item.ringing || item.at != due) return
         if (now < item.at) { // Preserve the exact same occurrence.
           if (!exact(c) || !canNotify(c)) { replace(c, item.copy(scheduled = false)); outcome(c,"blocked"); return }
           try { schedule(c, item); replace(c, item.copy(scheduled = true)) }
           catch (_: Exception) { replace(c, item.copy(scheduled = false)) }
           return
         }
-        if (!eventAlarmRinging(item.at, now)) { remove(c, item.id); outcome(c,"missed"); return }
+        if (!eventAlarmRinging(item.at, now)) { finishOccurrence(c,item,"missed"); return }
         if (!exact(c) || !canNotify(c)) { replace(c, item.copy(scheduled = false)); outcome(c,"blocked"); return }
-        val ringing = item.copy(ringing = true, scheduled = false)
+        val successor = item.recurrence?.let { item.nextAt ?: nextRecurringAlarm(it,maxOf(item.start,item.at,now)) }
+        val ringing = item.copy(ringing = true, scheduled = false,nextAt=successor)
         save(c, entries(c).map { if (it.id == item.id) ringing else it })
-        try { post(c, ringing); outcome(c,"posted") }
-        catch (_: Exception) { remove(c,item.id); outcome(c,"post_failed") }
+        var successorFailed = false
+        if (successor != null) try { schedule(c,ringing.copy(at=successor)) } catch (_: Exception) { successorFailed = true }
+        try { post(c, ringing); outcome(c,if (successorFailed) "registration_failed" else "posted") }
+        catch (_: Exception) { finishOccurrence(c,ringing,"post_failed") }
       }
     }
   }

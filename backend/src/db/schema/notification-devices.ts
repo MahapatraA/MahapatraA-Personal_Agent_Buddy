@@ -1,4 +1,4 @@
-import { boolean, index, pgTable, text, timestamp, uuid, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgTable, text, timestamp, uuid, uniqueIndex } from 'drizzle-orm/pg-core';
 import { users } from './users';
 
 export const notificationDevices = pgTable('notification_devices', {
@@ -26,6 +26,11 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
   tokenHash: text('token_hash').notNull(),
   status: text('status', { enum: ['pending', 'accepted', 'unregistered', 'sender_mismatch', 'authorization_failed', 'quota', 'unavailable', 'failed'] }).notNull().default('pending'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  tracked: boolean('tracked').notNull().default(false),
+  attempts: integer('attempts').notNull().default(1),
+  lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+  retryAt: timestamp('retry_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   receivedAt: timestamp('received_at', { withTimezone: true }),
   display: text('display', { enum: ['posted', 'blocked', 'unavailable', 'unknown'] })
 }, t => [

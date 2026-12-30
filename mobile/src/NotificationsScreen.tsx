@@ -14,11 +14,12 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
   const [test, setTest] = useState(manager.diagnostics());
   const [receipt, setReceipt] = useState(manager.receivedAt());
   const [history, setHistory] = useState(manager.receiptHistory());
+  const [provider,setProvider]=useState<Awaited<ReturnType<PushManager['providerHistory']>>>(null);
   const [scheduler, setScheduler] = useState<Awaited<ReturnType<PushManager['schedulerDiagnostics']>> | null>(null);
   useEffect(() => manager.subscribeDiagnostics(() => { setTest(manager.diagnostics()); setReceipt(manager.receivedAt()); setHistory(manager.receiptHistory()); }), [manager]);
   const refresh = async () => {
     try { await manager.sync(); }
-    finally { setScheduler(await manager.schedulerDiagnostics()); }
+    finally { const [runs,deliveries]=await Promise.all([manager.schedulerDiagnostics(),manager.providerHistory()]); setScheduler(runs);setProvider(deliveries); }
   };
   const perform = async (fn: () => Promise<void>, success = '') => {
     if (lock.current) return;
@@ -67,6 +68,11 @@ export default function NotificationsScreen({ manager }: { manager: PushManager 
       <Text>Test the phone's notification channels without Firebase or the backend. Look in the notification shade and check sound settings.</Text>
       <Button title="Test update alert locally" disabled={busy} onPress={() => void perform(() => manager.localTest(false), 'Android accepted local update alert. Check the notification shade.')} />
       <Button title="Test briefing alert locally" disabled={busy} onPress={() => void perform(() => manager.localTest(true), 'Android accepted local briefing alert. Check the notification shade.')} />
+    </>}
+    {provider && <>
+      <Text style={styles.heading}>Recent provider attempts</Text>
+      {provider.slice(0,8).map(item=><Text key={item.id}>{item.kind} · {new Date(item.createdAt).toLocaleString()} — {item.status} · {item.attempts??1} attempt(s){item.retryAt?' · retry due '+new Date(item.retryAt).toLocaleString():''}{item.receivedAt?' · device receipt recorded':''}</Text>)}
+      {provider.length===0 && <Text>No provider attempts recorded for this registration.</Text>}
     </>}
     <Text style={styles.heading}>Background scheduling</Text>
     <Text>{scheduler?.enabled === true ? 'Scheduling configured. A running worker and Redis are still required.' : scheduler?.enabled === false ? 'Background scheduling is disabled.' : 'Scheduler status unavailable.'}</Text>

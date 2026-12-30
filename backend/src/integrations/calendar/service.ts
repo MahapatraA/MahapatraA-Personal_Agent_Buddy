@@ -6,7 +6,7 @@ import { HttpError } from '../../errors/http-error';
 import { GoogleGrantRevoked } from '../google/oauth-client';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
 import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
-import { CalendarClient, validateWindow } from './client';
+import { CalendarClient, validateWindow, type AlarmEventState } from './client';
 import { buildManualEvent, validateEvent, type EventInput, type ManualEventInput } from './event';
 import { parseLockedEvent } from '../../voice/locked-tools';
 
@@ -184,11 +184,35 @@ export class CalendarService {
     return { id: result.replace(/-/g, '') };
   }
   async list(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
+    const { connectionId: _, ...result } = await this.listBound(userId, from, to, pageToken, signal);
+    return result;
+  }
+  async listBound(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     validateWindow(from, to);
     const { client, token,connectionId } = await this.access(userId, signal);
     if(await this.currentConnection(userId)!==connectionId)throw notConnected();
     const result=await client.list(token, from, to, pageToken, signal);
     if(await this.currentConnection(userId)!==connectionId)throw notConnected();
-    return result;
+    return { ...result, connectionId };
+  }
+  async alarmChanges(userId: string, expected: string, ids: string[], signal: AbortSignal) {
+    const changed = { connectionId: expected, status: 'connection_changed' as const, items: [] };
+    const unavailable = { connectionId: expected, status: 'unavailable' as const, items: [] };
+    if (!this.enabled()) return unavailable;
+    if (await this.currentConnection(userId) !== expected) return changed;
+    try {
+      const {client, token, connectionId} = await this.access(userId, signal);
+      if (connectionId !== expected || await this.currentConnection(userId) !== expected) return changed;
+      const items: AlarmEventState[] = [];
+      for (let offset = 0; offset < ids.length; offset += 4) {
+        if (signal.aborted) break;
+        if (await this.currentConnection(userId) !== expected) return changed;
+        items.push(...await Promise.all(ids.slice(offset, offset + 4).map(id => client.alarmState(token,id,signal))));
+      }
+      if (await this.currentConnection(userId) !== expected) return changed;
+      return { connectionId: expected, status: 'available' as const, items };
+    } catch {
+      return await this.currentConnection(userId) !== expected ? changed : unavailable;
+    }
   }
 }
