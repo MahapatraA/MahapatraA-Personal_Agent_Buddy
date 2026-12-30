@@ -15,6 +15,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,13 +37,33 @@ internal object HandsFreeWake {
   const val LISTENING_ID = 4191
   const val DETECTED_ID = 4192
   const val TOKEN = "buddyWakeToken"
-  data class Session(val token: String, val owner: String, val until: Long, val chargingOnly: Boolean, val language: String, val autoVoice: Boolean, val maxAttempts: Int, val publicVoice: PublicVoiceGrant? = null, val autoRearm: Boolean = false)
+  data class Session(val token: String, val owner: String, val until: Long, val chargingOnly: Boolean, val language: String, val autoVoice: Boolean, val maxAttempts: Int, val publicVoice: PublicVoiceGrant? = null, val autoRearm: Boolean = false, val roleBound: Boolean = false)
   var session: Session? = null
     private set
   private var serviceToken: String? = null
   val microphoneBusy: Boolean get() = session != null || serviceToken != null || OfflineWakeEngine.busy
   fun serviceStarted(token: String) { serviceToken = token }
   fun serviceDestroyed(token: String) { if (serviceToken == token) serviceToken = null }
+  // System assistant invocation never starts a new microphone foreground service.
+  fun invokeSystemAssistant(context: Context): Boolean {
+    val active = session ?: return false
+    if (!HandsFreeWakePolicy.mayInvokeSystemAssistant(voiceInteractionSelected(context), serviceToken == active.token,
+      active.publicVoice != null, SystemClock.elapsedRealtime(), active.until)) return false
+    return runCatching {
+      context.startService(Intent(context, BuddyHandsFreeWakeService::class.java)
+        .setAction("system-assist").putExtra(TOKEN, active.token)) != null
+    }.getOrDefault(false)
+  }
+  fun roleEnded(context: Context) {
+    if (session?.roleBound == true || continuation?.roleBound == true || invitation?.roleBound == true)
+      stop(context, "Android assistant selection changed.")
+  }
+  fun micMuted(context: Context): Boolean =
+    context.getSystemService(AudioManager::class.java)?.isMicrophoneMute == true
+  fun batteryPercent(context: Context): Int? =
+    context.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+  fun powerAllowed(context: Context): Boolean =
+    HandsFreeWakePolicy.powerAllowed(isPlugged(context), batteryPercent(context))
   private var invitation: Session? = null
   private var continuation: Session? = null
   private var invitationUntil = 0L
@@ -82,6 +104,7 @@ internal object HandsFreeWake {
     val power = context.getSystemService(PowerManager::class.java)
     return mapOf("extended" to true, "publicVoiceSupported" to supported(context), "persistentVoiceSupported" to supported(context), "lockedToolsSupported" to supported(context), "lockedRemindersSupported" to supported(context), "lockedCallsSupported" to (supported(context) && LockedCall.supported(context)), "autoRearm" to (own?.autoRearm ?: false), "manufacturer" to Build.MANUFACTURER.orEmpty().take(60),
       "batterySaver" to (power?.isPowerSaveMode == true),
+      "batteryPercent" to (batteryPercent(context) ?: -1), "microphoneMuted" to micMuted(context),
       "batteryUnrestricted" to (power?.isIgnoringBatteryOptimizations(context.packageName) == true),
       "engine" to (if (own != null) engineName else if (OfflineWakeEngine.available(context)) "offline-model" else if (platformSupported(context)) "android" else ""),
       "supported" to supported(context), "microphone" to microphone(context), "notifications" to notifications(context),
@@ -93,7 +116,7 @@ internal object HandsFreeWake {
   fun arm(activity: Activity, owner: String, chargingOnly: Boolean, language: String, minutes: Int = 15, autoVoice: Boolean = false, publicVoice: PublicVoiceGrant? = null, autoRearm: Boolean = false): Boolean {
     if ((autoRearm && publicVoice == null) || (publicVoice != null && ((!autoRearm && minutes != PublicVoicePolicy.MINUTES) || autoVoice || !PublicVoicePolicy.validGrant(publicVoice.origin, publicVoice.token)))) return false
     val duration = HandsFreeWakePolicy.durationMs(minutes, chargingOnly) ?: return false
-    val current = Session(UUID.randomUUID().toString(), owner, SystemClock.elapsedRealtime() + duration, chargingOnly, language, autoVoice, HandsFreeWakePolicy.attemptBudget(duration), publicVoice, autoRearm)
+    val current = Session(UUID.randomUUID().toString(), owner, SystemClock.elapsedRealtime() + duration, chargingOnly, language, autoVoice, HandsFreeWakePolicy.attemptBudget(duration), publicVoice, autoRearm, voiceInteractionSelected(activity))
     continuation = null
     val started = startAuthorized(activity, current)
     if (!started) publicVoice?.revokeAsync()
@@ -113,9 +136,11 @@ internal object HandsFreeWake {
     if (current.owner.isBlank() || current.owner.length > 128 || current.language !in setOf("en-IN", "en-US", "en-GB") ||
       current.until <= SystemClock.elapsedRealtime() ||
       !unlocked(activity) || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed ||
-      !supported(activity) || LockedCall.inCall(activity) || !microphone(activity) || !notifications(activity) ||
+      !supported(activity) || LockedCall.inCall(activity) || !microphone(activity) || micMuted(activity) || !powerAllowed(activity) || !notifications(activity) ||
+      !HandsFreeWakePolicy.roleAuthorized(current.roleBound, voiceInteractionSelected(activity)) ||
       (current.chargingOnly && !isPlugged(activity)) || microphoneBusy) return false
     clearInvitation(activity)
+    PrivateVoiceEntry.clear(activity)
     session = current
     phase = "starting"; reason = ""; engineName = ""
     try {
@@ -139,7 +164,7 @@ internal object HandsFreeWake {
       session = null; phase = "stopped"; reason = message
       context.stopService(Intent(context, BuddyHandsFreeWakeService::class.java))
     }
-    if (clearWake) { continuation = null; clearInvitation(context) }
+    if (clearWake) { PrivateVoiceKeys.clear(); continuation = null; clearInvitation(context); PrivateVoiceEntry.clear(context) }
   }
   fun ended(context: Context, token: String, message: String) {
     if (session?.token == token) {
@@ -149,7 +174,9 @@ internal object HandsFreeWake {
     }
   }
   fun reconcile(context: Context, owner: String?) {
+    if (owner == null) PrivateVoiceKeys.clear()
     AssistantEntry.reconcile(owner)
+    PrivateVoiceEntry.reconcile(context, owner)
     if (continuation?.owner != owner) continuation = null
     if (session?.let { it.owner != owner } == true || invitation?.let { it.owner != owner } == true) stop(context, "Account changed.")
   }
@@ -227,7 +254,15 @@ class BuddyHandsFreeWakeService : Service() {
     if (session == null || session.token != token || Build.VERSION.SDK_INT < 31) {
       stopSelf(); return START_NOT_STICKY
     }
-    if (current != null) return START_NOT_STICKY
+    if (current != null) {
+      if (intent?.action == "system-assist" && current?.token == token &&
+        current?.publicVoice != null && voiceInteractionSelected(this) &&
+        HandsFreeWakePolicy.scheduledAttempt(generation, generation, finishing, callPause != null, publicConversation != null) && allowed())
+        handleDetection(session, "")
+      return START_NOT_STICKY
+    }
+    // A stale system invocation must never create a new listening service.
+    if (intent?.action == "system-assist") { stopSelf(); return START_NOT_STICKY }
     current = session
     tryOfflineModel = OfflineWakeEngine.available(this)
     HandsFreeWake.serviceStarted(session.token)
@@ -270,7 +305,8 @@ class BuddyHandsFreeWakeService : Service() {
       !finishing && HandsFreeWake.session?.token == active.token &&
         HandsFreeWakePolicy.leaseValid(SystemClock.elapsedRealtime(), active.until, failures, active.chargingOnly, !active.chargingOnly || isPlugged(this)) &&
         (active.publicVoice?.let { !PublicVoicePolicy.hasScope(it.scopes, PublicVoicePolicy.CALL) || LockedCall.authorized(this) } ?: true) &&
-        HandsFreeWake.microphone(this) && HandsFreeWake.notifications(this)
+        HandsFreeWake.microphone(this) && !HandsFreeWake.micMuted(this) && HandsFreeWake.powerAllowed(this) &&
+        HandsFreeWakePolicy.roleAuthorized(active.roleBound, voiceInteractionSelected(this)) && HandsFreeWake.notifications(this)
     }.getOrDefault(false)
   }
   private fun allowed(): Boolean {
@@ -296,7 +332,15 @@ class BuddyHandsFreeWakeService : Service() {
   private fun monitorCall() {
     if (finishing) return
     val active = current ?: return
-    if (!leaseAllowed()) { end("Wake authorization, permission, or session expired."); return }
+    if (!leaseAllowed()) {
+      val reason = when {
+        HandsFreeWake.micMuted(this) -> "Microphone muted. Arm again after enabling it."
+        !HandsFreeWake.powerAllowed(this) -> "Battery low. Connect power and arm again."
+        active.roleBound && !voiceInteractionSelected(this) -> "Android assistant selection changed."
+        else -> "Wake authorization, permission, or session expired."
+      }
+      end(reason); return
+    }
     val pause = callPause
     if (pause == null) {
       if (LockedCall.inCall(this)) pauseForCall(LockedCall.state(this) == true)

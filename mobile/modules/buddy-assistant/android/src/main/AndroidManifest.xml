@@ -13,6 +13,9 @@
   <application>
     <service android:name="com.mahapatraa.buddy.assistant.BuddyHandsFreeWakeService"
       android:exported="false" android:foregroundServiceType="microphone" />
+    <activity android:name="com.mahapatraa.buddy.assistant.BuddyPrivateVoiceEntryActivity"
+      android:exported="false" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     <activity android:name="com.mahapatraa.buddy.assistant.BuddyWakeEntryActivity"
       android:exported="false" android:excludeFromRecents="true"
       android:theme="@android:style/Theme.Material.Light.NoActionBar" />
@@ -40,7 +43,14 @@
         <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
       </intent-filter>
     </receiver>
-    <!-- An optional ACTION_ASSIST activity, not an always-listening voice interaction service. -->
+    <!-- System-selected assistant; only Android can bind the voice services. -->
+    <service android:name="com.mahapatraa.buddy.assistant.BuddyVoiceInteractionService"
+      android:enabled="@bool/buddy_system_voice_supported" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">
+      <intent-filter><action android:name="android.service.voice.VoiceInteractionService" /></intent-filter>
+      <meta-data android:name="android.voice_interaction" android:resource="@xml/buddy_voice_interaction" />
+    </service>
+    <service android:name="com.mahapatraa.buddy.assistant.BuddyVoiceInteractionSessionService"
+      android:enabled="@bool/buddy_system_voice_supported" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION" />
     <activity android:name="com.mahapatraa.buddy.assistant.BuddyAssistActivity"
       android:exported="true" android:excludeFromRecents="true"
       android:theme="@android:style/Theme.Material.Light.NoActionBar">

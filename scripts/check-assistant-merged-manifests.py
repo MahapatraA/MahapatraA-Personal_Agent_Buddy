@@ -43,7 +43,18 @@ def check(root, variant):
         assert actions == expected_actions, "Unexpected alarm recovery broadcast actions"
     assert not event_alarm.findall("./intent-filter"), "Calendar alarm activity must be explicit-only"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
-    assert len(services) == 2, "Unexpected assistant service"
+    assert len(services) == 4, "Unexpected assistant service"
+    voice = next(s for s in services if attr(s, "name") == PREFIX + "BuddyVoiceInteractionService")
+    session = next(s for s in services if attr(s, "name") == PREFIX + "BuddyVoiceInteractionSessionService")
+    for service in (voice, session):
+        assert attr(service, "exported") == "true" and attr(service, "permission") == "android.permission.BIND_VOICE_INTERACTION"
+        assert not attr(service, "foregroundServiceType"), "Voice interaction binding is not a microphone grant"
+    assert [attr(a, "name") for a in voice.findall("./intent-filter/action")] == ["android.service.voice.VoiceInteractionService"]
+    assert any(attr(m, "name") == "android.voice_interaction" and attr(m, "resource") == "@xml/buddy_voice_interaction" for m in voice.findall("meta-data"))
+    assert not session.findall("./intent-filter"), "Session service must be explicit-only"
+    private_voice = activities.get(PREFIX + "BuddyPrivateVoiceEntryActivity")
+    assert attr(private_voice, "exported") == "false" and not private_voice.findall("./intent-filter")
+    assert attr(private_voice, "showWhenLocked") != "true"
     tile = next(s for s in services if attr(s, "name") == PREFIX + "BuddyAssistantTile")
     wake = next(s for s in services if attr(s, "name") == PREFIX + "BuddyHandsFreeWakeService")
     wake_entry = activities.get(PREFIX + "BuddyWakeEntryActivity")

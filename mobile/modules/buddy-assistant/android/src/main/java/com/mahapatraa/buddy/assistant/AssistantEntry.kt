@@ -34,14 +34,14 @@ internal object AssistantEntry {
     return if (entry && voice) "voice" else if (entry) "handsfree" else "none"
   }
   fun consume(context: Context): Boolean { wakeVoice.clear(); return lease.consume(SystemClock.elapsedRealtime(), unlocked(context)) }
-  fun open(activity: Activity, voiceOwner: String? = null) {
+  fun open(activity: Activity, voiceOwner: String? = null, issueEntry: Boolean = true) {
     wakeVoice.clear()
     if (!unlocked(activity)) { activity.finish(); return }
     val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
     if (launch != null) {
       // Ignore all external intent extras, including Assist context/screenshot.
       val now = SystemClock.elapsedRealtime()
-      lease.issue(now)
+      if (issueEntry) lease.issue(now) else lease.clear()
       voiceOwner?.let { wakeVoice.issue(it, now) }
       try {
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -57,7 +57,7 @@ class BuddyAssistActivity : Activity() {
   private var requested = false
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    if (intent.action != Intent.ACTION_ASSIST || !assistantRoleHeld(this)) { finish(); return }
+    if (intent.action != Intent.ACTION_ASSIST || !(assistantRoleHeld(this) || voiceInteractionSelected(this))) { finish(); return }
     setIntent(Intent(Intent.ACTION_ASSIST)) // Discard OS-supplied assist context immediately.
     if (unlocked(this)) { AssistantEntry.open(this); return }
     // A generic screen, never the React app or any account details, until OS unlock.
@@ -71,14 +71,14 @@ class BuddyAssistActivity : Activity() {
   override fun onPostResume() {
     super.onPostResume()
     if (isFinishing || requested) return
-    if (!assistantRoleHeld(this)) { finish(); return }
+    if (!(assistantRoleHeld(this) || voiceInteractionSelected(this))) { finish(); return }
     if (unlocked(this)) { AssistantEntry.open(this); return }
     requested = true
     val keyguard = getSystemService(KeyguardManager::class.java)
     if (keyguard == null) { finish(); return }
     try { keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
       override fun onDismissSucceeded() {
-        if (!isFinishing && !isDestroyed && assistantRoleHeld(this@BuddyAssistActivity) && unlocked(this@BuddyAssistActivity)) AssistantEntry.open(this@BuddyAssistActivity)
+        if (!isFinishing && !isDestroyed && (assistantRoleHeld(this@BuddyAssistActivity) || voiceInteractionSelected(this@BuddyAssistActivity)) && unlocked(this@BuddyAssistActivity)) AssistantEntry.open(this@BuddyAssistActivity)
         else finish()
       }
       override fun onDismissCancelled() { finish() }

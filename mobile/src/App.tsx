@@ -714,7 +714,10 @@ export default function App() {
   const [error, setError] = useState('');
   const pushRef = useRef<PushManager | null>(null);
   const [chatPrefs, setChatPrefs] = useState<PreferenceState>({ owner: null, prefs: defaultPreferences(), busy: false, error: '' });
-  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); }));
+  const preferenceApi = useRef<BuddyApi | null>(null);
+  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); }, () => {
+    void preferenceApi.current?.invalidatePreferenceSession().catch(() => undefined);
+  }));
   const callerRef = useRef<CallerAnnouncementsController | null>(null);
   const [caller, setCaller] = useState<CallerAnnouncementsController | null>(null);
   const [push, setPush] = useState<PushManager | null>(null);
@@ -722,6 +725,7 @@ export default function App() {
     try { return createApi(() => { entryAccount.current = null; void preferences.close().catch(() => undefined); void assistantNative.reconcileWake(null).catch(() => undefined); void briefingAlarm.reconcile(null).catch(() => undefined); void eventAlarm.reconcile(null).catch(() => undefined); void pushRef.current?.signOut(); callerRef.current?.close(); setUser(null); setError('Session expired. Please sign in again.'); }, () => preferences.close()); }
     catch { return null; }
   });
+  preferenceApi.current = api;
   useEffect(() => {
     if (!api) { setReady(true); return; }
     void api.restore().then(async account => { if (account) await preferences.open(account.id, true); setUser(account); }).catch(e => setError(errorText(e))).finally(() => setReady(true));
@@ -774,6 +778,19 @@ export default function App() {
         if (!current() || !valid()) continue;
         if (alarm && current()) {
           nav.navigate('Briefings', { invite: undefined, alarm });
+          break;
+        }
+        const privateDraft = await assistantNative.privateVoiceDraft(account);
+        if (!current() || !valid()) continue;
+        if (privateDraft && api) {
+          const routeKey = nav.getCurrentRoute()?.key;
+          try {
+            const item = await api.createConversation();
+            if (valid() && current() && nav.getCurrentRoute()?.key === routeKey) {
+              // Ordinary editable draft, not a voice auto-start or a tool approval.
+              nav.navigate('Chat', { id: item.id, title: item.title, initialDraft: privateDraft });
+            }
+          } catch { if (valid() && current()) nav.navigate('HandsFree'); }
           break;
         }
         const mode = await assistantNative.entryMode(account);
@@ -859,7 +876,7 @@ export default function App() {
         <Stack.Navigator screenOptions={{ headerTintColor: palette.ink, headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: palette.background } }}>
           <Stack.Screen name="Conversations" options={{ title: "Buddy" }}>{props => <Conversations {...props} api={api} />}</Stack.Screen>
           <Stack.Screen name="Tools" component={Tools} />
-          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen api={api} owner={user.id} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
+          <Stack.Screen name="HandsFree" options={{ title: 'Hands-free assistant' }}>{({ navigation, route }) => <HandsFreeScreen api={api} owner={user.id} memoryAllowed={chatPrefs.owner === user.id && !chatPrefs.busy && chatPrefs.prefs.useMemory} resumeKey={route.params?.resumeWake} resumeUntil={route.params?.resumeUntil}
             openChats={() => navigation.navigate('Conversations')}
             startChat={async () => {
               const account = entryAccount.current;

@@ -98,3 +98,21 @@ describe('retry consent and validated settings', () => {
     expect(JSON.parse(value()!)).not.toHaveProperty('microphone');
   });
 });
+
+describe('unrecoverable consent persistence', () => {
+  it('locks preferences and invalidates the authenticated session if write and deletion both fail', async () => {
+    const { storage } = fixture();
+    const invalidate = vi.fn();
+    const controller = new PreferencesController(storage, 'https://buddy.example', () => {}, invalidate);
+    await controller.open('a', false);
+    await controller.change('a', { useMemory: true, allowActions: true });
+    vi.mocked(storage.write).mockRejectedValueOnce(new Error('write failed'));
+    vi.mocked(storage.clear).mockRejectedValueOnce(new Error('delete failed'));
+    await controller.change('a', { useMemory: false });
+    expect(controller.snapshot().prefs).toEqual(defaultPreferences());
+    expect(controller.snapshot().busy).toBe(true);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    await controller.change('a', { useMemory: true });
+    expect(controller.snapshot().prefs.useMemory).toBe(false);
+  });
+});

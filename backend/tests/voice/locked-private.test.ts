@@ -1,0 +1,135 @@
+import express from 'express';
+import request from 'supertest';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { describe, it, expect, vi } from 'vitest';
+import { LockedVoiceService } from '../../src/voice/locked-voice';
+import { privateProofMessage, type PrivateKind } from '../../src/voice/private-authorization';
+import { PrivateReadService, type PrivateSources } from '../../src/voice/private-read';
+import { createLockedVoiceRouter } from '../../src/routes/locked-voice.routes';
+import { errorHandler } from '../../src/middleware/error.middleware';
+
+function key() {
+  const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  return { publicKey: pair.publicKey.export({type:'spki',format:'der'}).toString('base64url'),
+    proof: (parent: string, nonce: string) => sign('sha256', Buffer.from(privateProofMessage(parent,nonce)),pair.privateKey).toString('base64url') };
+}
+function fixture(scopes: PrivateKind[] = ['email','event','alarm','reminder','call','memory']) {
+  let now = Date.parse('2026-12-30T02:00:00Z');
+  const active = vi.fn().mockResolvedValue(true);
+  const generate = vi.fn().mockRejectedValue(new Error('Private read must not use AI'));
+  const binding = vi.fn().mockResolvedValue('gmail-binding');
+  const scan = vi.fn().mockResolvedValue({items:[{id:'a',subject:'Interview',snippet:'Tomorrow at 10 AM'},{id:'b',subject:'Assessment',snippet:'Due Friday'},{id:'c',subject:'OTP 123456',snippet:'Verification code'}],bindingId:'gmail-binding',complete:false,next:{pageToken:'next',skip:0}});
+  const read = vi.fn().mockImplementation(async (_owner,id) => ({id,from:'recruiter@example.org',subject:id==='b'?'Assessment':'OTP 123456',text:id==='b'?'Due Friday':'Verification code 123456',snippet:''}));
+  const calendarBinding = vi.fn().mockResolvedValue('calendar-binding');
+  const calendar = vi.fn().mockResolvedValue({items:[{id:'event',title:'Dentist',start:'2026-12-30T09:00:00Z',end:'2026-12-30T10:00:00Z',allDay:false}]});
+  const reminders = vi.fn().mockResolvedValue([{id:'reminder',at:'2026-12-30T12:00:00Z'}]);
+  const listMemory = vi.fn().mockResolvedValue([{id:'memory',title:'Study plan'}]);
+  const getMemory = vi.fn().mockResolvedValue({title:'Study plan',content:'Study graphs'});
+  const sources = {gmail:{currentBinding:binding,scanInbox:scan,read},calendar:{currentConnection:calendarBinding,list:calendar},
+    reminders:{pendingReminders:reminders},memory:{list:listMemory,get:getMemory}} as unknown as PrivateSources;
+  const privateRead = new PrivateReadService(sources);
+  const service = new LockedVoiceService(() => ({generate}),active,()=>now,undefined,undefined,privateRead);
+  const registered = key();
+  const issue = (owner = 'owner', family = 'family') => service.issue(owner,family,{autoRearm:true,minutes:30,chargingOnly:false,tools:{web:false,calendar:false,timezone:'Asia/Kolkata'},privateReads:{publicKey:registered.publicKey,scopes}}).token;
+  const parent = issue();
+  const authorize = async (token = parent) => {
+    const challenge = await service.privateChallenge(token);
+    return (await service.authorizePrivate(token,challenge.nonce,registered.proof(token,challenge.nonce))).token;
+  };
+  return {service,parent,issue,authorize,registered,active,generate,binding,scan,read,calendarBinding,calendar,reminders,listMemory,getMemory,
+    advance:(ms:number)=>{now+=ms;}};
+}
+describe('authenticated private locked voice', () => {
+  it('requires ordinary account registration and a parent-bound one-use proof on the HTTP routes', async () => {
+    const f=fixture();
+    const app=express();app.use(express.json());app.use('/voice',createLockedVoiceRouter(f.service));app.use(errorHandler);
+    const bearer='Bearer '+f.parent;
+    expect((await request(app).post('/voice/lease').set('Authorization',bearer).send({consent:true})).status).toBe(401);
+    const challenge=await request(app).post('/voice/private/challenge').set('Authorization',bearer).send({});
+    expect(challenge.status).toBe(200);expect(challenge.headers['cache-control']).toBe('no-store');
+    const nonce=challenge.body.nonce;
+    expect((await request(app).post('/voice/private/authorize').set('Authorization',bearer).send({nonce,proof:key().proof(f.parent,nonce)})).status).toBe(401);
+    expect((await request(app).post('/voice/private/authorize').set('Authorization',bearer).send({nonce,proof:f.registered.proof(f.parent,nonce)})).status).toBe(401);
+    const privateToken=await f.authorize();
+    const reply=await request(app).post('/voice/private/answer').set('Authorization',bearer).send({privateToken,question:'Check unread emails'});
+    expect(reply.status).toBe(200);expect(reply.body.reply).toContain('Assessment');
+    expect(reply.body.reply).not.toContain('123456');
+    expect((await request(app).post('/voice/private/answer').set('Authorization','Bearer '+privateToken).send({privateToken,question:'Check unread emails'})).status).toBe(401);
+    expect((await request(app).post('/voice/answer').set('Authorization',bearer).send({question:'Tell me more'})).status).toBe(401);
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('rejects a proof for another parent, expiry, replacement and an inactive refresh family', async () => {
+    const f=fixture();const other=f.issue('other','other-family');
+    const a=await f.service.privateChallenge(f.parent);
+    const b=await f.service.privateChallenge(other);
+    await expect(f.service.authorizePrivate(other,b.nonce,f.registered.proof(f.parent,b.nonce))).rejects.toMatchObject({status:401});
+    f.advance(61_000);
+    await expect(f.service.authorizePrivate(f.parent,a.nonce,f.registered.proof(f.parent,a.nonce))).rejects.toMatchObject({status:401});
+    const privateToken=await f.authorize();f.advance(121_000);
+    await expect(f.service.privateAnswer(f.parent,privateToken,'Check Gmail')).rejects.toMatchObject({status:401});
+    const second=await f.authorize();f.issue();
+    await expect(f.service.privateAnswer(f.parent,second,'Check Gmail')).rejects.toMatchObject({status:401});
+    const otherToken=await f.authorize(other);f.active.mockResolvedValue(false);
+    await expect(f.service.privateAnswer(other,otherToken,'Check Gmail')).rejects.toMatchObject({status:401});
+    expect(f.scan).not.toHaveBeenCalled();
+  });
+  it('keeps numbered references, details, redaction and pagination within one authorized current source', async () => {
+    const f=fixture();const t=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,t,q);
+    expect((await answer('Show unread emails')).reply).toContain('1. Interview');
+    expect(f.scan).toHaveBeenCalledWith('owner',expect.objectContaining({oldestUnread:true,unreadOnly:true,limit:5,expectedBinding:'gmail-binding'}),expect.anything(),expect.any(Function));
+    expect((await answer('Read the second email')).reply).toContain('Due Friday');
+    expect(f.read).toHaveBeenCalledWith('owner','b',expect.anything(),'gmail-binding');
+    expect((await answer('Tell me more about that')).reply).toContain('Due Friday');
+    expect((await answer('Read third email')).reply).not.toContain('123456');
+    await answer('What other unread emails do I have?');
+    expect(f.scan.mock.calls.at(-1)?.[1].cursor).toEqual({pageToken:'next',skip:0});
+    expect((await answer('What is my next meeting?')).reply).toContain('Dentist');
+    expect((await answer('Tell me more')).reply).toContain('Dentist');
+    expect((await answer('Read second email')).reply).toContain('List Gmail first');
+    await expect(answer('Tell me more')).rejects.toMatchObject({status:401});
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('limits scopes, clears stale context on denied source or binding change, and never runs actions', async () => {
+    const f=fixture(['email','call']);const t=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,t,q);
+    expect((await answer('Check my calendar')).reply).toContain('not authorized');
+    expect(f.calendar).not.toHaveBeenCalled();
+    await answer('Check unread emails');f.binding.mockResolvedValue('changed');
+    expect((await answer('second email')).reply).toContain('authorization changed');
+    expect(f.read).not.toHaveBeenCalled();
+    expect((await answer('Read it')).reply).toContain('name one private source');
+    expect(await answer('Who called me?')).toMatchObject({local:{kind:'call',selector:'list'}});
+    expect(await answer('Read the first one')).toMatchObject({local:{kind:'call',selector:'number',index:0}});
+    expect((await answer('Call them back')).reply).toContain('read-only');
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('fences concurrent and revoked in-flight requests, and resets without retaining private context', async () => {
+    const f=fixture();const t=await f.authorize();
+    let resolve!: (v:unknown)=>void;
+    f.scan.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
+    const read=f.service.privateAnswer(f.parent,t,'Check Gmail');
+    await vi.waitFor(()=>expect(resolve).toBeTypeOf('function'));
+    await expect(f.service.privateAnswer(f.parent,t,'Check Calendar')).rejects.toMatchObject({status:429});
+    f.active.mockResolvedValue(false);resolve({items:[{id:'a',subject:'Private',snippet:''}],complete:true});
+    await expect(read).rejects.toMatchObject({status:401});
+    f.active.mockResolvedValue(true);const parent=f.issue();const next=await f.authorize(parent);
+    expect((await f.service.privateAnswer(parent,next,'Check saved memories')).reply).toContain('Study plan');
+    expect((await f.service.privateAnswer(parent,next,'Tell me more')).reply).toContain('Study graphs');
+    expect((await f.service.privateAnswer(parent,next,'List reminders')).reply).toContain('Buddy reminders');
+    await f.service.resetConversation(parent);
+    await expect(f.service.privateAnswer(parent,next,'Tell me more')).rejects.toMatchObject({status:401});
+    const reset=await f.authorize(parent);
+    expect((await f.service.privateAnswer(parent,reset,'Tell me more')).reply).toContain('name one private source');
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('cannot grant private reads through the ordinary public bearer or register an invalid key or duplicate scopes',async()=>{
+    const f=fixture();
+    const ordinary=f.service.issue('ordinary','family').token;
+    await expect(f.service.privateChallenge(ordinary)).rejects.toMatchObject({status:401});
+    for(const scopes of [[],['email','email']] as PrivateKind[][]) {
+      expect(()=>f.service.issue('other','family',{autoRearm:false,minutes:15,chargingOnly:false,tools:{web:false,calendar:false,timezone:'UTC'},privateReads:{publicKey:f.registered.publicKey,scopes}})).toThrow();
+    }
+    expect(()=>f.service.issue('other','family',{autoRearm:false,minutes:15,chargingOnly:false,tools:{web:false,calendar:false,timezone:'UTC'},privateReads:{publicKey:'x'.repeat(120),scopes:['email']}})).toThrow();
+  });
+});

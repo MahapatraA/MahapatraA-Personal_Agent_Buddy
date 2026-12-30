@@ -57,9 +57,14 @@ internal object PublicVoicePolicy {
       (event.containsMatchIn(clean) && Regex("\\b(?:remind me|calendar event)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean))
   }
   fun mayScheduleAlarm(scopes: Int, confirmed: Boolean, live: Boolean) = hasScope(scopes, CALENDAR) && confirmed && live
+  fun privateReadRequest(text: String): Boolean =
+    Regex("""\b(?:what|when|which|where|how many|read|check|list|show|fetch|tell me|summari[sz]e)\b.{0,50}\b(?:my|our) (?:[\w-]+ ){0,3}(?:calendar|schedule|e-?mails?|events?|meetings?|appointments?|reminders?|alarms?|memories|missed calls?)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+    Regex("""^\s*(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you )?(?:please )?(?:read|check|list|show|summari[sz]e|fetch)\s+(?:my |the )?(?:recent |pending |upcoming |saved )?(?:gmail|inbox|calendar|e-?mails?|meetings?|appointments?|events?|reminders?|alarms?|memories|missed calls?)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+    Regex("""\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+    Regex("""\b(?:read|check|list|show|fetch|summari[sz]e|tell me about|search)\b.{0,80}\b(?:my|the|second|first|other)\s+(?:[\w-]+\s+){0,3}(?:e-?mails?|inbox|calendar|contacts?|reminders?|alarms?|messages?)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
   fun requiresUnlock(text: String): Boolean {
     val privateData = Regex("\\b(?:my|our|someone.s)\\s+(?:[\\w-]+\\s+){0,2}(?:emails?|gmails?|mail|inbox|calendar|schedule|events?|appointments?|contacts?|messages?|passwords?|accounts?|resume|applications?|briefing|memories|data|files?)\\b", RegexOption.IGNORE_CASE)
     val action = Regex("^(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you\\s+)?(?:please\\s+)?(?:call|dial|text|email|send|forward|delete|schedule|book|remind|set|cancel|change|apply|submit|monitor|track|open|read|summari[sz]e|summeri[sz]e)\\b", RegexOption.IGNORE_CASE)
-    return privateData.containsMatchIn(text) || action.containsMatchIn(text)
+    return privateReadRequest(text) || privateData.containsMatchIn(text) || action.containsMatchIn(text)
   }
 }

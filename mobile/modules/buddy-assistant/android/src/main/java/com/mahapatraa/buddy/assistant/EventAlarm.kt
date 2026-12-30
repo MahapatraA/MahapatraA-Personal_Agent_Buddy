@@ -133,6 +133,13 @@ internal object EventAlarm {
       } catch (_: Exception) { cancelRegistration(c, item) }
     }
   }
+  /** Read only; unlike foreground status this never repairs or registers alarms. */
+  fun privatePending(c: Context, owner: String, wake: String): List<PrivateLocalItem> {
+    check(sessionOwner == owner && HandsFreeWake.session?.let { it.owner == owner && it.token == wake && it.until > android.os.SystemClock.elapsedRealtime() } == true)
+    if (prefs(c).getString("owner", null) != owner) return emptyList()
+    return entries(c).filter { it.at > System.currentTimeMillis() && !it.ringing }.sortedBy { it.at }
+      .map { PrivateLocalItem((it.label ?: "Calendar alarm") + if (!it.scheduled || !exact(c)) " (not registered)" else "", it.at) }
+  }
   fun status(c: Context, owner: String): Map<String, Any> {
     val matching = sessionOwner == owner && unlocked(c) && prefs(c).getString("owner", null) == owner
     val allowed = canNotify(c)

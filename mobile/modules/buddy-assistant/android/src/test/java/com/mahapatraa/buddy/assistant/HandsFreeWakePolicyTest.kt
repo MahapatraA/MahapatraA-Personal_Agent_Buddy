@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HandsFreeWakePolicyTest {
+  @Test fun systemInvocationRequiresSelectedRoleLiveServiceAndScopedLease() {
+    for (selected in listOf(false, true)) for (owns in listOf(false, true)) for (scoped in listOf(false, true)) {
+      assertEquals(selected && owns && scoped, HandsFreeWakePolicy.mayInvokeSystemAssistant(selected, owns, scoped, 1, 2))
+      assertFalse(HandsFreeWakePolicy.mayInvokeSystemAssistant(selected, owns, scoped, 2, 2))
+    }
+    assertFalse(HandsFreeWakePolicy.roleAuthorized(true, false))
+    assertTrue(HandsFreeWakePolicy.roleAuthorized(true, true))
+    assertTrue(HandsFreeWakePolicy.roleAuthorized(false, false))
+  }
+  @Test fun batteryReserveStopsUnpluggedCaptureButNotChargingOrUnknown() {
+    assertFalse(HandsFreeWakePolicy.powerAllowed(false, 10))
+    assertFalse(HandsFreeWakePolicy.powerAllowed(false, 0))
+    assertTrue(HandsFreeWakePolicy.powerAllowed(true, 5))
+    assertTrue(HandsFreeWakePolicy.powerAllowed(false, 11))
+    assertTrue(HandsFreeWakePolicy.powerAllowed(false, null))
+  }
   @Test fun exactFinalPhraseOnly() {
     assertTrue(HandsFreeWakePolicy.matches(" Hey BUDDY! "))
     assertTrue(HandsFreeWakePolicy.matches("hey   buddy"))

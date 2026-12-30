@@ -33,4 +33,4 @@ export function eventPreview(event: EventInput): string {
     ' minutes, with a Calendar reminder and Buddy alarm ' + event.reminderMinutes + ' minutes before, at ' + fmt.format(new Date(Date.parse(event.start) - event.reminderMinutes * 60000)) + '? Say confirm event, or cancel event.';
 }
 export const reminderConfirmation = (text: string) => /^(?:confirm(?: the)? (?:alarm|reminder))$/i.test(cleanCommand(text));
-export interface LockedReply { reply: string; confirmationRequired?: true; reminderConfirmationRequired?: true; standaloneAlarm?: { id: string; title: string; at: number }; alarm?: { eventId: string; start: number; at: number } }
+export interface LockedReply { reply: string; requiresUnlock?: true; confirmationRequired?: true; reminderConfirmationRequired?: true; standaloneAlarm?: { id: string; title: string; at: number }; alarm?: { eventId: string; start: number; at: number } }

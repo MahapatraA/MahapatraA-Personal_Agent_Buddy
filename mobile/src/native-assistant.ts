@@ -1,3 +1,4 @@
+import type { PrivateVoiceScope } from "./api";
 import { AppState, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 
@@ -6,9 +7,13 @@ type NativeAssistant = {
   handsFreeWakeStatus?(owner: string): Promise<unknown>;
   armHandsFreeWake?(owner: string, chargingOnly: boolean, language: string): Promise<boolean>;
   armExtendedHandsFreeWake?(owner: string, chargingOnly: boolean, language: string, minutes: number, autoVoice: boolean): Promise<boolean>;
+  consumePrivateVoiceDraft?(owner: string): Promise<unknown>;
   consumeEntryMode?(owner: string): Promise<unknown>;
   armPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string): Promise<boolean>;
   armPersistentPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number): Promise<boolean>;
+  preparePrivateVoice?(owner: string, scopes: PrivateVoiceScope[]): Promise<{ id: string; publicKey: string } | null>;
+  discardPrivateVoice?(owner: string, id: string): Promise<void>;
+  armPrivateVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, config: { id: string; scopes: number }): Promise<boolean>;
   armToolVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, scopes: number): Promise<boolean>;
   resumeHandsFreeWake?(owner: string): Promise<boolean>;
   stopHandsFreeWake?(): Promise<void>;
@@ -26,11 +31,11 @@ function native() {
   if (Platform.OS !== 'android') return null;
   try { return requireOptionalNativeModule<NativeAssistant>('BuddyAssistant'); } catch { return null; }
 }
-export type AssistantStatus = { available: boolean; roleAvailable: boolean; roleHeld: boolean; tilePromptAvailable: boolean; plugged: boolean; unlocked: boolean };
+export type AssistantStatus = { available: boolean; roleAvailable: boolean; roleHeld: boolean; voiceInteractionSelected?: boolean; tilePromptAvailable: boolean; plugged: boolean; unlocked: boolean };
 const unavailable: AssistantStatus = { available: false, roleAvailable: false, roleHeld: false, tilePromptAvailable: false, plugged: false, unlocked: false };
 const foreground = () => AppState.currentState === 'active';
 const tokenValid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
-export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean; extended?: boolean; engine?: string; publicVoiceSupported?: boolean; persistentVoiceSupported?: boolean; lockedToolsSupported?: boolean; lockedRemindersSupported?: boolean; lockedCallsSupported?: boolean; autoRearm?: boolean; manufacturer?: string; batterySaver?: boolean; batteryUnrestricted?: boolean; releasing?: boolean };
+export type WakeStatus = { supported: boolean; microphone: boolean; notifications: boolean; phase: string; reason: string; remainingSeconds: number; chargingOnly: boolean; extended?: boolean; engine?: string; publicVoiceSupported?: boolean; persistentVoiceSupported?: boolean; lockedToolsSupported?: boolean; lockedRemindersSupported?: boolean; lockedCallsSupported?: boolean; autoRearm?: boolean; manufacturer?: string; batterySaver?: boolean; batteryPercent?: number; microphoneMuted?: boolean; batteryUnrestricted?: boolean; releasing?: boolean };
 export const assistantNative = {
   async wakeStatus(owner: string): Promise<WakeStatus | null> {
     try {
@@ -49,14 +54,25 @@ export const assistantNative = {
     if (device.armExtendedHandsFreeWake) return await device.armExtendedHandsFreeWake(owner, chargingOnly, language, minutes, autoVoice) === true;
     return minutes === 15 && !autoVoice && await device.armHandsFreeWake?.(owner, chargingOnly, language) === true;
   },
-  async armPublicVoiceWake(owner: string, chargingOnly: boolean, language: string, grant: { origin: string; token: string }, minutes = 15, autoRearm = false, scopes = 0) {
+  privateVoiceSupported: () => typeof native()?.preparePrivateVoice === "function" && typeof native()?.armPrivateVoiceWake === "function",
+  async preparePrivateVoice(owner: string, scopes: PrivateVoiceScope[]) {
+    return foreground() ? await native()?.preparePrivateVoice?.(owner, scopes) ?? null : null;
+  },
+  async discardPrivateVoice(owner: string, id: string) { await native()?.discardPrivateVoice?.(owner, id); },
+  async armPublicVoiceWake(owner: string, chargingOnly: boolean, language: string, grant: { origin: string; token: string }, minutes = 15, autoRearm = false, scopes = 0, privateKeyId?: string) {
     const device = native();
+    if (privateKeyId) return foreground() && await device?.armPrivateVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes, autoRearm, { id: privateKeyId, scopes }) === true;
     if (scopes !== 0) return foreground() && await device?.armToolVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes, autoRearm, scopes) === true;
     if (autoRearm) return foreground() && await device?.armPersistentPublicVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes) === true;
     return foreground() && await device?.armPublicVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token) === true;
   },
   async resumeWake(owner: string) {
     return foreground() && await native()?.resumeHandsFreeWake?.(owner) === true;
+  },
+  async privateVoiceDraft(owner: string): Promise<string | null> {
+    if (!foreground()) return null;
+    const value = await native()?.consumePrivateVoiceDraft?.(owner);
+    return foreground() && typeof value === 'string' && value.trim().length > 0 && value.length <= 350 && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
   },
   async entryMode(owner: string): Promise<'voice' | 'handsfree' | 'none'> {
     if (!foreground()) return 'none';
@@ -82,9 +98,9 @@ export const assistantNative = {
       if (!device || !foreground()) return unavailable;
       const raw = await device.status();
       if (!raw || typeof raw !== 'object' || !foreground()) return unavailable;
-      const { roleAvailable, roleHeld, tilePromptAvailable, plugged, unlocked } = raw as Partial<AssistantStatus>;
+      const { roleAvailable, roleHeld, voiceInteractionSelected, tilePromptAvailable, plugged, unlocked } = raw as Partial<AssistantStatus>;
       if ([roleAvailable, roleHeld, tilePromptAvailable, plugged, unlocked].some(v => typeof v !== 'boolean')) return unavailable;
-      return { available: true, roleAvailable: !!roleAvailable, roleHeld: !!roleHeld, tilePromptAvailable: !!tilePromptAvailable, plugged: !!plugged, unlocked: !!unlocked };
+      return { available: true, roleAvailable: !!roleAvailable, roleHeld: !!roleHeld, voiceInteractionSelected: voiceInteractionSelected === true, tilePromptAvailable: !!tilePromptAvailable, plugged: !!plugged, unlocked: !!unlocked };
     } catch { return unavailable; }
   },
   async consumeEntry() { return foreground() && await native()?.consumeEntry() === true && foreground(); },

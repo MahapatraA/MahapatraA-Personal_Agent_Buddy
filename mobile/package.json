@@ -40,7 +40,7 @@
       "@grpc/grpc-js": "1.14.7"
     },
     "@expo/fingerprint": {
-      "minimatch": "11.0.23"
+      "minimatch": "11.0.25"
     }
   }
 }
