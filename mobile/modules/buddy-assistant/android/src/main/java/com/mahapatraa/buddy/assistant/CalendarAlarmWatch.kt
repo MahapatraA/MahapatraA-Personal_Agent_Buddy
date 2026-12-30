@@ -148,7 +148,8 @@ class BuddyCalendarAlarmWatchJob:JobService() {
                   for(item in items){
                     if(status=="connection_changed") EventAlarm.applyWatched(this,grant.owner,item,"connection_changed",null)
                     else {
-                      val matches=(0 until array!!.length()).mapNotNull{array!!.optJSONObject(it)}.filter{it.optString("id")==item.eventId}
+                      val rows=requireNotNull(array)
+                      val matches=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.filter{it.optString("id")==item.eventId}
                       if(matches.size!=1)continue
                       val match=matches[0];val state=match.optString("state")
                       val start=if(state=="timed")runCatching{Instant.parse(match.getString("start")).toEpochMilli()}.getOrNull() else null
@@ -162,6 +163,7 @@ class BuddyCalendarAlarmWatchJob:JobService() {
                   CalendarAlarmWatch.clearGrant(this)
               }
             }
+            Unit
           }
         }
         jobFinished(params,false)
