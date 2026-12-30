@@ -13,6 +13,7 @@ type NativeAssistant = {
   armPersistentPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number): Promise<boolean>;
   supportsPrivateAlarmEdits?(): boolean;
   revokePrivateAlarmEdits?(owner: string): Promise<void>;
+  revokePrivateMemory?(owner: string): Promise<void>;
   preparePrivateVoice?(owner: string, scopes: PrivateVoiceScope[]): Promise<{ id: string; publicKey: string } | null>;
   discardPrivateVoice?(owner: string, id: string): Promise<void>;
   armPrivateVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, config: { id: string; scopes: number }): Promise<boolean>;
@@ -86,6 +87,7 @@ export const assistantNative = {
     return foreground() && (result === 'voice' || result === 'handsfree') ? result : 'none';
   },
   async revokePrivateAlarmEdits(owner: string) { await native()?.revokePrivateAlarmEdits?.(owner); },
+  async revokePrivateMemory(owner:string) { await native()?.revokePrivateMemory?.(owner); },
   async stopWake() { await native()?.stopHandsFreeWake?.(); },
   async reconcileWake(owner: string | null) { await native()?.reconcileHandsFreeWake?.(owner); },
   available: () => native() !== null,

@@ -2,18 +2,50 @@
 
 Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCEPTANCE.md.
 
-- Last verified main: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e (PR #97 merged).
-- F20 independent audit completed; remediation not started.
-- Current task: documentation-only execution contract, branch docs/frozen-v1-execution-contract. Verify actual PR/merge status from GitHub before continuing.
-- Next task: P1 security and authorization (R1–R5). Await owner's next instruction, recover exact F20 rows and generate standalone implementation prompt under AGENTS.md.
-- No software fixes, physical tests or release actions performed in this documentation task.
+- Last verified main: 72b1fce98c2ab414d23266fdff719b6ad222384c (PR #98 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
+- F20 independent audit completed; P1 implementation in progress.
+- Current task: P1 R1–R5 security and replay safeguards; branch fix/p1-security-replay.
+- Next operation: verify exact-head CI and close outstanding P1 tests/gaps before asking owner to enter P2.
+- No physical tests or release actions performed.
 - Baseline: 98 total; 50 FULFILLED, 37 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED.
-- Status changes: none. Owner-approved feasible deferrals: none. New feature requirements: none.
-- Blocker before implementation: full exact 98-row audit inventory must be recovered from the linked report and preserved in repository acceptance evidence; initial contract records aggregate baseline only. Do not invent historical wording.
-- Existing RELEASE_ACCEPTANCE.md retained unchanged; its historical statuses are not the latest independent audit.
+- Current status changes: F3.3, F4.6, F7.4, F8.2, F10.2, F18.5 PARTIAL → FULFILLED; F13.5/F13.7 PARTIAL → DEVICE_VERIFICATION_REQUIRED (implementation and regression evidence; exact-head gate below). Owner-approved feasible deferrals: none. New feature requirements: none.
+- Inventory recovery complete: F20_BASELINE.md (98 rows, exact wording, baseline evidence) and F20_CURRENT.md (current register). Unknown historical wording remains explicit.
+- Historical RELEASE_ACCEPTANCE.md evidence is preserved; P1 corrections are appended and independent audit statuses govern.
 
 ## Phase status
-P1–P9: pending. No phase is complete.
+P1: scoped implementation and connected regressions completed; final exact-head verification pending. P2–P9: pending. No phase is complete.
 
 ## Append after every task
 Date; owner instruction; verified base SHA; phase; exact criterion IDs; completed/incomplete items; source/test evidence; PR/head and CI links/results; six status counts (sum 98); explicit approved deviations or none; unresolved blockers; next task and resume point. Never overwrite historical baseline. Record interrupted work honestly. Generate next prompt only after receiving owner's next instruction.
+## P1 finite implementation checklist (before source edits)
+
+Base: 72b1fce98c2ab414d23266fdff719b6ad222384c; PR #98 merged.
+Audit section 05 explicitly maps the findings below; complete original wording and baseline evidence are preserved in F20_BASELINE.md. Cross-phase gaps stay open.
+
+- [x] R1 — F10.1, F19.3. mobile/src/session.ts, api.ts (restore/save/logout), preferences.ts. Versioned origin-bound credential, reject legacy/mismatch before network, clear owner consent; fake two-origin, restore/rotation, concurrent logout/storage failure.
+- [x] R2 — F7.4 (row explicitly cites R2), F8.2, F10.2, F18.5, F19.3. App.tsx, ApprovalsScreen.tsx, approval-alarm.ts, recurring-alarm-conversation.ts, approvals route/repository, native scoped lease. Current grant at confirmation and dispatch, revoke stale grants, manual and spoken explicit approval; deferred production predicate and recurring selected-ID tests.
+- [x] R3 — F10.2, F13.3, F13.5, F13.7 (also F10.3 history boundary tracked under R6). App.tsx, HandsFreeScreen.tsx, preferences.ts, native assistant lease/response, backend locked-voice/private-read. Fence live Memory grant and delayed responses; test revoke during arming/turn and owner switch.
+- [x] R4 — F3.3, F7.2. conversation.repository.ts beginRun, ChatService.send, request identity and migration compatibility; same input replay, changed zone/flags conflict, concurrent retries and legacy rules.
+- [x] R5 — F4.6, F7.3, F8.3. approvals/actions.ts and repository.ts, indexed semantic identity, legacy evidence and dispatch lock; cross-entry concurrent proposals, distinct actions, >500 history, uncertain external outcome and legacy.
+- [ ] Connected regression and exact-head verification; persist evidence and six reconciled counts. No P2, F21 or release actions.
+
+### Checkpoint — P1 implementation (2026-12-31 IST)
+
+- Recovered 98/98 checklist rows exactly; baseline counts remain immutable; current status changes are recorded below. No new criteria added to the denominator.
+- R1: versioned origin-bound refresh envelope implemented; legacy/foreign restore fails closed without sending credentials. Existing rotation/logout fences retained.
+- R2: current generation captured in actual Approvals and briefing review paths; per-turn spoken alarm preview survives its authorized dialog without requiring a persistent global opt-in; revocation aborts stale requests and cancels pending server proposals; explicit manual tools remain separately authorized. Added current-state check after the native status wait and before bridge dispatch; already initiated native operations cannot be retroactively undone. Physical verification remains.
+- R3: session-scoped revocation tombstones, model cancellation and rechecks, Memory lease revocation on device and server, refusal of stale private responses. Previous memory-bearing turns excluded from implicit model history unless the same still-current grant authorizes them; explicit user-visible chat retention unchanged. No provider data already sent can be recalled. Cross-phase F10.3/R6 remains partial.
+- R4: versioned request identity includes timezone, reference/pagination, consent, and authenticated session. Legacy ordinary replay with unknown timezone fails closed; old scoped hashes are usable only where exact binding evidence exists; unbound protected legacy replay fails closed. Await database verification.
+- R5: owner-serialized indexed approval identity, legacy witnesses, durable direct Calendar claims, no arbitrary 500-row denial, native equivalent standalone registration guard. Retained evidence only; old erased fingerprints without a witness cannot establish equivalence. Actual Calendar/Alarm provider delivery is F21.
+- Four CI workflows must be verified on the PR head and any implementation-related failure corrected; no merge. CI links and final SHA go in PR verification comment to avoid a self-referential SHA or invalidating the tested head.
+- Resume: inspect PR checks and regressions, fix any failure; verify the new native-wrapper status-wait withdrawal and recurring-reference tests, plus exact-head integration and native checks, then reconsider partial statuses. Do not start P2 until owner authorizes it after P1 exit.
+
+- PR #99 opened, first head b424eda1e0631afdf6766fcc4355a436ac801eb1. Initial backend CI: 563 unit passed, 126/127 integration passed: scoped-cancellation fixture incorrectly created an ordinary run for the pending alarm; keep the ordinary duplicate rejection and create a scoped distinct pending run for the cancellation assertion. Mobile/deployment passed. Subsequent local mobile: 289/289 tests and typecheck passed; backend typecheck/build/migration metadata passed. Exact-head rerun required.
+- Compatibility hardening: requests from older clients without explicit grant IDs now use an authenticated refresh-family compatibility grant. Withdrawal revokes that grant and cancels unbound legacy pending rows for the same owner; an old client must reauthenticate or upgrade with fresh scoped consent before new protected actions/Memory access. New tests assert omitted-grant rejection after withdrawal.
+- Second CI head 9a3ff2ff2a1f1d7512fb99668cfba9a15ef9cd37: backend 563/563 unit, 126/127 integration; the ordinary duplicate-check fixture must finish its running turn before creating the separate scoped pending turn. Fixed fixture lifecycle; mobile and deployment passed; native then pending. Re-run exact final head.
+- Third head `2f0a7fa3047a491b3babdf7799dd6cc1e8001313`: backend CI 563/563 unit + 127/127 integration, mobile and deployment success. New actual BriefingsScreen stale confirmation regression passed (full mobile 290/290); additional R4 concurrent replay and R3 memory-influenced-history test added for final run. No local device/provider operations.
+- Current status: 53 FULFILLED, 34 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED = 98. Exact remaining software/evidence gaps 35. See F20_CURRENT.md feature counts and RELEASE_ACCEPTANCE.md criterion review. R2/R3 software fixes are present, remaining production connected evidence: ordinary App spoken consent/selection flow, active native lease revocation/failure paths. P1 not accepted until these gaps are resolved or explicitly owner-approved. No P2.
+- Resume operation: final-head CI status and any implementation-related failures; add exact-head run link/status verification comment to PR #99. If interrupted, continue the same PR; do not recreate implementation.
+- Additional R3 native hardening: HandsFreeWake.stop invalidates current session before network/platform work and attempts each independent key/invitation cleanup despite simulated revoke/stop exceptions. Bridge matches active owner and relevant scope through tested HandsFreeWakePolicy helpers. Native CI and physical speech/mic evidence remain outstanding.
+- Fourth head 8589d15bc0b7f9a6bab9cf5fb62ca0a03f696334: backend, mobile and deployment successful including concurrent replay and memory-history assertions. R2 additional ordinary App production recurring review controller delegates actual alert callback, checks expiry/consent and consumes once; tests exercise real native-wrapper edit/cancel, late result suppression and duplicate callback. Full local mobile 292/292/34 files. R3 native invalidation-before-cleanup plus wrong owner and stop failure JVM regressions included in final staged revision.
+- Latest current counts 56 FULFILLED, 29 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 11 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED = 98. 30 software/evidence gaps, no new denominator. F10.3 and F19.3 remain cross-phase partial; F13.5/7 actual device evidence still needed. All assigned production fixes are implemented; final CI must confirm new native tests and exact head. No P2 automatically. Verify final PR #99 via exact run links and record PR verification comment; owner decides subsequent task.

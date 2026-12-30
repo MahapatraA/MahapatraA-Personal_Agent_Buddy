@@ -158,13 +158,24 @@ internal object HandsFreeWake {
     if (session?.token == token) { phase = next; reason = "" }
   }
   fun stop(context: Context, message: String, clearWake: Boolean = true) {
-    if (session != null) {
+    val current = session
+    var confirmed = true
+    if (current != null) {
+      // Invalidate the token before any platform or network callback. All
+      // listeners and private-turn checks now fail closed even if stop throws.
       continuation = null
-      session?.publicVoice?.revokeAsync()
       session = null; phase = "stopped"; reason = message
-      context.stopService(Intent(context, BuddyHandsFreeWakeService::class.java))
+      confirmed = HandsFreeWakePolicy.cleanupRevokedWake(
+        { current.publicVoice?.revokeAsync(); Unit },
+        { context.stopService(Intent(context, BuddyHandsFreeWakeService::class.java)); Unit })
     }
-    if (clearWake) { PrivateVoiceKeys.clear(); continuation = null; clearInvitation(context); PrivateVoiceEntry.clear(context) }
+    if (clearWake) {
+      continuation = null
+      val cleared = HandsFreeWakePolicy.cleanupRevokedWake(
+        { PrivateVoiceKeys.clear() }, { clearInvitation(context) }, { PrivateVoiceEntry.clear(context) })
+      confirmed = confirmed && cleared
+    }
+    if (!confirmed) reason = "$message Android cleanup not confirmed."
   }
   fun ended(context: Context, token: String, message: String) {
     if (session?.token == token) {

@@ -1,6 +1,7 @@
+import {assertChatConsent,type ChatConsent} from '../services/chat-consent';
 import {createHash} from 'node:crypto';
 import {planBriefingReference,planEventReference,type BriefingReference} from '../briefings/reference';
-import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
+import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull, or } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
 import { freshAuthorized,getFreshContext,planFreshReference,planFreshContinuation } from '../briefings/fresh-context';
 import type { ToolResultContext } from '../agents/tool-context';
@@ -85,18 +86,24 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string, queryContinuation?:string): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string, queryContinuation?:string, consent?:ChatConsent): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
     const now = new Date();
+    await assertChatConsent(tx,userId,consent);
     await expireRuns(tx, id, now);
     const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
     const referenceHash=briefingReference||briefingActionOnly||briefingUnified?createHash('sha256').update(JSON.stringify([briefingReference??null,deviceTimezone,briefingActionOnly,briefingUnified,...(queryContinuation?[queryContinuation]:[])])).digest('hex'):null;
+    // Keep the legacy briefing hash for source authorization; it is not a
+    // complete request identity. Legacy ordinary runs with an unknown zone
+    // cannot safely replay; never silently assume the old device timezone.
+    const zone = deviceTimezone === undefined ? null : new Intl.DateTimeFormat('en', {timeZone:deviceTimezone}).resolvedOptions().timeZone;
+    const requestIdentity = createHash('sha256').update(JSON.stringify(['buddy-request-v2', content, useMemory, allowActions, zone, briefingActionOnly, briefingUnified, briefingReference ? ('queryRunId' in briefingReference ? [briefingReference.queryRunId,briefingReference.kind,briefingReference.index] : [briefingReference.day,briefingReference.slot,briefingReference.kind??'email',briefingReference.index]) : null, queryContinuation??null,consent?.sessionId??null,consent?.actions??null,consent?.memory??null])).digest('hex');
     if (existing) {
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
-      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || existing.briefingReferenceHash !== referenceHash) throw conflict('Request ID already used with different input.');
+      if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || (existing.requestIdentity ? existing.requestIdentity !== requestIdentity : !referenceHash || existing.briefingReferenceHash !== referenceHash || (useMemory || allowActions) && (!existing.sessionId || existing.sessionId!==consent?.sessionId || existing.actionsGrant!==(consent?.actions??null) || existing.memoryGrant!==(consent?.memory??null)))) throw conflict('Request ID already used with different input.');
       if (existing.status === 'running') throw conflict('This request is already in progress.');
       return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
     }
@@ -108,7 +115,11 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(conversations.userId, userId), eq(agentRuns.status, 'running'), gt(agentRuns.leaseExpiresAt, now)));
     if (active.n >= MAX_ACTIVE_RUNS) throw new HttpError(429, 'Too many active chat runs.');
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
-      .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand), lt(messages.sequence, row.nextSequence)))
+      .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand),
+        // Memory-influenced context is available only within a still-current
+        // grant. Ordinary non-memory history remains available across turns.
+        or(eq(agentRuns.useMemory,false),useMemory&&consent?.memory?and(eq(agentRuns.memoryGrant,consent.memory),eq(agentRuns.sessionId,consent.sessionId)):undefined),
+        lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
     // Resolve under the same owner/conversation lock as the sequence and replay
     // checks. Read only user-authored turns and server metadata, not assistant data.
@@ -146,7 +157,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
     }
     const plan = resolved && briefingActionOnly ? restrictBriefingActionPlan(resolved) : resolved && briefingUnified ? restrictUnifiedBriefingPlan(resolved) : resolved;
     if (plan) localCommand = planMarker(plan);
-    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, briefingReferenceHash:referenceHash, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
+    const [run] = await tx.insert(agentRuns).values({ conversationId: id, requestId, useMemory, allowActions, briefingReferenceHash:referenceHash, requestIdentity, sessionId:consent?.sessionId,actionsGrant:consent?.actions,memoryGrant:consent?.memory, localCommand, leaseExpiresAt: new Date(now.getTime() + 120000) }).returning();
     await tx.insert(messages).values({ conversationId: id, runId: run.id, sequence: row.nextSequence, role: 'user', content });
     await tx.update(conversations).set({
       nextSequence: sql`${conversations.nextSequence} + 1`, updatedAt: now,
@@ -159,12 +170,16 @@ export interface RunMetrics { providerCalls: number; toolCalls: number; inputTok
 export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
 export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: ToolResultContext, freshQuery?:'email'|'event') {
   return db.transaction(async tx => {
-    if(toolContext?.fresh)await lockOwner(tx,userId);
+    await lockOwner(tx,userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
     if (!row) throw missing();
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.id, runId)));
     if (!run || run.status !== 'running') throw conflict('Run is no longer active.');
     const now = new Date();
+    if(run.sessionId){
+      try{await assertChatConsent(tx,userId,{sessionId:run.sessionId,actions:run.actionsGrant??undefined,memory:run.memoryGrant??undefined});}
+      catch{finish={status:'cancelled',errorCode:'consent_revoked'};toolContext=undefined;freshQuery=undefined;}
+    }
     if (run.leaseExpiresAt <= now) {
       finish = { status: 'failed', errorCode: 'run_expired' };
     }

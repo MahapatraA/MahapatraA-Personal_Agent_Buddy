@@ -1,3 +1,4 @@
+import {assertChatConsent,registerConsentRun,type ChatConsent} from './chat-consent';
 import { getFreshContext } from '../briefings/fresh-context';
 import { BriefingRepository } from '../briefings/repository';
 import type {BriefingReference} from '../briefings/reference';
@@ -37,10 +38,10 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; queryContinuation?:string; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; queryContinuation?:string; consent?:ChatConsent; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation,input.consent);
     if (started.replayed) {
       if(input.briefingUnified&&!input.briefingReference&&(started.run.localCommand==='gmail'||started.run.localCommand==='calendar')){
         const context=await getFreshContext(db,input.userId,input.conversationId,started.run.id);
@@ -51,6 +52,8 @@ export class ChatService {
       }
       return started;
     }
+    const registered=registerConsentRun(started.run.id,input.userId,input.consent,input.signal);
+    input={...input,signal:registered.signal};
     let plan = started.plan ?? planRequest(input.message);
     const originalPlan = plan;
     const runId = started.run.id;
@@ -72,6 +75,8 @@ export class ChatService {
     let freshRevision:string|undefined;
     let freshQuery:'email'|'event'|undefined;
     try {
+      await assertChatConsent(db,input.userId,input.consent);
+      input.signal?.throwIfAborted();
       if (!input.briefingActionOnly && !input.briefingReference && !input.queryContinuation) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
@@ -126,7 +131,11 @@ export class ChatService {
           ctx.signal.throwIfAborted();
           return approvals.propose(ctx.userId, ctx.runId, call.id, call.name, payload);
         });
+        await assertChatConsent(db,input.userId,input.consent);
+        input.signal?.throwIfAborted();
         const memory = input.useMemory ? await new MemoryRepository(() => db).recall(input.userId, input.message) : [];
+        await assertChatConsent(db,input.userId,input.consent);
+        input.signal?.throwIfAborted();
         const result = await agent.run({ userId: input.userId, message: input.message, runId,
           history: boundedHistory(started.history), memory, allowedTools: ['current_time', ...proposalTools], proposalTools, signal: input.signal });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content: result.content };
@@ -146,6 +155,6 @@ export class ChatService {
     } catch (error) {
       telemetry.record('agent_run', 'chat', 'persistence_failed', { ...fields, duration: elapsed(timer) });
       throw error;
-    }
+    } finally {registered.release();}
   }
 }

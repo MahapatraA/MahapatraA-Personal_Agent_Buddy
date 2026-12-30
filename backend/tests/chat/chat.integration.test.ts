@@ -1,4 +1,5 @@
 import { beginRun, createConversation, MAX_CONVERSATIONS, MAX_RUNS_PER_CONVERSATION } from '../../src/repositories/conversation.repository';
+import { MemoryRepository } from '../../src/memory/repository';
 import { telemetry } from '../../src/observability/telemetry';
 import { randomUUID } from 'node:crypto';
 import { inArray, eq } from 'drizzle-orm';
@@ -35,6 +36,64 @@ const payload = (conversationId: string, message = 'Hello') => ({ conversationId
 describe('M5 chat and conversations', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+
+  it('binds ordinary request replay to timezone, preserves equivalent retry and rejects unknown legacy identity',async()=>{
+    let release!:(value:typeof final)=>void;
+    const deferred=new Promise<typeof final>(resolve=>{release=resolve;});
+    const generate=vi.fn<AIProvider['generate']>().mockImplementationOnce(()=>deferred);
+    const {app}=mockApp(generate),a=await account(app);
+    const id=await conversation(app,a.auth);
+    const data={...payload(id),deviceTimezone:'Asia/Kolkata'};
+    const send=(body:unknown)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body as object);
+    const inFlight=send(data).then(r=>r);
+    try{
+      await vi.waitFor(()=>expect(generate).toHaveBeenCalledOnce(),{timeout:5000});
+      expect((await send(data)).status).toBe(409);
+      expect((await send({...data,deviceTimezone:'America/New_York'})).status).toBe(409);
+    }finally{release(final);}
+    const first=await inFlight;expect(first.status).toBe(200);
+    expect((await send(data)).body.replayed).toBe(true);
+    expect((await send({...data,deviceTimezone:'America/New_York'})).status).toBe(409);
+    expect(generate).toHaveBeenCalledOnce();
+    await getDatabase().update(agentRuns).set({requestIdentity:null}).where(eq(agentRuns.id,first.body.run.id));
+    expect((await send(data)).status).toBe(409);
+    expect(generate).toHaveBeenCalledOnce();
+  });
+  it('rejects a revoked Memory grant and suppresses an in-flight response, but a newly consented turn works',async()=>{
+    let release!:(value:typeof final)=>void;
+    const deferred=new Promise<typeof final>(resolve=>{release=resolve;});
+    const generate=vi.fn<AIProvider['generate']>().mockImplementationOnce(()=>deferred).mockResolvedValue(final);
+    const {app}=mockApp(generate),a=await account(app);
+    const id=await conversation(app,a.auth),grant=randomUUID();
+    const data={...payload(id,'Recall tea'),useMemory:true,consentGrants:{memory:grant}};
+    const send=(body:unknown)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body as object);
+    const inFlight=send(data).then(r=>r);
+    await vi.waitFor(()=>expect(generate).toHaveBeenCalledOnce(),{timeout:5000});
+    await request(app).post('/api/chat/consent/revoke').set('Authorization',a.auth).send({scope:'memory',grant}).expect(204);
+    release(final);
+    const cancelled=await inFlight;expect(cancelled.status).toBe(409);
+    expect(cancelled.body.message).toBeNull();
+    await send({...data,requestId:randomUUID()}).then(r=>expect(r.status).toBe(409));
+    // A delayed compatibility client without a grant must not re-enable memory.
+    await send({...data,requestId:randomUUID(),consentGrants:undefined}).then(r=>expect(r.status).toBe(409));
+    await send({...data,requestId:randomUUID(),consentGrants:{memory:randomUUID()}}).then(r=>expect(r.status).toBe(200));
+  });
+
+  it('never includes previously memory-influenced turns in a later non-memory model request',async()=>{
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValueOnce({...final,content:'private-memory-response-sentinel'}).mockResolvedValue(final);
+    const {app}=mockApp(generate),a=await account(app);
+    const id=await conversation(app,a.auth),grant=randomUUID();
+    await new MemoryRepository().create(a.userId,{title:'Tea preference',content:'private-tea-sentinel'});
+    const send=(body:unknown)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body as object);
+    await send({...payload(id,'Tea preference'),useMemory:true,consentGrants:{memory:grant}}).then(r=>expect(r.status).toBe(200));
+    expect(JSON.stringify(generate.mock.calls[0]?.[0].messages)).toContain('private-tea-sentinel');
+    await request(app).post('/api/chat/consent/revoke').set('Authorization',a.auth).send({scope:'memory',grant}).expect(204);
+    await send(payload(id,'Hello again')).then(r=>expect(r.status).toBe(200));
+    const modelInput=JSON.stringify(generate.mock.calls.at(-1)?.[0].messages);
+    expect(modelInput).not.toContain('private-memory-response-sentinel');
+    expect(modelInput).not.toContain('private-tea-sentinel');
+    expect(await new MemoryRepository().list(a.userId)).toHaveLength(1); // Withdrawal is not deletion.
+  });
 
   it('records sanitized run/tool outcomes once across idempotent replays', async () => {
     const generate = vi.fn<AIProvider['generate']>()

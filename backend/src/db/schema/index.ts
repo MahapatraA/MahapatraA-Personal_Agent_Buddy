@@ -17,3 +17,4 @@ export * from './calendar';
 export * from './discovery';
 export * from './applications';
 export * from './monitoring';
+export * from './chat-consent';

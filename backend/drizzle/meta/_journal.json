@@ -204,6 +204,27 @@
       "when": 1798625238418,
       "tag": "0028_durable_notification_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798662394269,
+      "tag": "0029_p1_request_action_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798662519108,
+      "tag": "0030_scoped_chat_revocation",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798662742955,
+      "tag": "0031_direct_calendar_claims",
+      "breakpoints": true
     }
   ]
 }

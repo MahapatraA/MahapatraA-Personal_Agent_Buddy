@@ -93,6 +93,13 @@ export class LockedVoiceService {
     this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, reminderAttempts: 0, calendarAttempts: 0, webAttempts: 0, privateAuth, privateContext: {}, privateTurns: 0, timer });
     return { token, expiresInSeconds: ttl / 1000 };
   }
+  revokeConsent(owner:string,family:string,scope:'actions'|'memory') {
+    for(const [key,lease] of this.leases){
+      if(lease.owner!==owner||lease.family!==family)continue;
+      if(scope==='memory'?lease.privateAuth?.scopes.has('memory'):
+        lease.privateAuth?.alarmEdits||lease.tools.calendar||lease.tools.reminders)this.remove(key);
+    }
+  }
   revoke(token: string) {
     if (tokenPattern.test(token)) this.remove(hash(token));
   }

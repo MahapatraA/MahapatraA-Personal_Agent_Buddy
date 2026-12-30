@@ -13,6 +13,14 @@ export function approvalAlarmDetail(payload: NonNullable<Approval['payload']>): 
   return '';
 }
 
+/** Capture the live grant at the moment a specific preview becomes visible.
+ * Manual explicit approval and per-turn voice permission do not require a
+ * persistent opt-in, but any subsequent withdrawal invalidates this preview. */
+export function approvalAuthority(api:Pick<BuddyApi,'consentVersion'>,active:()=>boolean,decision:'approve'|'reject'){
+  const version=api.consentVersion('actions');
+  return ()=>active()&&(decision==='reject'||api.consentVersion('actions')===version);
+}
+
 export async function decideWithAlarm(api: BuddyApi, owner: string, item: Approval, decision: 'approve' | 'reject', withCalendarAlarm: boolean, current: () => boolean): Promise<{ result: Approval; notice: string }> {
   if (!current() || item.status !== 'pending' || !item.payload || item.payload.kind !== item.kind) throw Error('Approval is no longer active.');
   const payload = item.payload;
@@ -23,22 +31,28 @@ export async function decideWithAlarm(api: BuddyApi, owner: string, item: Approv
       throw Error('Enable Buddy alarm permissions and sound on this device before approving.');
     if (!current()) throw Error('Approval is no longer active.');
   }
-  const result = standalone && payload.deviceAlarm.recurrence && decision==='approve'?await api.decideApproval(item.id,item.fingerprint,decision,true,true):await api.decideApproval(item.id, item.fingerprint, decision, standalone && decision === 'approve');
+  let result:Approval;
+  try{
+    result=standalone && payload.deviceAlarm.recurrence && decision==='approve'?await api.decideApproval(item.id,item.fingerprint,decision,true,true):await api.decideApproval(item.id, item.fingerprint, decision, standalone && decision === 'approve');
+  }catch(error){
+    if(!current())throw Error('Consent or session changed; server outcome is unconfirmed. Check Approvals before retrying. No device registration was attempted.');
+    throw error;
+  }
   if (result.id !== item.id || result.kind !== item.kind || result.fingerprint !== item.fingerprint) throw Error('Approval response could not be verified. Check Approvals before retrying.');
   if (result.status !== 'executed' || decision !== 'approve') return { result, notice: result.status === 'rejected' ? 'Proposal rejected.' : 'Action not completed. Check Approvals.' };
   if (standalone) {
     if (!current() || result.resultId !== item.id) return { result, notice: 'Alarm authorization recorded, but device registration was not confirmed. Check Calendar & alarms; request a new alarm if needed.' };
     try {
-      await eventAlarm.addStandalone(owner, item.id, payload.deviceAlarm.title, payload.scheduledAt,...(payload.deviceAlarm.recurrence?[payload.deviceAlarm.recurrence]:[]));
+      await eventAlarm.addStandalone(owner, item.id, payload.deviceAlarm.title, payload.scheduledAt,payload.deviceAlarm.recurrence,current);
       return { result, notice: 'Buddy alarm registered on this phone.' };
     } catch { return { result, notice: 'Alarm authorization recorded, but device registration was not confirmed. Check Calendar & alarms; request a new alarm if needed.' }; }
   }
   if (withCalendarAlarm && payload.kind === 'calendar_create') {
     if (!current() || !result.resultId) return { result, notice: 'Calendar created; Buddy alarm registration not confirmed. Check Calendar & alarms.' };
     try {
-      await eventAlarm.add(owner, result.resultId.replace(/-/g, ''), payload.start, payload.reminderMinutes);
+      await eventAlarm.add(owner, result.resultId.replace(/-/g, ''), payload.start, payload.reminderMinutes,undefined,current);
       return { result, notice: 'Calendar event created and Buddy alarm scheduled on this phone.' };
     } catch { return { result, notice: 'Calendar event created, but Buddy alarm not confirmed. Check Calendar & alarms.' }; }
   }
-  return { result, notice: 'Action completed.' };
+  return { result, notice: current()?'Action completed.':'Server action completed before consent changed; no further device work was attempted.' };
 }

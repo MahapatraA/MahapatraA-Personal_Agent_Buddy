@@ -325,7 +325,7 @@ internal object EventAlarm {
         check(previous.label == label && previous.recurrence == recurrence)
         return status(c, owner)
       }
-      if(recurrence!=null)check(old.none{it.label.equals(label,ignoreCase=true) && it.recurrence==recurrence}){"An equivalent recurring alarm already exists."}
+      check(old.none{it.standalone && equivalentStandaloneAlarm(label,start,recurrence,it.label,it.start,it.recurrence)}){"An equivalent standalone alarm already exists."}
       check(standaloneHistoryAvailable(history.size, old.count { it.standalone })) { "Alarm history is full. Try again after earlier occurrences expire." }
     } else if (previous != null && previous.start == start && previous.at == at && previous.connectionId == connectionId) return status(c,owner)
     check(previous == null || !previous.ringing)

@@ -15,6 +15,7 @@ export const approvals = pgTable('approvals', {
   payload: jsonb('payload').$type<ApprovalAction>(),
   fingerprint: text('fingerprint').notNull(),
   semanticFingerprint: text('semantic_fingerprint'),
+  semanticIdentity: text('semantic_identity'),
   resultId: uuid('result_id'),
   errorCode: text('error_code'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -22,4 +23,5 @@ export const approvals = pgTable('approvals', {
   decidedAt: timestamp('decided_at', { withTimezone: true }),
 }, t => [unique('approvals_run_call_uq').on(t.runId, t.callId),
   index('approvals_owner_status_idx').on(t.userId, t.status, t.createdAt),
+  index('approvals_owner_semantic_idx').on(t.userId, t.kind, t.semanticIdentity),
   index('approvals_expiry_idx').on(t.status, t.expiresAt)]);

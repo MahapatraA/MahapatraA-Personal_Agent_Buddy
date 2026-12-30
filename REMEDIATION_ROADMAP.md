@@ -5,7 +5,7 @@ Owner-approved documentation setup: 2026-12-31. This is a remediation sequence, 
 ## Baseline
 F20 independent audit: [Buddy-F20-audit.html (owner's ChatGPT Library)](https://chatgpt.com/library?file_id=libfile_fde3_f-673eca69fe8481919abe6ebc1cb96b64_cb5b53b2f3548191aefab0b20dd7a49f&account_id=personal).
 Audited main: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e; merged PR #97, verified head 5983aebc7fd35c976ead8fd59cd4fe2bedcc3fc3.
-The full 98-row report is not embedded in this initial documentation PR. Retrieve it from the owner/library before assigning exact rows. Do not treat the older ledger as a substitute for the independent audit. Preserve its original titles and evidence. One historical wording criterion is unverified.
+The 98 exact recovered rows are now persisted in [F20_BASELINE.md](F20_BASELINE.md); the independent live status register is [F20_CURRENT.md](F20_CURRENT.md). Read both rather than repeating the full audit. Do not treat the older ledger as a substitute for the independent audit. Preserve its original titles and evidence. One historical wording criterion is unverified.
 
 | Feature | Fulfilled | Partial | Missing | Device | Unverified |
 |---|---:|---:|---:|---:|---:|
@@ -30,7 +30,7 @@ The full 98-row report is not embedded in this initial documentation PR. Retriev
 | F19 | 1 | 4 | 1 | 0 | 1 |
 | Total | 50 | 37 | 1 | 9 | 1 |
 
-PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages.
+PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages. See F20_CURRENT.md for the current 56/29/1/0/11/1 split (30 software/evidence gaps); P1 PR #99 remains open pending exact-head verification. This baseline table is immutable.
 
 ## Fixed sequence
 Phase IDs below are local execution labels, not new feature IDs. R1–R14 refer to F20 findings, not earlier PR milestone labels. Exact criterion mapping must be recovered from section 03 and findings section 05 before implementation. Cross-phase criteria remain partial until all obligations are met. PR numbers are assigned by GitHub, not fixed.
@@ -44,7 +44,7 @@ Phase IDs below are local execution labels, not new feature IDs. R1–R14 refer 
 | P5 | R10/R12, F9–F18: authorized missed calls, incoming calls, listening/rearming, locked continuity, provider recovery | Feasible software gaps closed; native gates preserved |
 | P6 | R13/R14, F19: connected integration, actual production consent wiring, native lifecycle, deployment/exact revision assurance, historical recovery | Five F19 software gaps addressed; unknown wording remains explicit if unrecoverable |
 | P7 | F20 final verification against same 98 rows | No unresolved feasible software gaps without explicit owner deferral |
-| P8 | F21 physical acceptance using V1_DEVICE_ACCEPTANCE.md and audit section 10 | Nine device criteria and remaining provider/device observations recorded |
+| P8 | F21 physical acceptance using V1_DEVICE_ACCEPTANCE.md and audit section 10 | All current device-dependent criteria (original nine plus any evidenced transitions) and remaining provider/device observations recorded |
 | P9 | V1 freeze and release preparation | Owner approval, security/release hygiene and honest known limitations |
 
 No automatic resequencing. Estimates are not deadlines. Preserve accepted platform limitations: unrestricted background mic, unauthenticated locked private data, ineligible call control/history, guaranteed exact alarm/notification/background delivery under OS constraints. Supported alternatives remain in scope. No device testing or release work before the preceding gates unless owner explicitly changes sequence.

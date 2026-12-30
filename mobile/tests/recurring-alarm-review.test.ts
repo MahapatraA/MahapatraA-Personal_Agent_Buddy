@@ -1,0 +1,40 @@
+import { expect,it,vi } from 'vitest';
+import type { RecurringEntry } from '../src/recurring-alarm-conversation';
+const h=vi.hoisted(()=>({alert:vi.fn(),eventAlarmStatus:vi.fn(),editRecurringAlarm:vi.fn(),cancelRecurringAlarm:vi.fn()}));
+vi.mock('react-native',()=>({Alert:{alert:h.alert},Platform:{OS:'android'}}));
+vi.mock('expo',()=>({requireOptionalNativeModule:()=>h}));
+vi.mock('../src/briefing-alarm',()=>({briefingAlarm:{}}));
+import {reviewRecurringAlarm} from '../src/recurring-alarm-review';
+const target:RecurringEntry={id:'00000000-0000-4000-8000-000000000001',eventId:'buddy-reminder:00000000-0000-4000-8000-000000000001',start:1900000000000,at:1900000000000,ringing:false,label:'Interview',recurrence:{zone:'UTC',time:'08:00',days:[1,2,3,4,5,6,7]}};
+const status={supported:true,exact:true,notifications:true,fullscreen:false,audible:true,items:[]};
+it('uses the exact production review callback, rejecting withdrawal before dispatch and repeated confirmation',async()=>{
+  h.alert.mockClear();h.editRecurringAlarm.mockReset();
+  let current=true,busy=false;
+  const notice=vi.fn(),applied=vi.fn();
+  const input={owner:'owner',target,mutation:{kind:'change' as const,reference:'second'},rule:{...target.recurrence,time:'19:00'},first:1900010000000,
+    current:()=>current,busy:()=>busy,setBusy:(v:boolean)=>{busy=v;},notice,applied};
+  reviewRecurringAlarm(input);
+  expect(h.alert.mock.calls[0]?.[1]).toContain('Interview');
+  current=false;
+  h.alert.mock.calls[0][2][1].onPress();
+  expect(h.editRecurringAlarm).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenLastCalledWith(expect.stringContaining('consent changed'));
+  current=true;h.editRecurringAlarm.mockResolvedValue(status);reviewRecurringAlarm(input);
+  const confirm=h.alert.mock.calls[1][2][1].onPress;
+  confirm();confirm();
+  await vi.waitFor(()=>expect(applied).toHaveBeenCalledOnce());
+  expect(h.editRecurringAlarm).toHaveBeenCalledExactlyOnceWith('owner',target.id,target.start,target.at,'19:00',target.recurrence.days,input.first);
+  confirm();expect(h.editRecurringAlarm).toHaveBeenCalledOnce();
+});
+it('reports uncertain outcome instead of applying stale result after a native cancel callback',async()=>{
+  h.alert.mockClear();h.cancelRecurringAlarm.mockReset();
+  let current=true,release!:(value:unknown)=>void;
+  h.cancelRecurringAlarm.mockImplementation(()=>new Promise(resolve=>{release=resolve;}));
+  const notice=vi.fn(),applied=vi.fn();
+  reviewRecurringAlarm({owner:'owner',target,mutation:{kind:'cancel',reference:'it'},rule:target.recurrence,first:null,current:()=>current,busy:()=>false,setBusy:vi.fn(),notice,applied});
+  h.alert.mock.calls[0][2][1].onPress();
+  await vi.waitFor(()=>expect(h.cancelRecurringAlarm).toHaveBeenCalledOnce());
+  current=false;release(status);
+  await vi.waitFor(()=>expect(notice).toHaveBeenCalledWith(expect.stringContaining('outcome not confirmed')));
+  expect(applied).not.toHaveBeenCalled();
+});

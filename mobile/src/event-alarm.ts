@@ -47,12 +47,13 @@ export const eventAlarm = {
     const module = native();
     return module ? { ...statusSchema.parse(await module.eventAlarmStatus(owner)), standaloneSupported: typeof module.addStandaloneAlarm === 'function', recurringSupported:typeof module.addRecurringStandaloneAlarm==='function',followingSupported:typeof module.addFollowingCalendarAlarm==='function' && typeof module.reconcileCalendarAlarm==='function' } : unavailable;
   },
-  async add(owner: string, eventId: string, start: string, minutes: number, connectionId?:string) {
+  async add(owner: string, eventId: string, start: string, minutes: number, connectionId?:string, current:()=>boolean=()=>true) {
     const module = native();
     if (!module) throw Error('Buddy alarms require the updated Android build.');
     const { event, at } = alarmTimes(start, minutes);
     const status = await this.status(owner);
     if (!status.exact || !status.notifications) throw Error('Enable exact alarms and Calendar alarm notifications in Android settings first.');
+    if (!current()) throw Error('Alarm consent changed before device registration.');
     if (connectionId && (!z.uuid().safeParse(connectionId).success || !module.addFollowingCalendarAlarm || !module.reconcileCalendarAlarm)) throw Error('Calendar-following alarms are unavailable on this build.');
     const result = statusSchema.parse(connectionId
       ? await module.addFollowingCalendarAlarm!(owner,eventId,event,at,connectionId)
@@ -61,7 +62,7 @@ export const eventAlarm = {
       throw Error('Alarm registration was not confirmed.');
     return { ...result, standaloneSupported: typeof module.addStandaloneAlarm === 'function', recurringSupported:typeof module.addRecurringStandaloneAlarm==='function',followingSupported:typeof module.addFollowingCalendarAlarm==='function' && typeof module.reconcileCalendarAlarm==='function' };
   },
-  async addStandalone(owner: string, id: string, title: string, iso: string, rule?:RecurrenceRule) {
+  async addStandalone(owner: string, id: string, title: string, iso: string, rule?:RecurrenceRule, current:()=>boolean=()=>true) {
     const module = native();
     const at = Date.parse(iso);
     if (!module?.addStandaloneAlarm) throw Error('Standalone alarms require the updated Android APK.');
@@ -70,6 +71,7 @@ export const eventAlarm = {
       throw Error('Choose a valid future reminder.');
     const status = await this.status(owner);
     if (!status.exact || !status.notifications || !status.audible) throw Error('Enable exact alarms and the alarm notification sound first.');
+    if (!current()) throw Error('Alarm consent changed before device registration.');
     if (rule && (!module.addRecurringStandaloneAlarm || !ruleSchema.safeParse(rule).success)) throw Error('Recurring alarms are unavailable on this build.');
     const result = statusSchema.parse(rule
       ? await module.addRecurringStandaloneAlarm!(owner,id,title,at,rule.zone,rule.time,rule.days)

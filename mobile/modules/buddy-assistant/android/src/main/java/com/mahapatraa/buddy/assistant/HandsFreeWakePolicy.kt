@@ -4,6 +4,22 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 internal object HandsFreeWakePolicy {
+  // Match only the active owner's authorized scope. Public Calendar (2) and
+  // reminder (8) commands are also Actions; unrelated/call-only scope survives.
+  fun matchesWithdrawal(owner: String, activeOwner: String?, scope: String, privateScopes: Set<String>, publicScopes: Int): Boolean =
+    owner == activeOwner && when (scope) {
+      "memory" -> "memory" in privateScopes
+      "actions" -> PrivateAlarmEditPolicy.SCOPE in privateScopes || PublicVoicePolicy.hasScope(publicScopes, PublicVoicePolicy.CALENDAR) || PublicVoicePolicy.hasScope(publicScopes, PublicVoicePolicy.REMINDER)
+      else -> false
+    }
+
+  // In-memory authorization must already be invalidated. A failed platform
+  // callback cannot skip the remaining independent cleanup steps.
+  fun cleanupRevokedWake(vararg steps: () -> Unit): Boolean {
+    var all = true
+    steps.forEach { if (runCatching { it() }.isFailure) all = false }
+    return all
+  }
   const val SESSION_MS = 15 * 60 * 1000L
   fun durationMs(minutes: Int, chargingOnly: Boolean): Long? =
     if (minutes in (if (chargingOnly) setOf(15, 60, 240, 480) else setOf(15, 30, 60, 120, 240, 480))) minutes * 60_000L else null

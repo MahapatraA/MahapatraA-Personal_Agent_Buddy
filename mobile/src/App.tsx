@@ -15,7 +15,8 @@ import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
 import { deviceTimezone } from './schedule-display';
 import { eventAlarm } from './event-alarm';
-import { parseAlarmMutation, recurringEntries, resolveAlarmReference, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
+import { reviewRecurringAlarm } from './recurring-alarm-review';
+import { parseAlarmMutation, recurringEntries, resolveAlarmMutationTarget, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
 import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
@@ -186,7 +187,7 @@ function Settings({ user, logout, navigation, preferences, update }: { user: Acc
     <Text style={styles.subheading} accessibilityRole="header">Account</Text>
     <Text selectable style={styles.account}>{user.email}</Text>
     <Text style={styles.subheading} accessibilityRole="header">Privacy and preferences</Text>
-    <Text>Saved on this device until sign-out. Matching memories may be shared with the configured AI provider. These choices apply to new chat messages, not unattended voice or existing approvals.</Text>
+    <Text>Saved on this device until sign-out. Matching memories may be shared with the configured AI provider. Memory and Actions withdrawal invalidates active consent and pending proposals from this session. Manual tools and separately confirmed voice and briefing grants remain explicit.</Text>
     <Notice text={preferences.error} /><Busy visible={preferences.busy} label="Saving preferences…" />
     <View style={styles.row}><Text style={{ flex: 1 }}>Use saved memories</Text><Switch accessibilityLabel="Use saved memories" value={preferences.prefs.useMemory} disabled={preferences.busy} onValueChange={value => update({ useMemory: value })} /></View>
     <View style={styles.row}><Text style={{ flex: 1 }}>Allow action proposals (approval required)</Text><Switch accessibilityLabel="Allow action proposals" value={preferences.prefs.allowActions} disabled={preferences.busy} onValueChange={value => update({ allowActions: value })} /></View>
@@ -223,7 +224,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
   const [panel, setPanel] = useState<'options' | 'voice' | 'tools' | null>(route.params.initialVoice ? 'voice' : null);
   const [connections, setConnections] = useState<string[]>([]);
   const [alarmNotice,setAlarmNotice]=useState('');
-  const recentAlarm=useRef<{until:number;selected?:string;choices?:string[];command:AlarmMutation}|null>(null);
+  const recentAlarm=useRef<{until:number;selected?:string;choices?:string[];selectedSnapshot?:string;command:AlarmMutation}|null>(null);
   const measure = useCallback(() => {
     const epoch = ++measureEpoch.current;
     host.current?.measureInWindow((_x, y, _width, height) => {
@@ -239,6 +240,8 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
   const setAllowActions = (value: boolean) => setPrefs({ allowActions: value });
   const setUseMemory = (value: boolean) => setPrefs({ useMemory: value });
   const [pending, setPending] = useState<ChatInput | null>(null);
+  const pendingConsent=useRef<{actions:number;memory:number}|null>(null);
+  const pendingAuthorized=()=>!pendingConsent.current||(!pending?.allowActions||pendingConsent.current.actions===api.consentVersion('actions'))&&(!pending?.useMemory||pendingConsent.current.memory===api.consentVersion('memory'));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [voiceState, setVoiceState] = useState(voice.snapshot());
@@ -402,7 +405,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
   const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
     const messageDraft = spoken?.text ?? draft;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
-    if (lock.current || (pending ? !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
+    if (lock.current || (pending ? !pendingAuthorized() || !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
     // Private, device-local inventory never goes to the LLM. Only an
     // explicit user-authored command can propose an exact alarm edit.
@@ -411,7 +414,9 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       const mutation=parseAlarmMutation(messageDraft,context?.command);
       if(mutation){
         if(!(spoken?.conversation?spoken.actions:allowActions)){setError('Enable action proposals before changing device alarms. Nothing changed.');return null;}
-        const current=()=>focused.current && isCurrentOwner() && AppState.currentState==='active' && routeScope.current===id;
+        const version=api.consentVersion('actions');
+        const authorized=()=>api.consentSettled('actions') && api.consentVersion('actions')===version && (spoken?.conversation?!!spoken.actions:currentActions.current);
+        const current=()=>focused.current && isCurrentOwner() && AppState.currentState==='active' && routeScope.current===id && authorized();
         const display=(value:string)=>{setAlarmNotice(value);setDraft('');return value;};
         if(mutation==='invalid')return display('Specify one repeating alarm and an exact time or weekday rule. Nothing changed.');
         lock.current=true;setBusy(true);setError('');
@@ -419,14 +424,17 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           const status=await eventAlarm.status(owner);
           if(!current())return null;
           const inventory=recurringEntries(status.items);
-          const matches=resolveAlarmReference(inventory,mutation.reference,context??undefined);
+          const {matches,stale}=resolveAlarmMutationTarget(inventory,mutation,messageDraft,context??undefined);
+          if(stale){
+            recentAlarm.current=null;return display('The selected alarm changed. Select it again. Nothing changed.');
+          }
           if(matches.length!==1){
             const choices=matches.length?matches:inventory;
             recentAlarm.current={until:performance.now()+120000,choices:choices.slice(0,10).map(i=>i.id),command:mutation};
             return display(choices.length?'Choose one repeating alarm by number, or say choose followed by its exact title. Nothing changed.\n'+choices.slice(0,10).map((item,i)=>(i+1)+'. '+describeRecurring(item)).join('\n'):'No matching repeating device alarm. Nothing changed.');
           }
           const target=matches[0]!;
-          recentAlarm.current={until:performance.now()+120000,selected:target.id,command:mutation};
+          recentAlarm.current={until:performance.now()+120000,selected:target.id,selectedSnapshot:JSON.stringify(target),command:mutation};
           if(mutation.ambiguousHour)return display('Is '+mutation.ambiguousHour+' AM or PM? Nothing changed.');
           const rule={...target.recurrence,time:mutation.time??target.recurrence.time,days:mutation.days??target.recurrence.days};
           const first=mutation.kind==='change'?await eventAlarm.previewRecurringEdit(owner,target,rule):null;
@@ -434,24 +442,13 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           // Confirmation is a separate visible UI action. The native layer
           // validates the exact previous instance again after the dialog.
           if(spoken?.conversation)conversation.end('Review the exact alarm change.');
-          const confirmText=mutation.kind==='cancel'?'Cancel the entire repeating series?': 'Change to '+describeRecurring(target,rule)+'? Next: '+new Date(first!).toLocaleString();
           setDraft('');setAlarmNotice('Review the device alarm confirmation. Nothing changed yet.');
-          const until=performance.now()+90000;
-          Alert.alert('Confirm recurring alarm',describeRecurring(target)+'\n'+confirmText,[
-            {text:'Keep unchanged',style:'cancel',onPress:()=>setAlarmNotice('Alarm unchanged.')},
-            {text:mutation.kind==='cancel'?'Cancel series':'Change alarm',onPress:()=>void(async()=>{
-              if(!current() || performance.now()>until || lock.current || !currentActions.current)return;
-              lock.current=true;setBusy(true);
-              try{
-                const result=mutation.kind==='cancel'?await eventAlarm.cancelRecurring(owner,target):await eventAlarm.editRecurring(owner,target,rule,first!);
-                if(!current())return;
-                const replacement=result.items.find(item=>item.eventId===target.eventId);
-                recentAlarm.current=replacement?{until:performance.now()+120000,selected:replacement.id,command:mutation}:null;
-                setAlarmNotice(mutation.kind==='cancel'?'Repeating series cancelled.':'Repeating alarm updated on this device.');
-              }catch{if(current())setAlarmNotice('Alarm change was not confirmed. Review Calendar & alarms and request again.');}
-              finally{lock.current=false;setBusy(false);}
-            })()}
-          ],{cancelable:false});
+          reviewRecurringAlarm({owner,target,mutation,rule,first,current,busy:()=>lock.current,
+            setBusy:value=>{lock.current=value;setBusy(value);},notice:setAlarmNotice,
+            applied:result=>{
+              const replacement=result.items.find(item=>item.eventId===target.eventId);
+              recentAlarm.current=replacement?{until:performance.now()+120000,selected:replacement.id,command:mutation}:null;
+            }});
           return null;
         }catch{if(current())return display('Recurring alarm query or preview unavailable. Check Calendar & alarms. Nothing changed.');return null;}
         finally{lock.current=false;setBusy(false);}
@@ -478,9 +475,13 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
     const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions, deviceTimezone: deviceTimezone() };
+    if(!pending)pendingConsent.current={actions:api.consentVersion('actions'),memory:api.consentVersion('memory')};
     setPending(input); setPanel(null);
     try {
       const result = await api.chat(input);
+      if(!isCurrentOwner()||(input.allowActions&&pendingConsent.current?.actions!==api.consentVersion('actions'))||(input.useMemory&&pendingConsent.current?.memory!==api.consentVersion('memory'))){
+        setError('Conversation consent changed. Refresh history before sending a new request.');return null;
+      }
       if (result.run.status === 'completed') {
         if (spoken && !result.replayed) spokenReply = result.message?.content;
       }
@@ -685,11 +686,11 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           <Button title="Voice" disabled={busy} onPress={() => openPanel('voice')} />
           <Button title="Options" disabled={busy} onPress={() => openPanel('options')} />
         </View>}
-        {pending && !prefsBusy && !mayRetryWithPreferences(pending, prefs, false) && <Notice text="The original request used memory or action consent that is now off. Discard the retry and refresh history before sending a new request." />}
+        {pending && !prefsBusy && (!pendingAuthorized()||!mayRetryWithPreferences(pending, prefs, false)) && <Notice text="The original request used memory or action consent that is now off. Discard the retry and refresh history before sending a new request." />}
         <Text style={styles.consent} accessibilityLiveRegion="polite">{prefsBusy ? "Saving preferences… · " : ""}{consentSummary(conversationActive ? false : useMemory, conversationActive ? conversationState.allowActions : allowActions)}</Text>
         {!conversationActive && !wakeActive && <View style={styles.composerRow}>
           <TextInput style={[styles.input, styles.composer]} accessibilityLabel="Message" placeholder="Message Buddy" multiline maxLength={MAX_DRAFT} value={draft} editable={!busy && !pending && !voiceBusy && !conversationActive} onChangeText={value => { voiceLaunch.current++; setVoiceLaunchNotice(''); setDraft(value); }} />
-          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || (pending ? !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy) || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
+          <Button tone="primary" title={pending ? 'Retry' : 'Send'} accessibilityLabel={pending ? 'Retry same request' : 'Send message'} disabled={conversationActive || (pending ? !pendingAuthorized() || !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy) || !canSendMessage({ historyReady, busy, voiceBusy, hasMore: next !== null, pending: !!pending, draft })} onPress={() => { Keyboard.dismiss(); void send(); }} />
         </View>}
       </View>
       </View>
@@ -749,7 +750,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           }} />
         </>}
         {panel === 'options' && <>
-          <Text>Preferences are saved securely on this device for this signed-in account and survive app restarts. Sign-out clears them. Actions only permit proposals; each action still requires approval. Continuous voice and locked-screen permissions remain separate.</Text>
+          <Text>Preferences are saved securely on this device for this signed-in account and survive app restarts. Sign-out clears them. Actions permit proposals; each action still requires approval. Turning Actions or Memory off invalidates the matching active grant. Continuous voice and locked-screen permissions remain separate.</Text>
           <Notice text={prefsError} />
           <Busy visible={prefsBusy} label="Saving preferences…" />
           <View style={styles.options}>
@@ -780,7 +781,20 @@ export default function App() {
   const pushRef = useRef<PushManager | null>(null);
   const [chatPrefs, setChatPrefs] = useState<PreferenceState>({ owner: null, prefs: defaultPreferences(), busy: false, error: '' });
   const preferenceApi = useRef<BuddyApi | null>(null);
-  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => { setVoiceLanguage(state.prefs.voiceLanguage); setChatPrefs(state); if (state.owner && !state.prefs.allowActions) void assistantNative.revokePrivateAlarmEdits(state.owner).catch(() => undefined); }, () => {
+  const previousPrefs=useRef<PreferenceState|null>(null);
+  const [preferences] = useState(() => new PreferencesController(preferenceStorage, preferenceOrigin(), state => {
+    const prior=previousPrefs.current;previousPrefs.current=state;
+    setVoiceLanguage(state.prefs.voiceLanguage);setChatPrefs(state);
+    if(state.owner&&prior?.owner===state.owner){
+      for(const [scope,withdrawn] of [['actions',prior.prefs.allowActions&&!state.prefs.allowActions],['memory',prior.prefs.useMemory&&!state.prefs.useMemory]] as const){
+        if(!withdrawn)continue;
+        const api=preferenceApi.current;
+        if(scope==='actions')void assistantNative.revokePrivateAlarmEdits(state.owner).catch(()=>undefined);
+        else void assistantNative.revokePrivateMemory(state.owner).catch(()=>undefined);
+        void api?.revokeConsent(scope).catch(()=>undefined);
+      }
+    }
+  }, () => {
     void preferenceApi.current?.invalidatePreferenceSession().catch(() => undefined);
   }));
   const callerRef = useRef<CallerAnnouncementsController | null>(null);

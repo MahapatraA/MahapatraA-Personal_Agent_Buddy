@@ -171,6 +171,10 @@ describe('Calendar OAuth and briefing persistence', () => {
     const voiceId = randomUUID();
     expect(await service.createVoice(user, voiceId, event, { signal: new AbortController().signal, check: async () => {} })).toEqual({ id: voiceId.replace(/-/g, '') });
     expect(create).toHaveBeenCalledOnce();
+    expect(await service.createManual(user,voiceId,event)).toEqual({id:voiceId.replace(/-/g,'')});
+    await expect(service.createManual(user,randomUUID(),{...event,title:'OA!'})).rejects.toMatchObject({status:409});
+    await expect(service.createManual(user,voiceId,{...event,title:'Different event'})).rejects.toMatchObject({status:409});
+    expect(create).toHaveBeenCalledOnce();
     await service.disconnect(user);
     expect(await service.status(user)).toMatchObject({ connected: false, writeAccess: false });
   });
