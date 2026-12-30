@@ -12,6 +12,8 @@ internal object PrivateVoicePolicy {
     ownerMatches && leaseLive && now < until
   fun mustRevoke(requested: Boolean, privateEngaged: Boolean) = requested || privateEngaged
   fun canStartTurn(turns: Int) = turns in 0 until MAX_TURNS
+  fun callRange(from: Long, to: Long, now: Long) =
+    from >= 0 && to > from && to-from <= 31L*86400000L && to <= now+300000L
   fun historyAllowed(candidate: Boolean, roleHeld: Boolean, permission: Boolean, authorized: Boolean) =
     candidate && roleHeld && permission && authorized
 }

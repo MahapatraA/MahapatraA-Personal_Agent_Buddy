@@ -83,6 +83,13 @@ describe('public voice capability', () => {
     expect(validVoiceLease({ autoRearm: false, minutes: 60, chargingOnly: true })).toBe(false);
     expect(validVoiceLease({ autoRearm: true, minutes: 0, chargingOnly: true })).toBe(false);
   });
+  it('does not send natural historical inbox questions to the public model', async () => {
+    const f=fixture();
+    for (const question of ['What emails did I receive from recruiter@example.org yesterday?', 'Search emails from recruiter@example.org', 'Show me Calendar events between 2026-12-01 and 2026-12-10']) {
+      expect(await f.service.answer(f.token,question)).toContain('unlock Buddy');
+    }
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it('clears conversation context on rearm without extending time or total quota', async () => {
     const f = fixture();
     const { token, expiresInSeconds } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false });

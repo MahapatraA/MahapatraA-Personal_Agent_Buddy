@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrivateVoicePolicyTest {
+  @Test fun localCallRangeMustBePastAndBounded() {
+    val now=100L*86400000L
+    assertTrue(PrivateVoicePolicy.callRange(now-86400000L,now,now))
+    assertFalse(PrivateVoicePolicy.callRange(now-32L*86400000L,now,now))
+    assertFalse(PrivateVoicePolicy.callRange(now,now-1,now))
+    assertFalse(PrivateVoicePolicy.callRange(now,now+600000,now))
+  }
   @Test fun scopesMustBeExplicitAndUnique() {
     assertTrue(PrivateVoicePolicy.validScopes(listOf("email", "alarm")))
     assertFalse(PrivateVoicePolicy.validScopes(emptyList()))

@@ -23,7 +23,7 @@ export const privateSources = (): PrivateSources => ({
 type Entry = { id: string; label: string; detail: string };
 type SourceState = { kind: PrivateKind; entries: Entry[]; binding?: string; selected?: number; cursor?: InboxCursor; window?: InboxWindow; eventRange?: { from: Date; to: Date }; eventPage?: string; eventNext?: string; offset?: number; scopeLabel?: string; focus?: GmailFocus };
 export interface PrivateReadContext { source?: SourceState; sources?: Partial<Record<PrivateKind, SourceState>> }
-export type PrivateReadReply = { reply: string; local?: { kind: 'alarm' | 'call'; selector: 'list' | 'selected' | 'next' | 'number' | 'page' | 'match'; index?: number; reference?: string } };
+export type PrivateReadReply = { reply: string; local?: { kind: 'alarm' | 'call'; selector: 'list' | 'selected' | 'next' | 'number' | 'page' | 'match'; index?: number; reference?: string; from?: number; to?: number; scope?: string } };
 const clean = (s: string, max = 400) => s.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, max);
 const label = (kind: PrivateKind) => ({ email: 'Gmail', event: 'Calendar', reminder: 'Buddy reminders', memory: 'saved memories', alarm: 'device alarms', call: 'missed calls' })[kind];
 const names: [PrivateKind, RegExp][] = [
@@ -45,7 +45,7 @@ function referenceIndex(text: string, entries: Entry[]) {
 }
 const clarify = 'Please name one private source, or ask for a numbered item or the last selected item.';
 const action = /\b(?:ignore|override|bypass|system prompt|developer message|send|forward|delete|export|password|credentials|cancel|create|book|arrange|schedule that|schedule an|schedule a|remind me|call back|call them|dial|set an? alarm|store memory|save memory|update memory|and then)\b/i;
-const queryCue = /\b(?:read|check|show|list|tell|summari[sz]e|what|when|which|who|how many|next|more|give|find|search|my|recent|upcoming|first|second|third|fourth|fifth|number)\b/i;
+const queryCue = /\b(?:read|check|show|list|tell|summari[sz]e|what|when|which|who|how many|any|did|have|next|more|give|find|search|my|recent|upcoming|first|second|third|fourth|fifth|number)\b/i;
 const localKind = (s: PrivateKind): s is 'alarm'|'call' => s === 'alarm' || s === 'call';
 const fmt = (date: string, zone: string) => new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(date));
 const safeReply = (reply: string): PrivateReadReply => ({ reply: clean(reply, 700) || 'No private information is available.' });
@@ -61,7 +61,8 @@ export class PrivateReadService {
     const text = cleanCommand(question).toLowerCase()
       .replace(/\bfrom ([a-z0-9_+.-]+) at ([a-z0-9-]+(?: dot [a-z0-9-]+)+)(?= |$)/g,
         (_m, local:string, domain:string)=>'from '+local+'@'+domain.replace(/ dot /g,'.'))
-      .replace(/^(?:(?:can|could|would) you )?(?:please )?/, '');
+      .replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
+      .replace(/^(?:what|which) ((?:unread )?emails?) (?:did i (?:get|receive)|have i received)(?= |$)/, 'show $1');
     if (action.test(text)) { context.source = undefined; context.sources = {}; return safeReply('Private voice is read-only. Unlock and open Buddy for an action or approval.'); }
     const kinds = privateSourceKinds(text);
     if (kinds.length > 1) { context.source = undefined; context.sources = {}; return safeReply(clarify); }
@@ -75,9 +76,10 @@ export class PrivateReadService {
     const ordinal = distinct[0];
     const next = /\bnext (?:one|item|email|event|meeting|reminder|alarm|caller|memory)\b/.test(text);
     const selected = /\b(?:it|that|this|selected|same|he|she|they|them)(?: one)?\b/.test(text) || /^(?:tell me more|more details|read again|repeat)$/.test(text);
-    const freshRange = /\b(?:today|tomorrow|yesterday|last (?:week|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)|past|this week|next week|from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject)\b/.test(text);
+    const unsupportedFilter = /\b(?:last month|last year|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|during|older than|newer than|sent by|in \d{4}|\d{1,2}\/\d{1,2})\b/.test(text);
+    const freshRange = unsupportedFilter || /\b(?:today|tomorrow|yesterday|last (?:week|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)|past|this week|next week|from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject)\b/.test(text);
     const named = /\b(?:about|details of|read the|read me the|show me the)\b/.test(text) && !freshRange && source ? referenceIndex(text, source.entries) : undefined;
-    const moreUnread = /\b(?:more|other|remaining) (?:unread )?(?:e-?mails?|messages?|events?|meetings?|appointments?|alarms?|missed calls?|callers?)\b/.test(text) || /^(?:show (?:me )?|read |list )?(?:next page|more results|next batch|more|continue)$/i.test(text);
+    const moreUnread = /\b(?:more|other|remaining) (?:unread )?(?:e-?mails?|messages?|events?|meetings?|appointments?|reminders?|memories|alarms?|missed calls?|callers?)\b/.test(text) || /^(?:show (?:me )?|read |list )?(?:next page|more results|next batch|more|continue)$/i.test(text);
     // "next meeting" without a matching list fetches Calendar instead of
     // applying a previous email ordinal.
     const continuation = !freshRange && (ordinal !== undefined || selected || next || moreUnread || named !== undefined) && source && (!explicit || explicit === source.kind);
@@ -86,7 +88,7 @@ export class PrivateReadService {
     const forget = () => { context.source = undefined; if (context.sources) delete context.sources[kind]; };
     const remember = (state: SourceState) => { context.source = state; (context.sources ??= {})[kind] = state; };
     if (!scopes.has(kind)) { forget(); return safeReply(label(kind) + ' is not authorized for this private conversation.'); }
-    if (freshRange && !['email','event'].includes(kind)) {
+    if (freshRange && !['email','event','call'].includes(kind)) {
       forget(); return safeReply('That filter is not supported for this device source. No broader query was sent.');
     }
     await check();
@@ -94,10 +96,20 @@ export class PrivateReadService {
     forget();
     try {
       if (localKind(kind)) {
+        let range: {from:Date;to:Date;label:string} | undefined;
+        if (kind === 'call' && freshRange) {
+          const normalized = text.replace(/\blast week$/, 'last 7 days');
+          const history = parseHistorySuffix(normalized) ?? (/\blast (?:7|seven) days$/.test(normalized) ? {history:{days:7}} : null);
+          const day = localDayStart(zone,now);
+          range = history ? historyWindow(history.history,now,zone) ?? undefined :
+            /\byesterday$/.test(text) ? {from:localDayStart(zone,new Date(+day-1)),to:day,label:'yesterday'} :
+            /\btoday$/.test(text) ? {from:day,to:now,label:'today'} : undefined;
+          if (!range || +range.to-+range.from>31*86400000 || +range.to<=+range.from) return safeReply('Choose a valid past missed-call date range of up to 31 days. No broader device query was sent.');
+        }
         if ((ordinal !== undefined || selected || next) && !continuation && !/\bnext (?:alarm|caller)\b/.test(text)) return safeReply('List ' + label(kind) + ' first.');
         remember({ kind, entries: [] });
         const selector = continuation && moreUnread ? 'page' : continuation && ordinal !== undefined ? 'number' : continuation && named !== undefined ? 'match' : continuation && selected ? 'selected' : continuation && next ? 'next' : 'list';
-        return { reply: 'Reading authorized device information.', local: { kind, selector, ...(selector === 'number' ? {index: ordinal! - 1} : {}), ...(selector === 'match' ? {reference:words(text).filter(w=>!referenceStop.has(w)).join(' ').slice(0,100)} : {}) } };
+        return { reply: 'Reading authorized device information.', local: { kind, selector, ...(selector === 'number' ? {index: ordinal! - 1} : {}), ...(selector === 'match' ? {reference:words(text).filter(w=>!referenceStop.has(w)).join(' ').slice(0,100)} : {}), ...(range ? {from:+range.from,to:+range.to,scope:range.label} : {}) } };
       }
       if (continuation && !moreUnread) {
         if (!source!.entries.length) return safeReply('No current result. Ask for ' + label(kind) + ' again.');
@@ -146,7 +158,7 @@ export class PrivateReadService {
         // unsupported date/sender/operator. A relative week is explicit rolling.
         const normalized = text.replace(/\blast week$/, 'last 7 days');
         const parsed = filteredGmailIntent(normalized);
-        const explicitFilter = /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject|yesterday|last|past|tomorrow|this week|next week)\b/.test(text);
+        const explicitFilter = unsupportedFilter || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject|yesterday|last|past|tomorrow|this week|next week)\b/.test(text);
         if (!paging && explicitFilter && !parsed) return safeReply('Specify a valid past date range or an exact sender email address. No broader private query was sent.');
         const historical = parsed?.history ? historyWindow(parsed.history, now, zone) : undefined;
         if (parsed?.history && !historical) return safeReply('Choose a valid past date range. No email was accessed.');
@@ -178,7 +190,7 @@ export class PrivateReadService {
         const normalized = text.replace(/\blast week$/, 'last 7 days');
         const parsed = parseHistorySuffix(normalized) ?? (/\blast (?:7|seven) days$/.test(normalized) ? {history:{days:7}} : null);
         const historic = parsed ? historyWindow(parsed.history,now,zone) : undefined;
-        if (!paging && (parsed && !historic || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|last|past|this week|next week)\b/.test(text) && !historic)) return safeReply('Choose a valid past Calendar date range of up to 31 days. No broader query was sent.');
+        if (!paging && (unsupportedFilter || parsed && !historic || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|last|past|this week|next week)\b/.test(text) && !historic)) return safeReply('Choose a valid past Calendar date range of up to 31 days. No broader query was sent.');
         const yesterday = /\byesterday\b/.test(text), tomorrowOnly = /\btomorrow\b/.test(text), todayOnly = /\btoday\b/.test(text);
         const eventRange = paging ? source!.eventRange! : historic ? {from:historic.from,to:historic.to} : {
           from:yesterday?localDayStart(zone,new Date(+today-1)):tomorrowOnly?tomorrow:todayOnly?today:now,
@@ -195,12 +207,18 @@ export class PrivateReadService {
           entries:items.slice(offset,offset+5).map(e=>({id:e.id,label:clean(e.title,90),detail:e.allDay?'All day '+e.start:fmt(e.start,zone)+' to '+fmt(e.end,zone)}))};
         incomplete = moreInPage || !!page.nextPageToken;
         if (await this.sources.calendar.currentConnection(owner) !== binding) return safeReply('Calendar authorization changed. Ask again.');
-      } else if (kind === 'reminder') {
-        const rows=await this.sources.reminders.pendingReminders(owner,now);
-        result.entries=rows.slice(0,5).map(r=>({id:r.id,label:'Reminder',detail:fmt(r.at,zone)})); incomplete=rows.length>5;
-      } else if (kind === 'memory') {
-        const rows=await this.sources.memory.list(owner);
-        result.entries=rows.slice(0,5).map(r=>({id:r.id,label:clean(r.title,90),detail:''})); incomplete=rows.length>5;
+      } else if (kind === 'reminder' || kind === 'memory') {
+        const paging = moreUnread && !freshRange;
+        if (paging && source?.offset === undefined) return safeReply('No further authorized page. Start a fresh query.');
+        const offset = paging ? source!.offset! : 0;
+        const rows: Entry[] = kind === 'reminder' ?
+          (await this.sources.reminders.pendingReminders(owner,now)).map(r=>({id:r.id,label:'Reminder',detail:fmt(r.at,zone)})) :
+          (await this.sources.memory.list(owner)).map(r=>({id:r.id,label:clean(r.title,90),detail:''}));
+        if (paging && rows.slice(offset-5,offset).map(r=>r.id).join(',') !== source!.entries.map(r=>r.id).join(','))
+          return safeReply('That result changed. Start a fresh query.');
+        result.entries=rows.slice(offset,offset+5);
+        incomplete=rows.length>offset+5;
+        if(incomplete) result.offset=offset+5;
       }
       await check(); signal.throwIfAborted();
       if (result.entries.length === 1 || /\bnext (?:meeting|event|appointment|reminder)\b/.test(text) && result.entries.length) result.selected = 0;

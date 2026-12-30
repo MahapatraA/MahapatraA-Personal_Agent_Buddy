@@ -136,6 +136,28 @@ describe('authenticated private locked voice', () => {
     expect(await answer('Next page')).toMatchObject({local:{kind:'call',selector:'page'}});
     expect((await answer('Call them back')).reply).toContain('read-only');
   });
+  it('validates spoken sender syntax and refuses unsupported date forms rather than broadening', async () => {
+    const f=fixture(['email','event']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    await answer('What emails did I receive from recruiter at example dot org yesterday?');
+    expect(f.scan.mock.calls[0]?.[1]).toMatchObject({filters:{sender:'recruiter@example.org'},from:new Date('2026-12-28T18:30:00Z'),to:new Date('2026-12-29T18:30:00Z')});
+    expect((await answer('Show emails in 2020')).reply).toContain('No broader');
+    expect((await answer('List Calendar events during December')).reply).toContain('No broader');
+    expect(f.scan).toHaveBeenCalledTimes(1);
+    expect(f.calendar).not.toHaveBeenCalled();
+  });
+  it('encodes only a validated missed-call range, then uses local page selectors without returning history to the server', async () => {
+    const f=fixture(['call','memory','reminder']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    expect(await answer('Who called me yesterday?')).toMatchObject({local:{kind:'call',selector:'list',from:Date.parse('2026-12-28T18:30:00Z'),to:Date.parse('2026-12-29T18:30:00Z'),scope:'yesterday'}});
+    expect(await answer('Next page')).toEqual({reply:'Reading authorized device information.',local:{kind:'call',selector:'page'}});
+    expect((await answer('Who called me between 2020-01-01 and 2025-01-01?')).reply).toContain('No broader');
+    f.listMemory.mockResolvedValue(Array.from({length:7},(_,i)=>({id:'m'+i,title:'Plan '+i})));
+    expect((await answer('List memories')).reply).toContain('Plan 0');
+    expect((await answer('Next page')).reply).toContain('Plan 5');
+    expect((await answer('Next page')).reply).toContain('No further');
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it('limits scopes, clears stale context on denied source or binding change, and never runs actions', async () => {
     const f=fixture(['email','call']);const t=await f.authorize();
     const answer=(q:string)=>f.service.privateAnswer(f.parent,t,q);

@@ -472,7 +472,7 @@ internal class PublicVoiceSession(
         if (!live(request)) return@post
         if (!privateValid() || answer == null) { finish("Private authorization expired or service unavailable."); return@post }
         val local = answer.optJSONObject("local")
-        val text = if (local != null) privateLocal.answer(local.optString("kind"), local.optString("selector"), local.optInt("index", -1), local.optString("reference"))
+        val text = if (local != null) privateLocal.answer(local.optString("kind"), local.optString("selector"), local.optInt("index", -1), local.optString("reference"), local.optLong("from"), local.optLong("to"), local.optString("scope"))
           else answer.optString("reply")
         if (!privateValid() || !allowed() || text.isBlank()) { finish("Private information unavailable."); return@post }
         speak(text.take(700), ::listen)
