@@ -19,7 +19,7 @@ export type CalendarPreview = z.infer<typeof calendarPreviewSchema>;
 export type ManualCalendarInput = { title: string; date: string; time: string; timezone: string; durationMinutes: number; reminderMinutes: number };
 const approvalPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('memory_store'), title: z.string(), content: z.string() }),
-  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string(), deviceAlarm: z.object({ title: z.string().min(1).max(100) }).optional() }),
+  z.object({ kind: z.literal('schedule_reminder'), scheduledAt: z.string(), deviceAlarm: z.object({ title: z.string().min(1).max(100),recurrence:z.object({zone:z.string().min(1).max(128),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),days:z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(days=>days.every((d,i)=>i===0||days[i-1]!<d))}).optional() }).optional() }),
   z.object({ kind: z.literal('calendar_create'), title: z.string(), start: z.iso.datetime(), end: z.iso.datetime(), timezone: z.string().refine(zone => { try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; } }), reminderMinutes: z.number().int().min(0).max(10080), connectionId: z.uuid() }),
   z.object({ kind: z.literal('job_monitor_configure'), query: z.string().max(100), location: z.string().max(100), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), timezone: z.string(), push: z.boolean(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/), sources: z.array(jobSourceSchema).min(1).max(5) })
 ]);
@@ -313,7 +313,7 @@ export class BuddyApi {
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
-  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }, privateReads?: { publicKey: string; scopes: PrivateVoiceScope[] }) {
+  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; recurringAlarms?:boolean; timezone: string }, privateReads?: { publicKey: string; scopes: PrivateVoiceScope[] }) {
     if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
     const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(minutes * 60) }),
       '/api/locked-voice/lease', 'POST', tools ? { consent: true, minutes, chargingOnly, autoRearm, tools, ...(privateReads ? { privateReads } : {}) } : autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });
@@ -337,8 +337,8 @@ export class BuddyApi {
     return this.get(messagePage, '/api/conversations/' + encodeURIComponent(id) + '/messages?limit=50&after=' + after);
   }
   listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
-  decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject', deviceAlarmConsent = false) {
-    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}) }, 30000);
+  decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject', deviceAlarmConsent = false, recurringAlarmConsent=false) {
+    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}),...(recurringAlarmConsent?{recurringAlarmConsent:true}:{}) }, 30000);
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
   searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }
@@ -418,6 +418,13 @@ export class BuddyApi {
   }
   calendarCreate(requestId: string, event: CalendarPreview) {
     return this.get(z.object({ id: z.string().regex(/^[0-9a-f]{32}$/) }), '/api/integrations/calendar/events/create', 'POST', { requestId, event, consent: true }, 25000);
+  }
+  async calendarAlarmWatchGrant(connectionId:string,eventIds:string[]) {
+    const origin=new URL(this.base);
+    if(origin.protocol!=='https:' || origin.origin!==this.base || origin.username || origin.password) throw Error('Background Calendar checking requires an HTTPS Buddy server.');
+    const grant=await this.get(z.object({token:z.string().regex(/^[A-Za-z0-9_.-]{1,8192}$/),expiresAt:z.number().int()}),
+      '/api/integrations/calendar/events/alarm-watch/grant','POST',{connectionId,eventIds,consent:true});
+    return {...grant,origin:origin.origin};
   }
   calendarAlarmStatus(connectionId: string, eventIds: string[]) {
     return this.get(calendarAlarmStatusSchema, '/api/integrations/calendar/events/alarm-status', 'POST', { connectionId,eventIds,consent:true },20000);

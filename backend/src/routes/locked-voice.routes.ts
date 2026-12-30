@@ -13,7 +13,7 @@ const leaseSchema = z.strictObject({
   minutes: z.number().int().default(15),
   chargingOnly: z.boolean().default(false),
   privateReads: z.strictObject({ publicKey: z.string().min(80).max(160), scopes: z.array(z.enum(privateKinds)).min(1).max(6) }).optional(),
-  tools: z.strictObject({ web: z.boolean(), calendar: z.boolean(), reminders: z.boolean().optional(), timezone: z.string().min(1).max(100) }).optional(),
+  tools: z.strictObject({ web: z.boolean(), calendar: z.boolean(), reminders: z.boolean().optional(), recurringAlarms:z.boolean().optional(), timezone: z.string().min(1).max(100) }).optional(),
 });
 const requestSchema = z.strictObject({ question: z.string().trim().min(1).max(350), discardDraft: z.boolean().optional() });
 function capability(req: Request): string {

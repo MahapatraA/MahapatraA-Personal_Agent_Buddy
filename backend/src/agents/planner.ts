@@ -25,7 +25,7 @@ function localIntent(message: string): Command | null {
   text = text.replace(/’/g, "'")
     .replace(/^(?:set|create) (?:a )?reminder (?:for )?(?=(?:in |at |today at |tomorrow at ))/i, 'Remind me ');
   const reminder = stepReminderDraft(text, undefined, Date.now());
-  if (reminder?.kind === 'ready') return { kind: 'reminder', request: text, deviceAlarm: { title: reminder.title, when: reminder.when, dayEnteredAt: reminder.dayEnteredAt } };
+  if (reminder?.kind === 'ready') return { kind: 'reminder', request: text, deviceAlarm: { title: reminder.title, when: reminder.when, dayEnteredAt: reminder.dayEnteredAt, ...(reminder.recurrenceDays?{recurrenceDays:reminder.recurrenceDays}:{}) } };
   const draft = /^(?:schedule|create|add|book) (?:an? )?(?:calendar )?event (?:called|for) ([\p{L}\p{N} ._()&'-]{1,100})$/iu.exec(text);
   if (draft && !/\b(?:today|tomorrow|at \d|remind me|and then)\b|\d{4}-\d{2}-\d{2}$/i.test(draft[1]))
     return { kind: 'calendar', draftTitle: draft[1].trim() };

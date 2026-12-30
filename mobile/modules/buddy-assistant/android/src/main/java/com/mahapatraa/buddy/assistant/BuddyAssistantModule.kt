@@ -236,6 +236,33 @@ class BuddyAssistantModule : Module() {
       check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
       EventAlarm.reconcileCalendar(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong(),connection,state,nextStart?.toLong())
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewRecurringAlarmEdit") { owner:String,id:String,start:Double,at:Double,time:String,days:List<Int> ->
+      check(start.isFinite() && at.isFinite())
+      EventAlarm.previewRecurringEdit(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong(),time,days)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("editRecurringAlarm") { owner:String,id:String,start:Double,at:Double,time:String,days:List<Int>,first:Double ->
+      check(start.isFinite() && at.isFinite() && first.isFinite())
+      val activity=requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.editRecurring(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong(),time,days,first.toLong())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelRecurringAlarm") { owner:String,id:String,start:Double,at:Double ->
+      check(start.isFinite() && at.isFinite())
+      val activity=requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.cancelRecurring(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("setCalendarAlarmWatch") { owner:String, enabled:Boolean ->
+      val activity=requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.configureWatch(requireNotNull(appContext.reactContext),owner,enabled)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("grantCalendarAlarmWatch") { owner:String,origin:String,connection:String,ids:List<String>,token:String,expiry:Double ->
+      check(expiry.isFinite())
+      val activity=requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.grantWatch(requireNotNull(appContext.reactContext),owner,origin,connection,ids,token,expiry.toLong())
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("clearCalendarAlarms") { owner: String ->
       EventAlarm.clearCalendar(requireNotNull(appContext.reactContext), owner)
     }.runOnQueue(Queues.MAIN)

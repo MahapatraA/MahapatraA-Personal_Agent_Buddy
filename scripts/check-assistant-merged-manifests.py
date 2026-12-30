@@ -43,7 +43,11 @@ def check(root, variant):
         assert actions == expected_actions, "Unexpected alarm recovery broadcast actions"
     assert not event_alarm.findall("./intent-filter"), "Calendar alarm activity must be explicit-only"
     services = [s for s in app.findall("service") if (attr(s, "name") or "").startswith(PREFIX)]
-    assert len(services) == 4, "Unexpected assistant service"
+    assert len(services) == 5, "Unexpected assistant service"
+    watch = next(s for s in services if attr(s, "name") == PREFIX + "BuddyCalendarAlarmWatchJob")
+    assert attr(watch, "exported") == "true" and attr(watch, "permission") == "android.permission.BIND_JOB_SERVICE"
+    assert not watch.findall("./intent-filter") and not attr(watch, "foregroundServiceType")
+    assert attr(watch, "directBootAware") != "true", "Calendar watch must use credential-protected storage"
     voice = next(s for s in services if attr(s, "name") == PREFIX + "BuddyVoiceInteractionService")
     session = next(s for s in services if attr(s, "name") == PREFIX + "BuddyVoiceInteractionSessionService")
     for service in (voice, session):
@@ -68,7 +72,8 @@ def check(root, variant):
     assert any(attr(a, "name") == "android.service.quicksettings.action.QS_TILE" for a in tile.findall("./intent-filter/action"))
     permissions = {attr(p, "name") for p in manifest.findall("uses-permission")}
     assert {"android.permission.SCHEDULE_EXACT_ALARM", "android.permission.POST_NOTIFICATIONS",
-            "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.RECEIVE_BOOT_COMPLETED"} <= permissions
+            "android.permission.USE_FULL_SCREEN_INTENT", "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"} <= permissions
     assert "android.permission.USE_EXACT_ALARM" not in permissions, "Exact alarm must require user permission"
     assert {"android.permission.FOREGROUND_SERVICE_MICROPHONE", "android.permission.FOREGROUND_SERVICE",
             "android.permission.RECORD_AUDIO", "android.permission.WAKE_LOCK"} <= permissions

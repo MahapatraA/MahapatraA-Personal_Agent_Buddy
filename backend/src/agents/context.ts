@@ -161,7 +161,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
       const title = kind === 'interview' ? 'Check interview' : 'Check assessment';
       const step = stepReminderDraft('Remind me to ' + title + text.slice(alarmReference[0].length), undefined, now);
       if (step?.kind === 'collect') return { plan: clarify(step.reply), reminderDraft: step.draft, sourceBinding: result.bindingId };
-      if (step?.kind === 'ready') return { plan: single({kind:'reminder', request:text, sourceBinding: result.bindingId, deviceAlarm: {title: step.title, when: step.when, dayEnteredAt: step.dayEnteredAt}}) };
+      if (step?.kind === 'ready') return { plan: single({kind:'reminder', request:text, sourceBinding: result.bindingId, deviceAlarm: {title: step.title, when: step.when, dayEnteredAt: step.dayEnteredAt,...(step.recurrenceDays?{recurrenceDays:step.recurrenceDays}:{})}}) };
       return { plan: clarify('Give an explicit future alarm time, for example “Remind me about that interview in 20 minutes”. Nothing was scheduled.') };
     }
     const reference = /^(?:schedule|add|create|book) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
@@ -200,7 +200,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     const reminderBinding = reminderDraft && !/^(?:remind me|(?:set|create|schedule) (?:an? )?(?:buddy |device |ringing )?(?:alarm|reminder))\b/i.test(text) ? sourceBinding : undefined;
     if (candidate?.kind === 'collect') return { plan: clarify(candidate.reply), reminderDraft: candidate.draft, ...(reminderBinding ? { sourceBinding: reminderBinding } : {}) };
     if (candidate?.kind === 'cancel') return { plan: clarify(candidate.reply) };
-    if (candidate?.kind === 'ready') return { plan: single({ kind: 'reminder', request: text, ...(reminderBinding ? { sourceBinding: reminderBinding } : {}), deviceAlarm: { title: candidate.title, when: candidate.when, dayEnteredAt: candidate.dayEnteredAt } }) };
+    if (candidate?.kind === 'ready') return { plan: single({ kind: 'reminder', request: text, ...(reminderBinding ? { sourceBinding: reminderBinding } : {}), deviceAlarm: { title: candidate.title, when: candidate.when, dayEnteredAt: candidate.dayEnteredAt, ...(candidate.recurrenceDays?{recurrenceDays:candidate.recurrenceDays}:{}) } }) };
   }
   if (/^(?:(?:i want to )?(?:schedule|create|add|book|arrange|set up)|i (?:have|want to))\b/i.test(text)) sourceBinding = undefined;
   const separateTasks = direct.kind === 'batch' || (direct.kind === 'clarify' && direct.content.startsWith('Please make those requests separately.'));

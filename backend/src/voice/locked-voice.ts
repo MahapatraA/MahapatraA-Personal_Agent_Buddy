@@ -6,6 +6,7 @@ import { isActiveSession } from '../services/session.service';
 import type { Transaction } from '../db/client';
 import { hasActiveRefreshFamily } from '../repositories/refresh-token.repository';
 import { draftDayStillCurrent, orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
+import { nextRecurringTime, recurringClock, recurringDescription, type RecurringRule } from '../agents/recurring-alarm';
 import { stepReminderDraft, resolveReminderTime, type ReminderDraft } from '../agents/reminder-draft';
 import { CalendarService } from '../integrations/calendar/service';
 import { WebSearchService } from '../integrations/web-search/service';
@@ -32,7 +33,7 @@ export function validVoiceLease(options: VoiceLeaseOptions): boolean {
 }
 interface Lease {
   privateTimer?: ReturnType<typeof setTimeout>; privateAuth?: PrivateVoiceAuthorization; privateContext: PrivateReadContext; privateTurns: number;
-  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
+  owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number; recurrence?:RecurringRule }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
 /** Explicit account reads must not be interpreted as draft fragments or sent
@@ -210,7 +211,7 @@ export class LockedVoiceService {
       lease.draft = undefined;
       // Every new utterance invalidates the previous preview, except its exact confirmation.
       lease.pending = undefined;
-      if (privateReadRequest(question)) {
+      if (privateReadRequest(question) || /^(?:(?:hey )?buddy[,: ]+)?(?:change|cancel|delete|remove|reschedule)\b.{0,100}\b(?:alarm|reminder)s?\b/i.test(question) && !/^(?:cancel(?: the)? (?:alarm|reminder))$/i.test(question.trim()) ) {
         lease.history = [];
         return { reply: unlockReply, requiresUnlock: true };
       }
@@ -239,7 +240,7 @@ export class LockedVoiceService {
           return { reply: 'No active alarm confirmation. Ask me to set the alarm again.' };
         lease.reminderAttempts++;
         await check();
-        return { reply: 'Alarm confirmed.', standaloneAlarm: { id: pendingReminder.id, title: pendingReminder.title, at: pendingReminder.at } };
+        return { reply: 'Alarm confirmed.', standaloneAlarm: { id: pendingReminder.id, title: pendingReminder.title, at: pendingReminder.at,...(pendingReminder.recurrence?{recurrence:pendingReminder.recurrence}:{}) } };
       }
       if (pendingReminder && eventCancellation(question)) return { reply: 'Alarm cancelled. Nothing was scheduled.' };
       const activeReminder = previousReminder && previousReminder.expires > this.now() ? previousReminder : undefined;
@@ -252,11 +253,14 @@ export class LockedVoiceService {
           lease.reminderDraft = { fields: reminder.draft, expires: Math.min(activeReminder?.expires ?? this.now() + 120_000, lease.expires) };
           return { reply: reminder.reply };
         }
-        const at = resolveReminderTime(reminder.when, new Date(this.now()), lease.tools.timezone, reminder.dayEnteredAt);
+        if(reminder.recurrenceDays && !lease.tools.recurringAlarms)return {reply:unlockReply,requiresUnlock:true};
+        const clock=reminder.recurrenceDays?recurringClock(reminder.when):null;
+        const recurrence=clock&&reminder.recurrenceDays?{zone:lease.tools.timezone,time:clock,days:reminder.recurrenceDays}:undefined;
+        const at=reminder.recurrenceDays?(recurrence?nextRecurringTime(recurrence,new Date(this.now()+5000))?.toISOString():null):resolveReminderTime(reminder.when,new Date(this.now()),lease.tools.timezone,reminder.dayEnteredAt);
         if (!at) return { reply: 'Choose an exact future alarm time within 30 days. Nothing was scheduled.' };
-        lease.pendingReminder = { id: randomUUID(), title: reminder.title, at: Date.parse(at), expires: Math.min(this.now() + 90_000, lease.expires) };
+        lease.pendingReminder = { id: randomUUID(), title: reminder.title, at: Date.parse(at), ...(recurrence?{recurrence}:{}), expires: Math.min(this.now() + 90_000, lease.expires) };
         const time = new Intl.DateTimeFormat('en-GB', { timeZone: lease.tools.timezone, dateStyle: 'full', timeStyle: 'short' }).format(new Date(at));
-        return { reply: 'Set alarm for ' + reminder.title + ' on ' + time + ' in ' + lease.tools.timezone + '? Say confirm alarm or cancel alarm.', reminderConfirmationRequired: true };
+        return { reply: 'Set alarm for ' + reminder.title + ' on ' + time + ' in ' + lease.tools.timezone + (recurrence?', repeating '+recurringDescription(recurrence):'') + '? Say confirm alarm or cancel alarm.', reminderConfirmationRequired: true };
       }
       if (previousReminder && !activeReminder && /^(?:in |at |today|tomorrow|[0-9]|am$|pm$)/i.test(question.trim()))
         return { reply: 'The alarm draft expired. Please repeat the alarm request. Nothing was scheduled.' };

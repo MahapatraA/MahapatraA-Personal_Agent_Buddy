@@ -68,4 +68,17 @@ class EventAlarmPolicyTest {
     assertFalse(matchingCalendarAlarm("binding","binding",1000,1000,800,500,false))
     assertFalse(matchingCalendarAlarm("binding","binding",1000,1000,500,500,true))
   }
+
+  @Test fun recurringEditRejectsStaleOccurrenceAndNonRecurringAlarm() {
+    assertTrue(matchingRecurringAlarm("id","id",1000,1000,500,500,true,true))
+    assertFalse(matchingRecurringAlarm("new","id",1000,1000,500,500,true,true))
+    assertFalse(matchingRecurringAlarm("id","id",1000,1000,800,500,true,true))
+    assertFalse(matchingRecurringAlarm("id","id",1000,1000,500,500,true,false))
+    assertFalse(matchingRecurringAlarm("id","id",1000,1000,500,500,false,true))
+  }
+  @Test fun backgroundWatchRejectsOtherConnectionOrEvent() {
+    assertTrue(matchingWatchScope("binding","binding","e1",setOf("e1","e2")))
+    assertFalse(matchingWatchScope("binding","new","e1",setOf("e1","e2")))
+    assertFalse(matchingWatchScope("binding","binding","e3",setOf("e1","e2")))
+  }
 }

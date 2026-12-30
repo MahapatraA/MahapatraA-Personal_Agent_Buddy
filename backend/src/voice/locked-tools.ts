@@ -1,12 +1,13 @@
+import type { RecurringRule } from '../agents/recurring-alarm';
 import { randomUUID } from 'node:crypto';
 import { validTimezone } from '../briefings/schedule';
 import { calendarDayPattern } from '../integrations/calendar/date-time';
 import { normalizeEventSpeech } from '../integrations/calendar/event-speech';
 import { normalizeEventRequest, parseEventRequest, type EventInput } from '../integrations/calendar/event';
 
-export interface LockedTools { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }
+export interface LockedTools { web: boolean; calendar: boolean; reminders?: boolean; recurringAlarms?: boolean; timezone: string }
 export const noLockedTools: LockedTools = { web: false, calendar: false, timezone: 'UTC' };
-export const validLockedTools = (tools: LockedTools) => validTimezone(tools.timezone);
+export const validLockedTools = (tools: LockedTools) => validTimezone(tools.timezone) && (!tools.recurringAlarms || tools.reminders === true);
 export const cleanCommand = (text: string) => text.trim().replace(/^(?:hey[ ,]+)?buddy[,: ]+/i, '').replace(/[.!?]+$/, '').trim();
 export const eventConfirmation = (text: string) => /^(?:confirm(?: the)? event|yes confirm(?: the)? event)$/i.test(cleanCommand(text));
 export const eventCancellation = (text: string) => /^(?:cancel(?: the)? event|no|cancel|do not create(?: the)? event)$/i.test(cleanCommand(text));
@@ -33,4 +34,4 @@ export function eventPreview(event: EventInput): string {
     ' minutes, with a Calendar reminder and Buddy alarm ' + event.reminderMinutes + ' minutes before, at ' + fmt.format(new Date(Date.parse(event.start) - event.reminderMinutes * 60000)) + '? Say confirm event, or cancel event.';
 }
 export const reminderConfirmation = (text: string) => /^(?:confirm(?: the)? (?:alarm|reminder))$/i.test(cleanCommand(text));
-export interface LockedReply { reply: string; requiresUnlock?: true; confirmationRequired?: true; reminderConfirmationRequired?: true; standaloneAlarm?: { id: string; title: string; at: number }; alarm?: { eventId: string; start: number; at: number } }
+export interface LockedReply { reply: string; requiresUnlock?: true; confirmationRequired?: true; reminderConfirmationRequired?: true; standaloneAlarm?: { id: string; title: string; at: number; recurrence?:RecurringRule }; alarm?: { eventId: string; start: number; at: number } }

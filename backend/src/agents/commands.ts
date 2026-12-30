@@ -1,4 +1,5 @@
 import { BriefingService } from '../briefings/service';
+import { nextRecurringTime, recurringDescription, recurringClock } from './recurring-alarm';
 import { resolveReminderTime } from './reminder-draft';
 import { continuation, gmailResultContext, freshGmailContext, type GmailResultContext, type ToolResultContext, type CalendarResultContext } from './tool-context';
 import { historyWindow, type GmailHistory } from '../integrations/gmail-digest/history';
@@ -25,7 +26,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow' | 'yesterday'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number; recurrenceDays?:number[] } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow' | 'yesterday'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -162,13 +163,15 @@ export class CommandRouter {
               return 'The original Calendar connection changed. No alarm was scheduled.';
             const zone = await commandZone();
             if (command.deviceAlarm) {
-              const { title, when, dayEnteredAt } = command.deviceAlarm;
-              const scheduledAt = resolveReminderTime(when, now(), zone, dayEnteredAt);
+              const { title, when, dayEnteredAt, recurrenceDays } = command.deviceAlarm;
+              const clock=recurrenceDays?recurringClock(when):null;
+              const recurrence=recurrenceDays && clock?{zone,time:clock,days:recurrenceDays}:undefined;
+              const scheduledAt = recurrenceDays ? (recurrence?nextRecurringTime(recurrence,new Date(+now()+5000))?.toISOString():null) : resolveReminderTime(when, now(), zone, dayEnteredAt);
               if (!scheduledAt) return 'Choose an unambiguous future alarm time within 30 days (at least 5 seconds away). Time zone: ' + zone + '. Nothing was scheduled.';
               signal.throwIfAborted();
-              if(command.sourceBinding||command.calendarSourceBinding)await this.dependencies.approvals.propose(userId,run.id,'device-reminder','schedule_reminder',{scheduledAt,deviceAlarm:{title}},undefined,{gmail:command.sourceBinding,calendar:command.calendarSourceBinding,...(command.sourceRevision?{revision:command.sourceRevision}:{})});
-              else await this.dependencies.approvals.propose(userId, run.id, 'device-reminder', 'schedule_reminder', { scheduledAt, deviceAlarm: { title } });
-              return 'Buddy alarm proposal: ' + title + ' — ' + proposalTime(scheduledAt, zone) + ' (' + zone + '). Review and approve on your Android phone to register a local ringing alarm. No alarm was scheduled yet.';
+              if(command.sourceBinding||command.calendarSourceBinding)await this.dependencies.approvals.propose(userId,run.id,'device-reminder','schedule_reminder',{scheduledAt,deviceAlarm:{title,...(recurrence?{recurrence}:{})}},undefined,{gmail:command.sourceBinding,calendar:command.calendarSourceBinding,...(command.sourceRevision?{revision:command.sourceRevision}:{})});
+              else await this.dependencies.approvals.propose(userId, run.id, 'device-reminder', 'schedule_reminder', { scheduledAt, deviceAlarm: {title,...(recurrence?{recurrence}:{})} });
+              return 'Buddy alarm proposal: ' + title + ' — ' + proposalTime(scheduledAt, zone) + ' (' + zone + ')' + (recurrence?' — repeats '+recurringDescription(recurrence):'') + '. Review and approve on your Android phone to register a local ringing alarm. No alarm was scheduled yet.';
             }
             if (!this.dependencies.jobsEnabled()) return 'Background scheduling is unavailable. No reminder was scheduled.';
             const scheduledAt = parseReminderRequest(command.request, now(), zone);

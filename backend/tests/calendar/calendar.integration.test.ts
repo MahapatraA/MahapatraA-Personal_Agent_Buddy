@@ -1,3 +1,8 @@
+import express from 'express';
+import request from 'supertest';
+import { createCalendarRouter } from '../../src/routes/calendar.routes';
+import { errorHandler } from '../../src/middleware/error.middleware';
+import { register, logout } from '../../src/services/auth.service';
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -35,6 +40,25 @@ async function connect(service: CalendarService, userId: string) {
 describe('Calendar OAuth and briefing persistence', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('issues scoped background read grants only with consent, fences account and session revocation',async()=>{
+    const session=await register({email:randomUUID()+'@example.org',password:'test-password-123'});
+    const a=session.user.id;ids.push(a);
+    const {service,alarmState}=setup();await connect(service,a);
+    const connectionId=(await service.listBound(a,before,to)).connectionId;
+    const app=express();app.use(express.json());app.use('/calendar',createCalendarRouter(service));app.use(errorHandler);
+    const header='Bearer '+session.accessToken, input={connectionId,eventIds:['e1']};
+    const grant=(body:object)=>request(app).post('/calendar/events/alarm-watch/grant').set('Authorization',header).send(body);
+    expect((await grant(input)).status).toBe(400);
+    expect((await grant({...input,connectionId:randomUUID(),consent:true})).status).toBe(401);
+    const issued=await grant({...input,consent:true});expect(issued.status).toBe(200);
+    const check=(body:object)=>request(app).post('/calendar/events/alarm-watch/check').set('Authorization','Bearer '+issued.body.token).send(body);
+    expect((await check({...input,eventIds:['different']})).status).toBe(401);
+    expect(alarmState).not.toHaveBeenCalled();
+    expect((await check(input)).body).toEqual({connectionId,status:'available',items:[{id:'e1',state:'cancelled'}]});
+    await logout({refreshToken:session.refreshToken});
+    expect((await check(input)).status).toBe(401);
+    expect(alarmState).toHaveBeenCalledOnce();
+  });
   it('binds alarm lookups to the original owner connection and fences provider revocation and reconnect',async()=>{
     const a=await account(),b=await account(),{service,refresh,alarmState}=setup();
     await connect(service,a);await connect(service,b);

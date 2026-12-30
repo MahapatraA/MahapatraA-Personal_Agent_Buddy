@@ -46,3 +46,18 @@ describe('device reminder approval handoff', () => {
     expect(native.addStandalone).not.toHaveBeenCalled();
   });
 });
+
+it('requires upgraded native support and new explicit recurrence consent before passing the exact rule',async()=>{
+  vi.resetAllMocks();
+  const recurrence={zone:'UTC',time:'01:00',days:[1,3]};
+  const repeating={...item,payload:{kind:'schedule_reminder' as const,scheduledAt:'2031-01-01T01:00:00Z',deviceAlarm:{title:'Interview',recurrence}}};
+  const decide=vi.fn().mockResolvedValue(executed), api={decideApproval:decide} as unknown as BuddyApi;
+  native.status.mockResolvedValue(allowed);
+  await expect(decideWithAlarm(api,'owner',repeating,'approve',false,()=>true)).rejects.toThrow('permissions');
+  expect(decide).not.toHaveBeenCalled();
+  native.status.mockResolvedValue({...allowed,recurringSupported:true});
+  native.addStandalone.mockResolvedValue({});
+  await decideWithAlarm(api,'owner',repeating,'approve',false,()=>true);
+  expect(decide).toHaveBeenCalledExactlyOnceWith(item.id,item.fingerprint,'approve',true,true);
+  expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z',recurrence);
+});
