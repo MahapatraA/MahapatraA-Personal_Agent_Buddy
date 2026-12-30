@@ -123,7 +123,8 @@ describe('R2 briefing action and standalone reminder authorization', () => {
     const second=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true);
     await expect(repo.propose(a.userId,second.run.id,'one','schedule_reminder',payload)).rejects.toThrow('identical action');
     await expect(repo.propose(a.userId,second.run.id,'equivalent','schedule_reminder',{...payload,deviceAlarm:{title:' INTERVIEW! '}})).rejects.toThrow('equivalent action');
-    const pending=await repo.propose(a.userId,second.run.id,'two','schedule_reminder',{...payload,deviceAlarm:{title:'Different event'}});
+    const scoped=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set different briefing alarm',false,true,null,false,true);
+    const pending=await repo.propose(a.userId,scoped.run.id,'two','schedule_reminder',{...payload,deviceAlarm:{title:'Different event'}});
     const other=await account();
     const otherRun=await beginRun(db,other.userId,other.conversationId,randomUUID(),'Set alarm',false,true,null,false,true);
     const otherPending=await repo.propose(other.userId,otherRun.run.id,'one','schedule_reminder',payload);

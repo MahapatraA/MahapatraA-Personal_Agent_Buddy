@@ -21,7 +21,7 @@ describe('device reminder approval handoff', () => {
     const {decide,api}=fixture();
     const result=await decideWithAlarm(api,'owner',item,'approve',false,()=>true);
     expect(decide).toHaveBeenCalledExactlyOnceWith(item.id,item.fingerprint,'approve',true);
-    expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z');
+    expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z',undefined,expect.any(Function));
     expect(result.notice).toContain('registered');
     native.addStandalone.mockRejectedValueOnce(Error('not registered'));
     expect((await decideWithAlarm(api,'owner',item,'approve',false,()=>true)).notice).toContain('not confirmed');
@@ -60,7 +60,7 @@ it('requires upgraded native support and new explicit recurrence consent before 
   native.addStandalone.mockResolvedValue({});
   await decideWithAlarm(api,'owner',repeating,'approve',false,()=>true);
   expect(decide).toHaveBeenCalledExactlyOnceWith(item.id,item.fingerprint,'approve',true,true);
-  expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z',recurrence);
+  expect(native.addStandalone).toHaveBeenCalledExactlyOnceWith('owner',item.id,'Interview','2031-01-01T01:00:00Z',recurrence,expect.any(Function));
 });
 
 it('fences a pending recurring-alarm registration when Actions is revoked or the account changes',async()=>{

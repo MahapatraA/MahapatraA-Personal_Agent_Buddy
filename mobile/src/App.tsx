@@ -15,7 +15,7 @@ import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
 import { deviceTimezone } from './schedule-display';
 import { eventAlarm } from './event-alarm';
-import { parseAlarmMutation, recurringEntries, resolveAlarmReference, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
+import { parseAlarmMutation, recurringEntries, resolveAlarmMutationTarget, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
 import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
@@ -414,7 +414,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       if(mutation){
         if(!(spoken?.conversation?spoken.actions:allowActions)){setError('Enable action proposals before changing device alarms. Nothing changed.');return null;}
         const version=api.consentVersion('actions');
-        const authorized=()=>api.consentVersion('actions')===version && (spoken?.conversation?!!spoken.actions:currentActions.current);
+        const authorized=()=>api.consentSettled('actions') && api.consentVersion('actions')===version && (spoken?.conversation?!!spoken.actions:currentActions.current);
         const current=()=>focused.current && isCurrentOwner() && AppState.currentState==='active' && routeScope.current===id && authorized();
         const display=(value:string)=>{setAlarmNotice(value);setDraft('');return value;};
         if(mutation==='invalid')return display('Specify one repeating alarm and an exact time or weekday rule. Nothing changed.');
@@ -423,9 +423,8 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
           const status=await eventAlarm.status(owner);
           if(!current())return null;
           const inventory=recurringEntries(status.items);
-          const continuingTime=!!context?.selected&&!!context.command.ambiguousHour&&/^(?:am|pm)$/i.test(messageDraft.trim());
-          const matches=resolveAlarmReference(inventory,continuingTime?'it':mutation.reference,context??undefined);
-          if(continuingTime&&(matches.length!==1||JSON.stringify(matches[0])!==context?.selectedSnapshot)){
+          const {matches,stale}=resolveAlarmMutationTarget(inventory,mutation,messageDraft,context??undefined);
+          if(stale){
             recentAlarm.current=null;return display('The selected alarm changed. Select it again. Nothing changed.');
           }
           if(matches.length!==1){

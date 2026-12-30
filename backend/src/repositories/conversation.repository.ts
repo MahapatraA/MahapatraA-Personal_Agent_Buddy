@@ -1,7 +1,7 @@
 import {assertChatConsent,type ChatConsent} from '../services/chat-consent';
 import {createHash} from 'node:crypto';
 import {planBriefingReference,planEventReference,type BriefingReference} from '../briefings/reference';
-import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
+import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull, or } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
 import { freshAuthorized,getFreshContext,planFreshReference,planFreshContinuation } from '../briefings/fresh-context';
 import type { ToolResultContext } from '../agents/tool-context';
@@ -115,7 +115,11 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(conversations.userId, userId), eq(agentRuns.status, 'running'), gt(agentRuns.leaseExpiresAt, now)));
     if (active.n >= MAX_ACTIVE_RUNS) throw new HttpError(429, 'Too many active chat runs.');
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
-      .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand), eq(agentRuns.useMemory,false), lt(messages.sequence, row.nextSequence)))
+      .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand),
+        // Memory-influenced context is available only within a still-current
+        // grant. Ordinary non-memory history remains available across turns.
+        or(eq(agentRuns.useMemory,false),useMemory&&consent?.memory?and(eq(agentRuns.memoryGrant,consent.memory),eq(agentRuns.sessionId,consent.sessionId)):undefined),
+        lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
     // Resolve under the same owner/conversation lock as the sequence and replay
     // checks. Read only user-authored turns and server metadata, not assistant data.

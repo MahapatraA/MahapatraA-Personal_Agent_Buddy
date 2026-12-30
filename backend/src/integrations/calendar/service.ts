@@ -1,7 +1,7 @@
 import { disableBriefingSource, cancelBriefingProposals } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { calendarConnections, calendarOAuthAttempts, calendarActionClaims, users } from '../../db/schema';
+import { calendarConnections, calendarOAuthAttempts, calendarActionClaims, approvals, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { GoogleGrantRevoked } from '../google/oauth-client';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
@@ -171,14 +171,16 @@ export class CalendarService {
       await lockUser(tx,userId);
       await authorization?.check(tx);
       authorization?.signal.throwIfAborted();
+      const [connection]=await tx.select().from(calendarConnections).where(eq(calendarConnections.userId,userId));
+      if(!this.writesEnabled()||!connection?.writeAccess||connection.connectionId!==event.connectionId)throw notConnected();
       const [old]=await tx.select().from(calendarActionClaims).where(and(eq(calendarActionClaims.userId,userId),eq(calendarActionClaims.id,requestId)));
       if(old){
         if(old.exact!==exact)throw new HttpError(409,'Calendar request ID already used with different input.');
         return {claimed:false,result:old.resultId};
       }
       validateEvent(event,new Date());
-      const [connection]=await tx.select().from(calendarConnections).where(eq(calendarConnections.userId,userId));
-      if(!this.writesEnabled()||!connection?.writeAccess||connection.connectionId!==event.connectionId)throw notConnected();
+      const [existingApproval]=await tx.select({id:approvals.id}).from(approvals).where(and(eq(approvals.userId,userId),eq(approvals.id,requestId)));
+      if(existingApproval)throw new HttpError(409,'Calendar request ID belongs to an approval.');
       if(await equivalentApproval(tx,userId,action,false)||await equivalentCalendarClaim(tx,userId,action))throw new HttpError(409,'An equivalent Calendar action already exists; check Calendar.');
       await tx.insert(calendarActionClaims).values({userId,id:requestId,identity,exact,eventEnd:new Date(event.end)});
       return {claimed:true,result:null};

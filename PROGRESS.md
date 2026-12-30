@@ -10,7 +10,7 @@ Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCE
 - Baseline: 98 total; 50 FULFILLED, 37 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED.
 - Status changes: none. Owner-approved feasible deferrals: none. New feature requirements: none.
 - Inventory recovery complete: F20_BASELINE.md (98 rows, exact wording, baseline evidence) and F20_CURRENT.md (current register). Unknown historical wording remains explicit.
-- Existing RELEASE_ACCEPTANCE.md retained unchanged; its historical statuses are not the latest independent audit.
+- Historical RELEASE_ACCEPTANCE.md evidence is preserved; P1 corrections are appended and independent audit statuses govern.
 
 ## Phase status
 P1: implementation in progress / verification pending. P2–P9: pending. No phase is complete.
@@ -33,9 +33,11 @@ Audit section 05 explicitly maps the findings below; complete original wording a
 
 - Recovered 98/98 checklist rows exactly; the original counts are unchanged pending connected verification. No new criteria added to the denominator.
 - R1: versioned origin-bound refresh envelope implemented; legacy/foreign restore fails closed without sending credentials. Existing rotation/logout fences retained.
-- R2: current generation captured in actual Approvals and briefing review paths; per-turn spoken alarm preview survives its authorized dialog without requiring a persistent global opt-in; revocation aborts stale requests and cancels pending server proposals; explicit manual tools remain separately authorized. Additional native bridge queue and device verification remain.
-- R3: session-scoped revocation tombstones, model cancellation and rechecks, Memory lease revocation on device and server, refusal of stale private responses. Previous memory-bearing turns excluded from implicit model history; explicit user-visible chat retention unchanged. No provider data already sent can be recalled. Cross-phase F10.3/R6 remains partial.
+- R2: current generation captured in actual Approvals and briefing review paths; per-turn spoken alarm preview survives its authorized dialog without requiring a persistent global opt-in; revocation aborts stale requests and cancels pending server proposals; explicit manual tools remain separately authorized. Added current-state check after the native status wait and before bridge dispatch; already initiated native operations cannot be retroactively undone. Physical verification remains.
+- R3: session-scoped revocation tombstones, model cancellation and rechecks, Memory lease revocation on device and server, refusal of stale private responses. Previous memory-bearing turns excluded from implicit model history unless the same still-current grant authorizes them; explicit user-visible chat retention unchanged. No provider data already sent can be recalled. Cross-phase F10.3/R6 remains partial.
 - R4: versioned request identity includes timezone, reference/pagination, consent, and authenticated session. Legacy ordinary replay with unknown timezone fails closed; old scoped hashes remain usable if exact. Await database verification.
 - R5: owner-serialized indexed approval identity, legacy witnesses, durable direct Calendar claims, no arbitrary 500-row denial, native equivalent standalone registration guard. Retained evidence only; old erased fingerprints without a witness cannot establish equivalence. Actual Calendar/Alarm provider delivery is F21.
 - Four CI workflows must be verified on the PR head and any implementation-related failure corrected; no merge. CI links and final SHA go in PR verification comment to avoid a self-referential SHA or invalidating the tested head.
-- Resume: inspect PR checks and regressions, fix any failure; verify consent withdrawal during native bridge dispatch and recurring reference selection with connected tests, then reconsider partial statuses. Do not start P2 until owner authorizes it after P1 exit.
+- Resume: inspect PR checks and regressions, fix any failure; verify the new native-wrapper status-wait withdrawal and recurring-reference tests, plus exact-head integration and native checks, then reconsider partial statuses. Do not start P2 until owner authorizes it after P1 exit.
+
+- PR #99 opened, first head b424eda1e0631afdf6766fcc4355a436ac801eb1. Initial backend CI: 563 unit passed, 126/127 integration passed: scoped-cancellation fixture incorrectly created an ordinary run for the pending alarm; keep the ordinary duplicate rejection and create a scoped distinct pending run for the cancellation assertion. Mobile/deployment passed. Subsequent local mobile: 289/289 tests and typecheck passed; backend typecheck/build/migration metadata passed. Exact-head rerun required.

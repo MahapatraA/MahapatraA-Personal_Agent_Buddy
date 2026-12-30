@@ -69,3 +69,12 @@ export function resolveAlarmReference(items:RecurringEntry[],reference:string,co
 export function describeRecurring(item:RecurringEntry,rule=item.recurrence){
   return item.label+' — '+rule.days.map(d=>names[d-1]).join(', ')+' at '+rule.time+' ('+rule.zone+')';
 }
+
+
+// A time-only clarification must use the selected immutable alarm, not its
+// old ordinal in a reordered inventory or a new alarm with the same label.
+export function resolveAlarmMutationTarget(items:RecurringEntry[],mutation:AlarmMutation,utterance:string,context?:{selected?:string;choices?:string[];selectedSnapshot?:string;command:AlarmMutation}){
+  const timeContinuation=!!context?.selected&&!!context.command.ambiguousHour&&/^(?:am|pm)$/i.test(utterance.trim());
+  const matches=resolveAlarmReference(items,timeContinuation?'it':mutation.reference,context);
+  return {matches,stale:timeContinuation&&(matches.length!==1||JSON.stringify(matches[0])!==context?.selectedSnapshot)};
+}

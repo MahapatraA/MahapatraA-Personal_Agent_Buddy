@@ -178,6 +178,8 @@ export class BuddyApi {
   private logoutFlight: Promise<boolean> | null = null;
   private epoch = 0;
   private consent = { actions: { version:0, grant:'', abort:new AbortController() }, memory: { version:0, grant:'', abort:new AbortController() } };
+  private revoking=new Map<ConsentScope,Promise<void>>();
+  consentSettled(scope:ConsentScope){return !this.revoking.has(scope);}
   consentVersion(scope:ConsentScope) { return this.consent[scope].version; }
   private consentGrant(scope:ConsentScope) {
     const current=this.consent[scope];
@@ -185,20 +187,25 @@ export class BuddyApi {
     return current.grant;
   }
   async revokeConsent(scope:ConsentScope) {
+    const pending=this.revoking.get(scope);
+    if(pending)return pending;
     const old=this.consent[scope], grant=old.grant||this.newGrant();
     old.abort.abort();
     this.consent[scope]={version:old.version+1,grant:'',abort:new AbortController()};
     // Device-side withdrawal is effective before any awaited network operation.
     if(!this.access||this.closing)return;
-    try {
-      const response=await this.authorized('/api/chat/consent/revoke','POST',{scope,grant});
-      if(!response.ok)throw statusError(response.status);
-    } catch(error) {
-      // If the server may not have recorded withdrawal, do not retain a
-      // refresh session that could re-open the old approval or private lease.
-      await this.invalidatePreferenceSession().catch(()=>undefined);
-      throw error;
-    }
+    const withdrawal=(async()=>{
+      try {
+        const response=await this.authorized('/api/chat/consent/revoke','POST',{scope,grant});
+        if(!response.ok)throw statusError(response.status);
+      } catch(error) {
+        // A fresh grant must not race confirmation of revocation on the server.
+        await this.invalidatePreferenceSession().catch(()=>undefined);
+        throw error;
+      }
+    })();
+    this.revoking.set(scope,withdrawal);
+    try{await withdrawal;}finally{if(this.revoking.get(scope)===withdrawal)this.revoking.delete(scope);}
   }
   constructor(private readonly base: string, private readonly store: TokenStore,
     private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch,
@@ -362,8 +369,15 @@ export class BuddyApi {
   }
   async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; recurringAlarms?:boolean; timezone: string }, privateReads?: { publicKey: string; scopes: PrivateVoiceScope[] }) {
     if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
+    const memory=privateReads?.scopes.includes('memory'),actions=privateReads?.scopes.includes('alarm_edit')||tools?.calendar||tools?.reminders;
+    if(memory&&!this.consentSettled('memory')||actions&&!this.consentSettled('actions'))throw new ApiError(409,'Wait for consent withdrawal to finish.');
+    const memoryVersion=this.consentVersion('memory'),actionsVersion=this.consentVersion('actions');
     const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(minutes * 60) }),
       '/api/locked-voice/lease', 'POST', tools ? { consent: true, minutes, chargingOnly, autoRearm, tools, ...(privateReads ? { privateReads } : {}) } : autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });
+    if(memory&&memoryVersion!==this.consentVersion('memory')||actions&&actionsVersion!==this.consentVersion('actions')){
+      void this.revokeLockedVoice(lease.token);
+      throw new ApiError(409,'Voice consent changed while arming.');
+    }
     return { origin: this.base, token: lease.token };
   }
   async revokeLockedVoice(token: string) {
@@ -385,6 +399,7 @@ export class BuddyApi {
   }
   listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
   decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject', deviceAlarmConsent = false, recurringAlarmConsent=false) {
+    if(decision==='approve'&&!this.consentSettled('actions'))return Promise.reject(new ApiError(409,'Wait for action consent withdrawal to finish.'));
     return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}),...(recurringAlarmConsent?{recurringAlarmConsent:true}:{}) }, 30000, decision==='approve'?this.consent.actions.abort.signal:undefined);
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
@@ -544,6 +559,7 @@ export class BuddyApi {
     })).max(50) }), '/api/jobs');
   }
   async chat(input: ChatInput): Promise<ChatResult> {
+    if(input.allowActions&&!this.consentSettled('actions')||input.useMemory&&!this.consentSettled('memory'))throw new ApiError(409,'Wait for consent withdrawal to finish before starting a new turn.');
     const grants={...(input.allowActions?{actions:this.consentGrant('actions')}:{}),...(input.useMemory?{memory:this.consentGrant('memory')}: {})};
     const signals=[...(input.allowActions?[this.consent.actions.abort.signal]:[]),...(input.useMemory?[this.consent.memory.abort.signal]:[])];
     // A revoked turn must not transparently retry after token rotation.

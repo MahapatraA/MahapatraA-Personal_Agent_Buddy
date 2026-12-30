@@ -43,14 +43,14 @@ export async function decideWithAlarm(api: BuddyApi, owner: string, item: Approv
   if (standalone) {
     if (!current() || result.resultId !== item.id) return { result, notice: 'Alarm authorization recorded, but device registration was not confirmed. Check Calendar & alarms; request a new alarm if needed.' };
     try {
-      await eventAlarm.addStandalone(owner, item.id, payload.deviceAlarm.title, payload.scheduledAt,...(payload.deviceAlarm.recurrence?[payload.deviceAlarm.recurrence]:[]));
+      await eventAlarm.addStandalone(owner, item.id, payload.deviceAlarm.title, payload.scheduledAt,payload.deviceAlarm.recurrence,current);
       return { result, notice: 'Buddy alarm registered on this phone.' };
     } catch { return { result, notice: 'Alarm authorization recorded, but device registration was not confirmed. Check Calendar & alarms; request a new alarm if needed.' }; }
   }
   if (withCalendarAlarm && payload.kind === 'calendar_create') {
     if (!current() || !result.resultId) return { result, notice: 'Calendar created; Buddy alarm registration not confirmed. Check Calendar & alarms.' };
     try {
-      await eventAlarm.add(owner, result.resultId.replace(/-/g, ''), payload.start, payload.reminderMinutes);
+      await eventAlarm.add(owner, result.resultId.replace(/-/g, ''), payload.start, payload.reminderMinutes,undefined,current);
       return { result, notice: 'Calendar event created and Buddy alarm scheduled on this phone.' };
     } catch { return { result, notice: 'Calendar event created, but Buddy alarm not confirmed. Check Calendar & alarms.' }; }
   }

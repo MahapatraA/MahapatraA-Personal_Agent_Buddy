@@ -634,3 +634,20 @@ describe('origin-bound restore and consent withdrawal',()=>{
     expect(f.fetcher.mock.calls.filter(([url])=>String(url).endsWith('/refresh'))).toHaveLength(0);
   });
 });
+
+it('does not allow a fresh scoped turn to race a pending server withdrawal',async()=>{
+  let finish!:(res:Response)=>void;
+  const response=new Promise<Response>(resolve=>{finish=resolve;});
+  const f=fixture((path)=>{
+    if(path.endsWith('/login'))return json({user,...pair(1)});
+    if(path.endsWith('/consent/revoke'))return response;
+    if(path.endsWith('/chat'))return json({run:{id:requestId,status:'completed',errorCode:null},message:null,replayed:false});
+    throw Error('unexpected path');
+  });
+  await f.api.signIn(user.email,'password');
+  const withdrawal=f.api.revokeConsent('actions');
+  await expect(f.api.chat({conversationId,requestId,message:'Schedule',allowActions:true})).rejects.toThrow('Wait for consent');
+  expect(f.fetcher.mock.calls.filter(([url])=>String(url).endsWith('/chat'))).toHaveLength(0);
+  finish(new Response(null,{status:204}));await withdrawal;
+  expect((await f.api.chat({conversationId,requestId,message:'Schedule',allowActions:true})).run.status).toBe('completed');
+});

@@ -99,7 +99,7 @@ class BuddyAssistantModule : Module() {
       appContext.currentActivity?.let { AssistantEntry.consumeMode(it, owner) } ?: "none"
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("revokePrivateAlarmEdits") { owner: String ->
-      if (HandsFreeWake.session?.let { it.owner==owner && it.publicVoice?.let { grant -> grant.privateKey?.scopes?.contains(PrivateAlarmEditPolicy.SCOPE)==true || grant.scopes and 10 != 0 }==true } == true)
+      if (HandsFreeWake.session?.let { it.owner==owner && it.publicVoice?.let { grant -> grant.privateKey?.scopes?.contains(PrivateAlarmEditPolicy.SCOPE)==true || (grant.scopes and 10) != 0 }==true } == true)
         HandsFreeWake.stop(requireNotNull(appContext.reactContext), "Recurring alarm action consent revoked.")
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("revokePrivateMemory") { owner: String ->
