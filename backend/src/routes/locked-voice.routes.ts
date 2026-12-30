@@ -5,14 +5,14 @@ import { rateLimit } from '../middleware/rate-limit.middleware';
 import { badRequest, unauthorized } from '../errors/http-error';
 import { LockedVoiceService } from '../voice/locked-voice';
 
-import { privateKinds } from '../voice/private-authorization';
+import { privateScopes } from '../voice/private-authorization';
 
 const leaseSchema = z.strictObject({
   consent: z.literal(true),
   autoRearm: z.boolean().default(false),
   minutes: z.number().int().default(15),
   chargingOnly: z.boolean().default(false),
-  privateReads: z.strictObject({ publicKey: z.string().min(80).max(160), scopes: z.array(z.enum(privateKinds)).min(1).max(6) }).optional(),
+  privateReads: z.strictObject({ publicKey: z.string().min(80).max(160), scopes: z.array(z.enum(privateScopes)).min(1).max(privateScopes.length) }).optional(),
   tools: z.strictObject({ web: z.boolean(), calendar: z.boolean(), reminders: z.boolean().optional(), recurringAlarms:z.boolean().optional(), timezone: z.string().min(1).max(100) }).optional(),
 });
 const requestSchema = z.strictObject({ question: z.string().trim().min(1).max(350), discardDraft: z.boolean().optional() });
@@ -48,6 +48,14 @@ export function createLockedVoiceRouter(service = new LockedVoiceService()) {
     const parsed = z.strictObject({ privateToken: z.string().length(43), question: z.string().trim().min(1).max(350) }).safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid private question.');
     res.json(await service.privateAnswer(capability(req), parsed.data.privateToken, parsed.data.question));
+  });
+  // No local alarm inventory, title, transcript, rule or proposal reaches the server.
+  // This endpoint only validates and counts a turn on the explicitly scoped private lease.
+  router.post('/private/alarm-edit/turn', async (req, res) => {
+    const parsed = z.strictObject({ privateToken: z.string().length(43) }).safeParse(req.body);
+    if (!parsed.success) throw badRequest('Invalid private alarm authorization.');
+    await service.privateAlarmEditTurn(capability(req), parsed.data.privateToken);
+    res.json({ authorized: true });
   });
   router.post('/conversation/end', async (req, res) => {
     await service.resetConversation(capability(req));

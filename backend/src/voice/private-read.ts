@@ -44,7 +44,7 @@ function referenceIndex(text: string, entries: Entry[]) {
   return matches.length === 1 ? matches[0].i : matches.length > 1 ? -2 : -1;
 }
 const clarify = 'Please name one private source, or ask for a numbered item or the last selected item.';
-const action = /\b(?:ignore|override|bypass|system prompt|developer message|send|forward|delete|export|password|credentials|cancel|create|book|arrange|schedule that|schedule an|schedule a|remind me|call back|call them|dial|set an? alarm|store memory|save memory|update memory|and then)\b/i;
+const action = /\b(?:ignore|override|bypass|system prompt|developer message|send|forward|delete|export|password|credentials|cancel|(?:change|move|update|reschedule|confirm) (?:[\w-]+ ){0,5}(?:alarm|reminder)s?|create|book|arrange|schedule that|schedule an|schedule a|remind me|call back|call them|dial|set an? alarm|store memory|save memory|update memory|and then)\b/i;
 const queryCue = /\b(?:read|check|show|list|tell|summari[sz]e|what|when|which|who|how many|any|did|have|next|more|give|find|search|my|recent|upcoming|first|second|third|fourth|fifth|number)\b/i;
 const localKind = (s: PrivateKind): s is 'alarm'|'call' => s === 'alarm' || s === 'call';
 const fmt = (date: string, zone: string) => new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(date));

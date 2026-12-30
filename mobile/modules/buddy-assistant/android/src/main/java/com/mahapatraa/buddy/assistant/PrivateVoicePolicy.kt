@@ -4,7 +4,7 @@ package com.mahapatraa.buddy.assistant
 internal object PrivateVoicePolicy {
   const val MAX_TURNS = 8
   val sources = setOf("email", "event", "reminder", "memory", "alarm", "call")
-  fun validScopes(scopes: List<String>) = scopes.isNotEmpty() && scopes.size == scopes.distinct().size && sources.containsAll(scopes)
+  fun validScopes(scopes: List<String>) = scopes.isNotEmpty() && scopes.size == scopes.distinct().size && (sources + PrivateAlarmEditPolicy.SCOPE).containsAll(scopes)
   fun token(value: String) = value.matches(Regex("[A-Za-z0-9_-]{43}"))
   fun deadline(start: Long, now: Long, seconds: Int, max: Int): Long? =
     if (start >= 0 && now >= start && seconds in 1..max && start + seconds * 1000L > now) start + seconds * 1000L else null

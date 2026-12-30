@@ -36,7 +36,7 @@ const posting = (id: number) => ({ id, internal_job_id: id, title: 'Backend Engi
 export async function createHarness() {
   const emails: string[] = [];
   const wire = { chat: [] as Array<{ messages: Array<{ role: string; content: string }>; tools?: Array<{ function: { name: string } }> }>,
-    emailCalls: 0, pushes: [] as unknown[], providerRequests: [] as string[], boardIds: [1], reminderAt: '' };
+    emailCalls: 0, pushes: [] as unknown[], providerRequests: [] as string[], boardIds: [1], reminderAt: '', alarmState: 'timed' as 'timed' | 'cancelled' | 'unavailable' };
   const providerFetch = vi.fn<typeof fetch>(async (input, init) => {
     const url = urlOf(input), method = init?.method ?? 'GET';
     wire.providerRequests.push(method + ' ' + url.origin + url.pathname);
@@ -73,6 +73,11 @@ export async function createHarness() {
     }
     if (url.hostname === 'www.googleapis.com' && url.pathname === '/calendar/v3/calendars/primary/events' && method === 'GET') {
       return json({ items: [event] });
+    }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/calendar/v3/calendars/primary/events/' + event.id && method === 'GET') {
+      return wire.alarmState === 'unavailable' ? json({error:'fixture unavailable'},503) :
+        wire.alarmState === 'cancelled' ? json({id:event.id,status:'cancelled'}) :
+        json({id:event.id,status:'confirmed',start:{dateTime:'2031-01-02T10:00:00Z'}});
     }
     if (url.hostname === 'fcm.googleapis.com' && url.pathname === '/v1/projects/buddy-fixture/messages:send' && method === 'POST') {
       wire.pushes.push(JSON.parse(String(init?.body))); return json({ name: 'projects/buddy-fixture/messages/fixture' });

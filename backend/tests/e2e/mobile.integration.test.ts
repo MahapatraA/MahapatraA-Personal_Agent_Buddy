@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, generateKeyPairSync, sign } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, getDatabase } from '../../src/db/client';
 import { googleConnections, calendarConnections, notificationDevices } from '../../src/db/schema';
 import { GMAIL_SCOPE } from '../../src/integrations/google/config';
 import { CALENDAR_SCOPE } from '../../src/integrations/calendar/config';
+import { privateProofMessage } from '../../src/voice/private-authorization';
 import { createHarness, savedFact, source, mail, event } from './harness';
 
 let h: Awaited<ReturnType<typeof createHarness>>;
@@ -113,6 +114,50 @@ describe('mobile client → actual HTTP API → PostgreSQL', () => {
     expect(await a.api.calendarStatus()).toMatchObject({ connected: true });
     expect(await a.api.calendarDisconnect()).toMatchObject({ disconnected: true, revoked: true });
     expect(h.wire.providerRequests.filter(r => r.endsWith('/revoke'))).toHaveLength(2);
+  });
+
+  it('fences separate locked-alarm and Calendar background capabilities across refresh, failure, disconnect and logout',async()=>{
+    const a=await h.account(), b=await h.account();
+    const calendarUrl=await a.api.calendarStart();
+    await a.api.calendarComplete(await h.browserProof(calendarUrl,'calendar'));
+    const [connection]=await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId,a.user.id));
+    const watchPath='/api/integrations/calendar/events/alarm-watch';
+    const input={connectionId:connection!.connectionId,eventIds:[event.id]};
+    expect((await request(h,watchPath+'/grant',b.authorization(),'POST',{...input,consent:true})).status).toBe(401);
+    const watch=await request(h,watchPath+'/grant',a.authorization(),'POST',{...input,consent:true});
+    expect(watch.status).toBe(200);
+    const watchToken='Bearer '+(await watch.json() as {token:string}).token;
+    const watchCheck=(value:object=input)=>request(h,watchPath+'/check',watchToken,'POST',value);
+    expect((await watchCheck({...input,eventIds:['not-authorized']})).status).toBe(401);
+    expect((await request(h,'/api/conversations',watchToken)).status).toBe(401);
+    const key=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    const voice='/api/locked-voice';
+    const lease=await request(h,voice+'/lease',a.authorization(),'POST',{consent:true,autoRearm:true,privateReads:{publicKey:key.publicKey.export({type:'spki',format:'der'}).toString('base64url'),scopes:['alarm_edit']}});
+    expect(lease.status).toBe(200);
+    const {token:parent}=await lease.json() as {token:string};
+    const lockedPost=(path:string,body:object,bearer='Bearer '+parent)=>request(h,voice+path,bearer,'POST',body);
+    const challenge=await lockedPost('/private/challenge',{});
+    expect(challenge.status).toBe(200); const {nonce}=await challenge.json() as {nonce:string};
+    const proof=sign('sha256',Buffer.from(privateProofMessage(parent,nonce)),key.privateKey).toString('base64url');
+    const privateGrant=await lockedPost('/private/authorize',{nonce,proof});
+    expect(privateGrant.status).toBe(200); const {token:privateToken}=await privateGrant.json() as {token:string};
+    const edit=()=>lockedPost('/private/alarm-edit/turn',{privateToken});
+    expect((await lockedPost('/private/alarm-edit/turn',{privateToken},b.authorization())).status).toBe(401);
+    // Real refresh rotation preserves the owner-bound family but never broadens either capability.
+    const restored=h.client(a.storage); expect(await restored.api.restore()).toEqual(a.user);
+    expect((await edit()).status).toBe(200);
+    const moved=await watchCheck();expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({status:'available',items:[{id:event.id,state:'timed',start:'2031-01-02T10:00:00.000Z'}]});
+    h.wire.alarmState='unavailable';
+    expect(await (await watchCheck()).json()).toMatchObject({items:[{id:event.id,state:'unavailable'}]});
+    h.wire.alarmState='cancelled';
+    expect(await (await watchCheck()).json()).toMatchObject({items:[{id:event.id,state:'cancelled'}]});
+    await restored.api.calendarDisconnect();
+    expect(await (await watchCheck()).json()).toMatchObject({status:'connection_changed',items:[]});
+    expect((await edit()).status).toBe(200); // Calendar revoke is not a different local alarm scope revoke.
+    expect(await restored.api.logout()).toBe(true);
+    expect((await edit()).status).toBe(401); expect((await watchCheck()).status).toBe(401);
+    expect(await b.api.me()).toEqual(b.user); expect(h.wire.chat).toHaveLength(0);
   });
 
   it('registers and tests generic pushes, discovers jobs, reviews exact application content, and clears owner data', async () => {

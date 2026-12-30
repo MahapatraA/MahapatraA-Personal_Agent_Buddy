@@ -45,7 +45,7 @@ export function privateReadRequest(text: string): boolean {
 export function requiresUnlock(text: string): boolean {
   return privateReadRequest(text) ||
     /\b(?:my|our|someone.s)\s+(?:[\w-]+\s+){0,2}(?:emails?|gmails?|mail|inbox|calendar|schedule|events?|appointments?|contacts?|messages?|passwords?|accounts?|resume|applications?|briefing|memories|data|files?)\b/i.test(text) ||
-    /^(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|dial|text|email|send|forward|delete|schedule|book|remind|set|cancel|change|apply|submit|monitor|track|open|read|summari[sz]e|summeri[sz]e)\b/i.test(text);
+    /^(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|dial|text|email|send|forward|delete|schedule|book|remind|set|cancel|change|move|update|reschedule|confirm alarm|apply|submit|monitor|track|open|read|summari[sz]e|summeri[sz]e)\b/i.test(text);
 }
 
 /** Ephemeral, purpose-limited bearer grants. No chat repository, unrestricted tools, memory,
@@ -177,6 +177,18 @@ export class LockedVoiceService {
       return result;
     });
   }
+  // Private editing is device-only. The server revalidates the existing family,
+  // exact private capability and separate edit scope, and consumes the same turn budget.
+  privateAlarmEditTurn(token: string, privateToken: string) {
+    return this.withPrivate(token, async (lease, auth, check) => {
+      if (!auth.alarmEdits || !auth.valid(privateToken, this.now()) || lease.privateTurns >= PRIVATE_TURNS)
+        throw unauthorized();
+      lease.privateTurns++; lease.turns++; lease.conversationTurns++;
+      lease.privateContext = {}; // Do not revive older read references after local edits.
+      await check();
+      if (!auth.valid(privateToken, this.now())) throw unauthorized();
+    });
+  }
   async answer(token: string, question: string): Promise<string> {
     return (await this.answerResult(token, question)).reply;
   }
@@ -211,7 +223,7 @@ export class LockedVoiceService {
       lease.draft = undefined;
       // Every new utterance invalidates the previous preview, except its exact confirmation.
       lease.pending = undefined;
-      if (privateReadRequest(question) || /^(?:(?:hey )?buddy[,: ]+)?(?:change|cancel|delete|remove|reschedule)\b.{0,100}\b(?:alarm|reminder)s?\b/i.test(question) && !/^(?:cancel(?: the)? (?:alarm|reminder))$/i.test(question.trim()) ) {
+      if (privateReadRequest(question) || /^(?:(?:hey )?buddy[,: ]+)?(?:change|cancel|delete|remove|reschedule|update|move)\b.{0,100}\b(?:alarm|reminder)s?\b/i.test(question) && !/^(?:cancel(?: the)? (?:alarm|reminder))$/i.test(question.trim()) ) {
         lease.history = [];
         return { reply: unlockReply, requiresUnlock: true };
       }

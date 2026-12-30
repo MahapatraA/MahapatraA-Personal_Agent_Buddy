@@ -68,6 +68,7 @@ class BuddyAssistantModule : Module() {
       if (!armed) grant.revokeAsync()
       armed
     }.runOnQueue(Queues.MAIN)
+    Function("supportsPrivateAlarmEdits") { true }
     AsyncFunction("preparePrivateVoice") { owner: String, scopes: List<String> ->
       appContext.currentActivity?.let { PrivateVoiceKeys.prepare(it, owner, scopes) }
     }.runOnQueue(Queues.MAIN)
@@ -96,6 +97,10 @@ class BuddyAssistantModule : Module() {
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("consumeEntryMode") { owner: String ->
       appContext.currentActivity?.let { AssistantEntry.consumeMode(it, owner) } ?: "none"
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("revokePrivateAlarmEdits") { owner: String ->
+      if (HandsFreeWake.session?.let { it.owner==owner && it.publicVoice?.privateKey?.scopes?.contains(PrivateAlarmEditPolicy.SCOPE)==true } == true)
+        HandsFreeWake.stop(requireNotNull(appContext.reactContext), "Recurring alarm action consent revoked.")
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopHandsFreeWake") {
       HandsFreeWake.stop(requireNotNull(appContext.reactContext), "Stopped by you.")

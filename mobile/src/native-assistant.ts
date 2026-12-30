@@ -11,6 +11,8 @@ type NativeAssistant = {
   consumeEntryMode?(owner: string): Promise<unknown>;
   armPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string): Promise<boolean>;
   armPersistentPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number): Promise<boolean>;
+  supportsPrivateAlarmEdits?(): boolean;
+  revokePrivateAlarmEdits?(owner: string): Promise<void>;
   preparePrivateVoice?(owner: string, scopes: PrivateVoiceScope[]): Promise<{ id: string; publicKey: string } | null>;
   discardPrivateVoice?(owner: string, id: string): Promise<void>;
   armPrivateVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, config: { id: string; scopes: number }): Promise<boolean>;
@@ -54,6 +56,7 @@ export const assistantNative = {
     if (device.armExtendedHandsFreeWake) return await device.armExtendedHandsFreeWake(owner, chargingOnly, language, minutes, autoVoice) === true;
     return minutes === 15 && !autoVoice && await device.armHandsFreeWake?.(owner, chargingOnly, language) === true;
   },
+  privateAlarmEditsSupported: () => native()?.supportsPrivateAlarmEdits?.() === true,
   privateVoiceSupported: () => typeof native()?.preparePrivateVoice === "function" && typeof native()?.armPrivateVoiceWake === "function",
   async preparePrivateVoice(owner: string, scopes: PrivateVoiceScope[]) {
     return foreground() ? await native()?.preparePrivateVoice?.(owner, scopes) ?? null : null;
@@ -82,6 +85,7 @@ export const assistantNative = {
       await device.consumeEntry() === true ? 'handsfree' : 'none';
     return foreground() && (result === 'voice' || result === 'handsfree') ? result : 'none';
   },
+  async revokePrivateAlarmEdits(owner: string) { await native()?.revokePrivateAlarmEdits?.(owner); },
   async stopWake() { await native()?.stopHandsFreeWake?.(); },
   async reconcileWake(owner: string | null) { await native()?.reconcileHandsFreeWake?.(owner); },
   available: () => native() !== null,

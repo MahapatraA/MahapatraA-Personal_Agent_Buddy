@@ -1,4 +1,4 @@
-export type PrivateVoiceScope = "email" | "event" | "reminder" | "memory" | "alarm" | "call";
+export type PrivateVoiceScope = "email" | "event" | "reminder" | "memory" | "alarm" | "call" | "alarm_edit";
 import { briefingAccess, semanticReply, type SemanticContext } from './briefing-semantic';
 import { z } from 'zod';
 
