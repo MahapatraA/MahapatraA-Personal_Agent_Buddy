@@ -19,7 +19,12 @@ export function chatController(service: ChatService) {
     // Session ID is authenticated, never supplied by the client.
     if(consentGrants && (!!consentGrants.actions!==input.allowActions||!!consentGrants.memory!==input.useMemory))
       throw new HttpError(400,'Grant must match explicit turn consent.');
-    const consent={sessionId:req.user!.sessionId,...consentGrants};
+    // Older clients supplied explicit flags but no grant. Bind that compatibility
+    // path to the authenticated family so a late legacy request cannot bypass
+    // withdrawal. A new grant or new authenticated session is required afterward.
+    const sessionId=req.user!.sessionId;
+    const consent={sessionId,actions:input.allowActions?(consentGrants?.actions??sessionId):undefined,
+      memory:input.useMemory?(consentGrants?.memory??sessionId):undefined};
     const streaming = req.accepts(['json', 'text/event-stream']) === 'text/event-stream';
     const abort = new AbortController();
     const onClose = () => { if (!res.writableEnded) abort.abort(); };

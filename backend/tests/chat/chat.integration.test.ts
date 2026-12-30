@@ -64,6 +64,8 @@ describe('M5 chat and conversations', () => {
     const cancelled=await inFlight;expect(cancelled.status).toBe(409);
     expect(cancelled.body.message).toBeNull();
     await send({...data,requestId:randomUUID()}).then(r=>expect(r.status).toBe(409));
+    // A delayed compatibility client without a grant must not re-enable memory.
+    await send({...data,requestId:randomUUID(),consentGrants:undefined}).then(r=>expect(r.status).toBe(409));
     await send({...data,requestId:randomUUID(),consentGrants:{memory:randomUUID()}}).then(r=>expect(r.status).toBe(200));
   });
 

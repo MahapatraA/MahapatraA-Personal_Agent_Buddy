@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { getDatabase, type DatabaseExecutor } from '../db/client';
 import { agentRuns, approvals, conversations, revokedChatGrants, users } from '../db/schema';
 import { HttpError } from '../errors/http-error';
@@ -30,12 +30,14 @@ export async function revokeChatConsent(owner:string,sessionId:string,scope:Cons
   for(const run of active.values())if(run.owner===owner&&run.consent.sessionId===sessionId&&run.consent[scope])run.abort.abort();
   await getDatabase().transaction(async tx=>{
     await tx.select({id:users.id}).from(users).where(eq(users.id,owner)).for('update');
-    await tx.insert(revokedChatGrants).values({userId:owner,sessionId,scope,grant}).onConflictDoNothing();
+    await tx.insert(revokedChatGrants).values([...new Set([grant,sessionId])].map(value=>({userId:owner,sessionId,scope,grant:value}))).onConflictDoNothing();
     const runs=await tx.select({id:agentRuns.id,actionsGrant:agentRuns.actionsGrant,memoryGrant:agentRuns.memoryGrant}).from(agentRuns)
       .innerJoin(conversations,eq(conversations.id,agentRuns.conversationId))
-      .where(and(eq(conversations.userId,owner),eq(agentRuns.sessionId,sessionId),scope==='actions'?eq(agentRuns.allowActions,true):eq(agentRuns.useMemory,true)));
+      .where(and(eq(conversations.userId,owner),or(eq(agentRuns.sessionId,sessionId),isNull(agentRuns.sessionId)),scope==='actions'?eq(agentRuns.allowActions,true):eq(agentRuns.useMemory,true)));
     // Include prior grants from session restoration; do not let a delayed turn
-    // or a previously authorized approval survive the withdrawal.
+    // or a previously authorized approval survive the withdrawal. Pre-migration
+    // rows have no family binding: cancel their pending approvals for this owner
+    // rather than silently treating unknown authorization as current.
     for(const prior of new Set(runs.map(r=>scope==='actions'?r.actionsGrant:r.memoryGrant).filter((v):v is string=>!!v)))
       await tx.insert(revokedChatGrants).values({userId:owner,sessionId,scope,grant:prior}).onConflictDoNothing();
     const ids=runs.map(r=>r.id);

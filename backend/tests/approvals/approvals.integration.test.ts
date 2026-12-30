@@ -50,6 +50,7 @@ describe('M13 transactional approvals', () => {
     expect(result.body.status).toBe('cancelled');
     expect(await memory.list(a.userId)).toEqual([]);
     await request(app).post('/api/chat').set('Authorization',a.auth).send({...data,requestId:randomUUID()}).expect(409);
+    await request(app).post('/api/chat').set('Authorization',a.auth).send({...data,requestId:randomUUID(),consentGrants:undefined}).expect(409);
   });
   it('requires chat opt-in, persists pending preview, binds request replay, denies cross-user and executes exact action once', async () => {
     const a = await account(), b = await account();
