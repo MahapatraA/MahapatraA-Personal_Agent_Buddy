@@ -82,8 +82,9 @@ try {
   const privateVoice = assistantApp?.activity?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyPrivateVoiceEntryActivity');
   const voice = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyVoiceInteractionService');
   const session = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyVoiceInteractionSessionService');
+  const watch = assistantApp?.service?.find(item => item.$?.['android:name'] === 'com.mahapatraa.buddy.assistant.BuddyCalendarAlarmWatchJob');
   const assistantPermissions = (assistantManifest['uses-permission'] ?? []).map(item => item.$?.['android:name']).sort();
-  const expectedAlarmPermissions = ['POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK'].map(name => 'android.permission.' + name).sort();
+  const expectedAlarmPermissions = ['POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'WAKE_LOCK', 'INTERNET', 'ACCESS_NETWORK_STATE'].map(name => 'android.permission.' + name).sort();
   const receiverActions = (alarmReceiver?.['intent-filter'] ?? []).flatMap(filter => (filter.action ?? []).map(action => action.$?.['android:name'])).sort();
   const expectedReceiverActions = ['android.intent.action.BOOT_COMPLETED', 'android.intent.action.MY_PACKAGE_REPLACED', 'android.intent.action.TIME_SET', 'android.intent.action.TIMEZONE_CHANGED', 'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED'].sort();
   if (JSON.stringify(assistantPermissions) !== JSON.stringify(expectedAlarmPermissions) ||
@@ -101,8 +102,12 @@ try {
       !tile?.['intent-filter']?.some(filter => filter.action?.some(action => action.$?.['android:name'] === 'android.service.quicksettings.action.QS_TILE')) ||
       wakeService?.$?.['android:exported'] !== 'false' || wakeService?.$?.['android:foregroundServiceType'] !== 'microphone' ||
       wakeService?.['intent-filter']?.length || wakeEntry?.$?.['android:exported'] !== 'false' || wakeEntry?.['intent-filter']?.length ||
-      assistantApp?.service?.length !== 4) throw Error('Unexpected assistant components or background permissions.');
-  // The only added exported components must be system-bound voice services.
+      assistantApp?.service?.length !== 5) throw Error('Unexpected assistant components or background permissions.');
+  // The one network job is system-bound, credential-protected and never a foreground microphone service.
+  if (watch?.$?.['android:exported'] !== 'true' || watch?.$?.['android:permission'] !== 'android.permission.BIND_JOB_SERVICE' ||
+      watch?.$?.['android:directBootAware'] === 'true' || watch?.$?.['android:foregroundServiceType'] || watch?.['intent-filter']?.length)
+    throw Error('Unexpected Calendar background job exposure.');
+  // Voice services remain system-bound.
   // Keep the old API fallback and prevent an accidental mic foreground type.
   for (const component of [voice, session]) {
     if (component?.$?.['android:exported'] !== 'true' ||

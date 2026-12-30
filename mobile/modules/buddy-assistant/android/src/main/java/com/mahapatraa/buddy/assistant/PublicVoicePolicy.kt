@@ -39,7 +39,7 @@ internal object PublicVoicePolicy {
   fun confirmsReminder(text: String) = Regex("^confirm(?: the)? (?:alarm|reminder)$", RegexOption.IGNORE_CASE).matches(cleanCommand(text))
   fun reminderUtterance(text: String): Boolean {
     val clean = cleanCommand(text)
-    return confirmsReminder(text) || Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:remind me (?:to |in |at |today|tomorrow|on |next |[0-9])|(?:set|create|schedule) (?:an? )?(?:buddy |device |ringing )?(?:alarm|reminder)\\b|cancel(?: the)? (?:alarm|reminder)$)", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+    return confirmsReminder(text) || Regex("^(?:(?:can|could|would|will) you )?(?:please )?(?:wake me up (?:every |daily|weekdays|weekends)|remind me (?:to |in |at |today|tomorrow|on |next |every |daily|weekdays|weekends|[0-9])|(?:set|create|schedule) (?:an? )?(?:buddy |device |ringing )?(?:alarm|reminder)\\b|cancel(?: the)? (?:alarm|reminder)$)", RegexOption.IGNORE_CASE).containsMatchIn(clean)
   }
   fun mayScheduleStandalone(scopes: Int, confirmed: Boolean, live: Boolean) = hasScope(scopes, REMINDER) && confirmed && live
   fun calendarUtterance(text: String): Boolean {

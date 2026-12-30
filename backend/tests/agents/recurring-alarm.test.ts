@@ -1,0 +1,32 @@
+import { expect,it,vi } from 'vitest';
+import { planWithContext, type ContextTurn } from '../../src/agents/context';
+import { nextRecurringTime,recurrenceSchema } from '../../src/agents/recurring-alarm';
+import { parseAction,actionFingerprint } from '../../src/approvals/actions';
+import { CommandRouter } from '../../src/agents/commands';
+const now=new Date('2031-01-01T00:00:00Z');
+const zone='Asia/Kolkata';
+it('collects daily, selected days and ambiguous times using user-authored context',()=>{
+  expect(planWithContext('Hey Buddy, wake me up every day at 8 AM',[],now)).toMatchObject({kind:'single',command:{deviceAlarm:{recurrenceDays:[1,2,3,4,5,6,7]}}});
+  expect(planWithContext('Remind me every Monday and Wednesday at 6 PM',[],now)).toMatchObject({kind:'single',command:{deviceAlarm:{recurrenceDays:[1,3]}}});
+  const raw='Wake me up every day at 8';
+  expect(planWithContext(raw,[],now)).toMatchObject({kind:'clarify'});
+  const past:ContextTurn={content:raw,localCommand:'agent',status:'completed',createdAt:now,finishedAt:now};
+  expect(planWithContext('AM',[past],now)).toMatchObject({kind:'single',command:{deviceAlarm:{recurrenceDays:[1,2,3,4,5,6,7]}}});
+  expect(planWithContext('Wake me up every day at 8 AM and send email',[],now).kind).toBe('clarify');
+});
+it('requires actions, binds recurrence to approval, rejects altered rules and respects timezone/DST',async()=>{
+  const propose=vi.fn();
+  const router=new CommandRouter({now:()=>now,jobsEnabled:()=>false,approvals:{propose}});
+  const plan=planWithContext('Wake me up every day at 8 AM',[],now);
+  if(plan.kind!=='single'||plan.command.kind!=='reminder')throw Error('Missing plan');
+  await router.execute(plan.command,'owner',undefined,{id:'run',allowActions:false,deviceTimezone:zone});
+  expect(propose).not.toHaveBeenCalled();
+  await router.execute(plan.command,'owner',undefined,{id:'run',allowActions:true,deviceTimezone:zone});
+  const input=propose.mock.calls[0]![4];
+  expect(input).toMatchObject({scheduledAt:'2031-01-01T02:30:00.000Z',deviceAlarm:{recurrence:{zone,time:'08:00',days:[1,2,3,4,5,6,7]}}});
+  const a=parseAction('schedule_reminder',input);
+  const b=parseAction('schedule_reminder',{...input,deviceAlarm:{...input.deviceAlarm,recurrence:{...input.deviceAlarm.recurrence,days:[1,3]}}});
+  expect(actionFingerprint('id','owner','run',a)).not.toEqual(actionFingerprint('id','owner','run',b));
+  expect(recurrenceSchema.safeParse({zone,time:'08:00',days:[2,1]}).success).toBe(false);
+  expect(nextRecurringTime({zone:'America/New_York',time:'02:30',days:[7]},new Date('2027-03-13T08:00Z'))?.toISOString()).toBe('2027-03-14T07:00:00.000Z');
+});

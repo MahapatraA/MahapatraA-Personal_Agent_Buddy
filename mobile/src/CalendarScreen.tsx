@@ -71,6 +71,7 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
       ()=>isCurrentOwner() && focused.current && AppState.currentState==='active').catch(()=>null);
     if(reconciliation?.unavailable) setNotice('Some Calendar alarms could not be checked. Their last authorized schedule is unchanged.');
     else if(reconciliation?.changed) setNotice('Calendar alarms reconciled.');
+    await eventAlarm.renewBackgroundWatch(owner,api,()=>isCurrentOwner() && focused.current && AppState.currentState==='active').catch(()=>undefined);
     setAlarms(await eventAlarm.status(owner).catch(() => null));
     const value = await api.calendarStatus(); setStatus(value);
     if (value.configured && value.connected) await load();
@@ -139,10 +140,11 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
     const setAlarm=(follow:boolean)=>void action(async()=>{
       if(!isCurrentOwner() || !focused.current || AppState.currentState!=='active') return;
       setAlarms(await eventAlarm.add(owner,event.id,event.start,Number(existingMinutes),follow?bound:undefined));
-      setNotice('Buddy alarm scheduled.');
+      if(follow)await eventAlarm.renewBackgroundWatch(owner,api,()=>isCurrentOwner() && focused.current && AppState.currentState==='active').catch(()=>undefined);
+      setAlarms(await eventAlarm.status(owner));setNotice('Buddy alarm scheduled.');
     });
     Alert.alert('Set Buddy alarm?', event.title + '\nRing at ' + new Date(at).toLocaleString() +
-      '\nThis replaces any existing Buddy alarm for this event on this phone. Google Calendar is not changed. Following checks for changes when Buddy is open and online.',[
+      '\nThis replaces any existing Buddy alarm for this event on this phone. Google Calendar is not changed. Following checks when Buddy is open and online, and optionally in the background.',[
       {text:'Cancel',style:'cancel'},
       {text:'Fixed time',onPress:()=>setAlarm(false)},
       ...(bound && alarms?.followingSupported?[{text:'Follow Calendar',onPress:()=>setAlarm(true)}]:[])
@@ -206,6 +208,22 @@ export default function CalendarScreen({ api, owner, isCurrentOwner }: { api: Bu
     </>}
       <Text style={styles.heading}>Buddy device alarms</Text>
       <Text>Standalone reminders do not require a connected Calendar or Firebase. Optional, local ringing even when offline. Android controls sound, exact timing and full-screen access. Snooze for 5 minutes if still before the event. Choose Follow Calendar to reconcile rescheduling and cancellation when Buddy is open, unlocked and online. Fixed alarms do not follow edits.</Text>
+      {alarms?.backgroundWatch && <View style={styles.card}>
+        <Text style={styles.heading}>Background Calendar alarm checks</Text>
+        <Text>{alarms.backgroundWatch.enabled?(alarms.backgroundWatch.scheduled?'Enabled (best effort)':'Consent saved; background grant unavailable or expired'):'Off'}. Only explicitly followed alarms are checked; no event titles or Calendar writes. Android may defer network jobs.</Text>
+        {!!alarms.backgroundWatch.lastCheckedAt && <Text>Last successful lookup: {new Date(alarms.backgroundWatch.lastCheckedAt).toLocaleString()}</Text>}
+        {!!alarms.backgroundWatch.expiresAt && <Text>Background grant valid until {new Date(alarms.backgroundWatch.expiresAt).toLocaleString()}; opening Buddy renews it when needed.</Text>}
+        <Button title={alarms.backgroundWatch.enabled?'Disable background checks':'Enable background checks'} disabled={busy || !alarms.backgroundWatch.enabled && !alarms.items.some(a=>!!a.connectionId)}
+          onPress={()=>Alert.alert(alarms.backgroundWatch!.enabled?'Disable background checks?':'Allow background Calendar alarm checks?',
+          alarms.backgroundWatch!.enabled?'Future background checks stop; existing alarms and foreground refresh remain.':'For current and future explicitly followed events on this account, allow Android to check minimal event status and time periodically using a short-lived read-only grant, even when the app is closed or the phone is locked after first unlock. Timing is not guaranteed. Disable any time.',[
+            {text:'Cancel',style:'cancel'},{text:'Confirm',onPress:()=>void action(async()=>{
+              if(!isCurrentOwner() || !focused.current || AppState.currentState!=='active')return;
+              await eventAlarm.setBackgroundWatch(owner,!alarms.backgroundWatch!.enabled);
+              await eventAlarm.renewBackgroundWatch(owner,api,()=>isCurrentOwner() && focused.current && AppState.currentState==='active').catch(()=>undefined);
+              setAlarms(await eventAlarm.status(owner));
+            })}
+          ])}/>
+      </View>}
       {alarms?.supported ? <>
         <Text>Exact alarms: {alarms.exact ? 'Allowed' : 'Not allowed'} · Notifications: {alarms.notifications ? 'Allowed' : 'Blocked'}</Text>
         <Text>Sound: {alarms.audible ? 'Configured' : 'Silent'} · Full screen: {alarms.fullscreen ? 'Allowed' : 'Optional, not allowed'}</Text>

@@ -1,3 +1,4 @@
+import { nextRecurringTime } from '../agents/recurring-alarm';
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, lte, ne, gt, inArray } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
@@ -41,6 +42,8 @@ function validateSchedule(action: ApprovalAction, now: Date, enabled: () => bool
   if (action.kind !== 'schedule_reminder') return;
   if (!action.deviceAlarm && !enabled()) throw new HttpError(503, 'Background jobs are disabled.');
   const ms = new Date(action.scheduledAt).getTime() - now.getTime();
+  const rule=action.deviceAlarm?.recurrence;
+  if(rule && +nextRecurringTime(rule,new Date(Date.parse(action.scheduledAt)-1))! !== Date.parse(action.scheduledAt))throw new HttpError(400,'Invalid recurring alarm occurrence.');
   if (!Number.isFinite(ms) || ms < 5000 || ms > 30 * 86400000) throw new HttpError(400, 'Schedule 5 seconds to 30 days in the future.');
 }
 
@@ -124,7 +127,7 @@ export class ApprovalRepository {
     if (!row) throw missing();
     return view(row);
   }
-  async decide(userId: string, id: string, fingerprint: string, decision: 'approve' | 'reject', at?: Date, deviceAlarmConsent = false) {
+  async decide(userId: string, id: string, fingerprint: string, decision: 'approve' | 'reject', at?: Date, deviceAlarmConsent = false, recurringAlarmConsent=false) {
     const outcome = await this.database().transaction(async tx => {
       await lockUser(tx, userId);
       // Lock run before approval to keep ordering consistent with chat completion.
@@ -154,6 +157,7 @@ export class ApprovalRepository {
       // Legacy pending rows still have the exact validated payload. Preserve only
       // its salted semantic digest before erasing it, including uncertain writes.
       verifiedSemantic??=semanticActionFingerprint(row.id,userId,action);
+      if(action.kind==='schedule_reminder' && action.deviceAlarm?.recurrence && !recurringAlarmConsent)throw new HttpError(409,'Review the recurring alarm on the updated Android app.');
       if (action.kind === 'schedule_reminder' && action.deviceAlarm && !deviceAlarmConsent) throw new HttpError(409, 'Review and approve this alarm on the updated Android app.');
       if (action.kind === 'calendar_create') {
         // Durable at-most-once dispatch claim. A process crash or uncertain network response

@@ -17,6 +17,7 @@ const entry = (type, name, fields) => ['    E: ' + type + ' (line=123)', attribu
 const manifest = [
   'E: manifest (line=1)',
   '  E: application (line=9)',
+  entry('service', assistant + 'BuddyCalendarAlarmWatchJob', { exported: 'true', permission: '"android.permission.BIND_JOB_SERVICE"' }),
   entry('service', assistant + 'BuddyHandsFreeWakeService', { exported: 'false', foregroundServiceType: '(type 0x11)0x80' }),
   ...['BuddyPrivateVoiceEntryActivity', 'BuddyWakeEntryActivity', 'BuddyBriefingAlarmActivity', 'BuddyEventAlarmActivity', 'BuddyTileEntryActivity'].map(name => entry('activity', assistant + name, { exported: '(type 0x12)0x0' })),
   ...['BuddyBriefingAlarmReceiver', 'BuddyEventAlarmReceiver'].map(name => entry('receiver', assistant + name, { exported: 'false' })),
@@ -47,6 +48,7 @@ test('wake exported or wrong FGS type, missing alarm and enabled debug dialer fa
     manifest.replace('0x80', '0x40'),
     manifest.replace('BuddyPrivateVoiceEntryActivity', 'OtherActivity'),
     manifest.replace('android.permission.BIND_VOICE_INTERACTION', 'android.permission.RECORD_AUDIO'),
+    manifest.replace('android.permission.BIND_JOB_SERVICE', 'android.permission.RECORD_AUDIO'),
     manifest.replace('BuddyEventAlarmReceiver', 'OtherReceiver'),
     manifest.replace(attribute('enabled', 'false'), attribute('enabled', 'true')),
     manifest + '\n' + entry('activity', phone + 'BuddyDialerActivity', { exported: 'true' }),

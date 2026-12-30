@@ -87,6 +87,8 @@ internal object EventAlarm {
     val obj = JSONObject(prefs(c).getString("consumed", "{}") ?: "{}")
     return obj.keys().asSequence().map { it to obj.getLong(it) }.filter { it.second > now }.toMap()
   }
+  private var watchVersion=0L
+  fun watchRevision()=watchVersion
   private fun save(c: Context, entries: List<Entry>, removed: List<Entry> = emptyList(), outcome: String? = null) {
     val now = System.currentTimeMillis()
     val history = consumed(c, now).toMutableMap()
@@ -95,6 +97,7 @@ internal object EventAlarm {
       .putString("consumed", JSONObject(history).toString())
     if (outcome != null) editor.putString("lastOutcome",outcome).putLong("lastOutcomeAt",now)
     check(editor.commit())
+    watchVersion++
   }
   private fun outcome(c: Context, value: String) {
     prefs(c).edit().putString("lastOutcome",value).putLong("lastOutcomeAt",System.currentTimeMillis()).commit()
@@ -126,13 +129,16 @@ internal object EventAlarm {
   fun clear(c: Context, owner: String? = null) {
     if (owner != null && prefs(c).getString("owner", null) != owner) return
     val old = entries(c)
+    CalendarAlarmWatch.clear(c)
     check(prefs(c).edit().clear().commit())
+    watchVersion++
     old.forEach { try { stop(c, it) } catch (_: Exception) { /* records are already invalidated */ } }
   }
   fun clearCalendar(c: Context, owner: String) {
     check(sessionOwner == owner && unlocked(c))
     if (prefs(c).getString("owner", null) != owner) return
     val old = entries(c)
+    CalendarAlarmWatch.clear(c)
     save(c, old.filter { it.standalone })
     old.filterNot { it.standalone }.forEach { stop(c, it) }
   }
@@ -207,6 +213,7 @@ internal object EventAlarm {
       "lastOutcome" to (if (matching) prefs(c).getString("lastOutcome","") ?: "" else ""),
       "lastOutcomeAt" to (if (matching) prefs(c).getLong("lastOutcomeAt",0) else 0L),
       "fullscreen" to fullscreen(c), "audible" to (Build.VERSION.SDK_INT < 26 || manager(c).getNotificationChannel(CHANNEL)?.sound != null),
+      "backgroundWatch" to (if(matching) CalendarAlarmWatch.status(c,owner) else mapOf("enabled" to false,"expiresAt" to 0L,"lastCheckedAt" to 0L,"scheduled" to false)),
       "items" to list.sortedBy { it.at }.map { it.copy(scheduled = it.scheduled && it.at > now && exact(c) && allowed).view() })
   }
   fun add(c: Context, owner: String, eventId: String, start: Long, at: Long): Map<String, Any> {
@@ -237,6 +244,27 @@ internal object EventAlarm {
   fun reconcileCalendar(c: Context, owner: String, id: String, start: Long, at: Long, connection: String,
     state: String, nextStart: Long?): Boolean {
     check(sessionOwner == owner && unlocked(c))
+    watchVersion++
+    return reconcileCalendarRecord(c,owner,id,start,at,connection,state,nextStart)
+  }
+  fun watchSnapshot(c:Context,owner:String):List<WatchedCalendarAlarm>{
+    if(prefs(c).getString("owner",null)!=owner)return emptyList()
+    return entries(c).filter{!it.standalone && it.connectionId!=null}.map{WatchedCalendarAlarm(it.id,it.eventId,it.connectionId!!,it.start,it.at)}
+  }
+  fun configureWatch(c:Context,owner:String,enabled:Boolean) {
+    check(sessionOwner==owner && unlocked(c) && prefs(c).getString("owner",null)==owner)
+    CalendarAlarmWatch.setConsent(c,owner,enabled)
+  }
+  fun grantWatch(c:Context,owner:String,origin:String,connection:String,ids:List<String>,token:String,expiry:Long){
+    check(sessionOwner==owner && unlocked(c) && prefs(c).getString("owner",null)==owner)
+    CalendarAlarmWatch.configure(c,owner,origin,connection,ids,token,expiry)
+  }
+  fun applyWatched(c:Context,owner:String,snapshot:WatchedCalendarAlarm,state:String,nextStart:Long?):Boolean {
+    // Called only by the native job after matching the current encrypted grant.
+    if(!CalendarAlarmWatch.consent(c,owner))return false
+    return reconcileCalendarRecord(c,owner,snapshot.id,snapshot.start,snapshot.at,snapshot.connection,state,nextStart)
+  }
+  private fun reconcileCalendarRecord(c:Context,owner:String,id:String,start:Long,at:Long,connection:String,state:String,nextStart:Long?):Boolean {
     if (prefs(c).getString("owner",null) != owner) return false
     val item = entries(c).find { it.id == id } ?: return false
     if (!matchingCalendarAlarm(item.connectionId,connection,item.start,start,item.at,at,item.standalone)) return false
@@ -270,7 +298,7 @@ internal object EventAlarm {
     require(!eventId.startsWith(STANDALONE_ALARM_PREFIX))
     addAuthorized(c, owner, eventId, start, at)
   }
-  fun addStandaloneFromVoice(c: Context, owner: String, wakeToken: String, id: String, label: String, at: Long) {
+  fun addStandaloneFromVoice(c: Context, owner: String, wakeToken: String, id: String, label: String, at: Long, recurrence:RecurringAlarmRule?=null) {
     val session = HandsFreeWake.session
     check(session != null && session.owner == owner && session.token == wakeToken &&
       android.os.SystemClock.elapsedRealtime() < session.until &&
@@ -278,8 +306,9 @@ internal object EventAlarm {
     require(runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false))
     require(validStandaloneAlarm(label, at, System.currentTimeMillis()))
     val key = STANDALONE_ALARM_PREFIX + id
-    addAuthorized(c, owner, key, at, at, label)
-    check(entries(c).any { it.eventId == key && it.label == label && it.at == at && it.scheduled })
+    require(recurrence==null || nextRecurringAlarm(recurrence,at-1)==at)
+    addAuthorized(c, owner, key, at, at, label,recurrence)
+    check(entries(c).any { it.eventId == key && it.label == label && it.at == at && it.scheduled && it.recurrence==recurrence })
   }
   private fun addAuthorized(c: Context, owner: String, eventId: String, start: Long, at: Long, label: String? = null, recurrence: RecurringAlarmRule? = null, connectionId: String? = null, leadMs: Long? = null): Map<String, Any> {
     require(owner.isNotBlank() && eventId.isNotBlank() && eventId.length <= 1024 && validEventAlarm(start, at, System.currentTimeMillis()))
@@ -296,6 +325,7 @@ internal object EventAlarm {
         check(previous.label == label && previous.recurrence == recurrence)
         return status(c, owner)
       }
+      if(recurrence!=null)check(old.none{it.label.equals(label,ignoreCase=true) && it.recurrence==recurrence}){"An equivalent recurring alarm already exists."}
       check(standaloneHistoryAvailable(history.size, old.count { it.standalone })) { "Alarm history is full. Try again after earlier occurrences expire." }
     } else if (previous != null && previous.start == start && previous.at == at && previous.connectionId == connectionId) return status(c,owner)
     check(previous == null || !previous.ringing)
@@ -308,6 +338,36 @@ internal object EventAlarm {
     catch (e: Exception) { cancelRegistration(c, item); save(c, old); throw e }
     previous?.let { stop(c, it) }
     return status(c, owner)
+  }
+  private fun recurringSnapshot(c:Context,owner:String,id:String,start:Long,at:Long):Entry {
+    check(sessionOwner==owner && unlocked(c) && prefs(c).getString("owner",null)==owner)
+    return requireNotNull(entries(c).find{matchingRecurringAlarm(it.id,id,it.start,start,it.at,at,it.standalone,it.recurrence!=null)})
+  }
+  fun previewRecurringEdit(c:Context,owner:String,id:String,start:Long,at:Long,time:String,days:List<Int>):Long {
+    val old=recurringSnapshot(c,owner,id,start,at)
+    val rule=RecurringAlarmRule(old.recurrence!!.zone,time,days)
+    return nextRecurringAlarm(rule,System.currentTimeMillis()+5000)
+  }
+  fun editRecurring(c:Context,owner:String,id:String,start:Long,at:Long,time:String,days:List<Int>,first:Long):Map<String,Any>{
+    val old=recurringSnapshot(c,owner,id,start,at)
+    val rule=RecurringAlarmRule(old.recurrence!!.zone,time,days)
+    check(exact(c) && canNotify(c) && manager(c).getNotificationChannel(CHANNEL)?.sound!=null)
+    require(validStandaloneAlarm(old.label!!,first,System.currentTimeMillis()) && nextRecurringAlarm(rule,first-1)==first)
+    check(first==nextRecurringAlarm(rule,System.currentTimeMillis()+1000))
+    if(rule==old.recurrence)return status(c,owner)
+    check(entries(c).none{it.id!=id && it.label.equals(old.label,ignoreCase=true) && it.recurrence==rule})
+    val replacement=old.copy(id=UUID.randomUUID().toString(),start=first,at=first,ringing=false,scheduled=false,recurrence=rule,nextAt=null)
+    val original=entries(c)
+    save(c,original.map{if(it.id==id)replacement else it})
+    try{schedule(c,replacement);replace(c,replacement.copy(scheduled=true))}
+    catch(e:Exception){cancelRegistration(c,replacement);save(c,original);throw e}
+    stop(c,old)
+    return status(c,owner)
+  }
+  fun cancelRecurring(c:Context,owner:String,id:String,start:Long,at:Long):Map<String,Any> {
+    recurringSnapshot(c,owner,id,start,at)
+    remove(c,id)
+    return status(c,owner)
   }
   fun cancel(c: Context, owner: String, id: String): Map<String, Any> {
     check(sessionOwner == owner && unlocked(c) && prefs(c).getString("owner", null) == owner)

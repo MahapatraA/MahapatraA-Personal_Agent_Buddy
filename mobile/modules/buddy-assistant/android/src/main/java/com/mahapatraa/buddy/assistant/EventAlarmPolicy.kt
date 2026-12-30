@@ -62,3 +62,8 @@ internal fun recurringSnooze(now: Long, nextAt: Long?) =
 internal fun matchingCalendarAlarm(actualConnection: String?, connection: String,
   actualStart: Long, start: Long, actualAt: Long, at: Long, standalone: Boolean) =
   !standalone && actualConnection == connection && actualStart == start && actualAt == at
+
+internal fun matchingRecurringAlarm(actualId:String,id:String,actualStart:Long,start:Long,actualAt:Long,at:Long,standalone:Boolean,recurring:Boolean) =
+  standalone && recurring && actualId==id && actualStart==start && actualAt==at
+internal fun matchingWatchScope(connection:String,currentConnection:String,eventId:String,allowed:Set<String>) =
+   connection==currentConnection && eventId in allowed

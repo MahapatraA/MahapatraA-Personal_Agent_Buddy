@@ -71,6 +71,9 @@ export function inspectManifest(raw, { dialerCandidate = false } = {}) {
     const voice = component(ASSISTANT + name, 'service');
     requireThat(trueValue(voice.exported) && voice.permission === 'android.permission.BIND_VOICE_INTERACTION', 'APK voice interaction service is not system protected.');
   }
+  const watch = component(ASSISTANT + 'BuddyCalendarAlarmWatchJob', 'service');
+  requireThat(trueValue(watch.exported) && watch.permission === 'android.permission.BIND_JOB_SERVICE' &&
+    !trueValue(watch.directBootAware) && !watch.foregroundServiceType, 'APK Calendar background job is not system protected.');
   const screening = component(PHONE + 'BuddyCallScreeningService', 'service');
   requireThat(trueValue(screening.exported) && screening.permission === 'android.permission.BIND_SCREENING_SERVICE', 'APK screening service is not protected.');
   const phone = component(PHONE + 'BuddyInCallService', 'service');

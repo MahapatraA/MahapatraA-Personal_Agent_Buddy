@@ -321,7 +321,7 @@ internal class PublicVoiceSession(
           val spoken = if (reply.standaloneAlarm != null) {
             val alarm = reply.standaloneAlarm
             if (PublicVoicePolicy.mayScheduleStandalone(grant.scopes, confirmedReminder, live(request)) &&
-              runCatching { EventAlarm.addStandaloneFromVoice(context, owner, wakeToken, alarm.id, alarm.title, alarm.at) }.isSuccess)
+              runCatching { EventAlarm.addStandaloneFromVoice(context, owner, wakeToken, alarm.id, alarm.title, alarm.at,alarm.recurrence) }.isSuccess)
               "Buddy alarm scheduled."
             else "Buddy alarm was not set. Unlock Buddy to check permissions and try again."
           } else if (reply.alarm != null) {
@@ -409,7 +409,7 @@ internal class PublicVoiceSession(
     speak("Call ${pending.contact.name}, number ending in ${digits(pending.contact)}? Say confirm call or cancel call.", ::listen)
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
-  private data class StandaloneResult(val id: String, val title: String, val at: Long)
+  private data class StandaloneResult(val id: String, val title: String, val at: Long,val recurrence:RecurringAlarmRule?)
   private fun beginPrivate(question: String) {
     val key = grant.privateKey?.takeIf { it.owner == owner } ?: run { privateHandoff(question); return }
     privateEngaged = true
@@ -549,7 +549,12 @@ internal class PublicVoiceSession(
         val id = it.getString("id")
         val title = it.getString("title")
         check(id.matches(Regex("[0-9a-f-]{36}")) && title.isNotBlank() && title.length <= 100)
-        StandaloneResult(id, title, it.getLong("at"))
+        val recurrence=it.optJSONObject("recurrence")?.let{r->
+          val days=r.getJSONArray("days")
+          RecurringAlarmRule(r.getString("zone"),r.getString("time"),(0 until days.length()).map{days.getInt(it)})
+        }
+        check(!it.has("recurrence") || recurrence!=null)
+        StandaloneResult(id, title, it.getLong("at"),recurrence)
       }
       check(alarm == null || standalone == null)
       val unlock = result.optBoolean("requiresUnlock", false)

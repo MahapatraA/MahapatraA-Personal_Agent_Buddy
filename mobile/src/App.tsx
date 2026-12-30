@@ -15,6 +15,7 @@ import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
 import { deviceTimezone } from './schedule-display';
 import { eventAlarm } from './event-alarm';
+import { parseAlarmMutation, recurringEntries, resolveAlarmReference, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
 import CalendarScreen from './CalendarScreen';
 import ApprovalsScreen from './ApprovalsScreen';
 import MemoryScreen from './MemoryScreen';
@@ -210,7 +211,7 @@ function Settings({ user, logout, navigation, preferences, update }: { user: Acc
   </PageScroll>;
 }
 
-function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }: { api: BuddyApi; prefs: ChatPreferences; prefsBusy: boolean; prefsError: string; setPrefs: (prefs: Partial<ChatPreferences>) => void } & NativeStackScreenProps<Routes, 'Chat'>) {
+function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, prefsError, setPrefs }: { api: BuddyApi;owner:string;isCurrentOwner:()=>boolean; prefs: ChatPreferences; prefsBusy: boolean; prefsError: string; setPrefs: (prefs: Partial<ChatPreferences>) => void } & NativeStackScreenProps<Routes, 'Chat'>) {
   const id = route.params.id;
   const [messages, setMessages] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
@@ -221,6 +222,8 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
   const measureEpoch = useRef(0);
   const [panel, setPanel] = useState<'options' | 'voice' | 'tools' | null>(route.params.initialVoice ? 'voice' : null);
   const [connections, setConnections] = useState<string[]>([]);
+  const [alarmNotice,setAlarmNotice]=useState('');
+  const recentAlarm=useRef<{until:number;selected?:string;choices?:string[];command:AlarmMutation}|null>(null);
   const measure = useCallback(() => {
     const epoch = ++measureEpoch.current;
     host.current?.measureInWindow((_x, y, _width, height) => {
@@ -232,6 +235,7 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
   const [next, setNext] = useState<number | null>(null);
   const [draft, setDraft] = useState(route.params.initialDraft ?? '');
   const { allowActions, useMemory } = prefs;
+  const currentActions=useRef(allowActions);currentActions.current=allowActions;
   const setAllowActions = (value: boolean) => setPrefs({ allowActions: value });
   const setUseMemory = (value: boolean) => setPrefs({ useMemory: value });
   const [pending, setPending] = useState<ChatInput | null>(null);
@@ -335,7 +339,7 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
         else void voice.cancel();
       }
     });
-    return () => { focused.current = false; voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+    return () => { focused.current = false; recentAlarm.current=null;setAlarmNotice(''); voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
   }, [id, measure, conversation, wake, charging]));
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -400,6 +404,61 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
     if (lock.current || (pending ? !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
+    // Private, device-local inventory never goes to the LLM. Only an
+    // explicit user-authored command can propose an exact alarm edit.
+    if(!pending){
+      const context=recentAlarm.current && recentAlarm.current.until>performance.now()?recentAlarm.current:null;
+      const mutation=parseAlarmMutation(messageDraft,context?.command);
+      if(mutation){
+        if(!(spoken?.conversation?spoken.actions:allowActions)){setError('Enable action proposals before changing device alarms. Nothing changed.');return null;}
+        const current=()=>focused.current && isCurrentOwner() && AppState.currentState==='active' && routeScope.current===id;
+        const display=(value:string)=>{setAlarmNotice(value);setDraft('');return value;};
+        if(mutation==='invalid')return display('Specify one repeating alarm and an exact time or weekday rule. Nothing changed.');
+        lock.current=true;setBusy(true);setError('');
+        try {
+          const status=await eventAlarm.status(owner);
+          if(!current())return null;
+          const inventory=recurringEntries(status.items);
+          const matches=resolveAlarmReference(inventory,mutation.reference,context??undefined);
+          if(matches.length!==1){
+            const choices=matches.length?matches:inventory;
+            recentAlarm.current={until:performance.now()+120000,choices:choices.slice(0,10).map(i=>i.id),command:mutation};
+            return display(choices.length?'Choose one repeating alarm by number, or say choose followed by its exact title. Nothing changed.\n'+choices.slice(0,10).map((item,i)=>(i+1)+'. '+describeRecurring(item)).join('\n'):'No matching repeating device alarm. Nothing changed.');
+          }
+          const target=matches[0]!;
+          recentAlarm.current={until:performance.now()+120000,selected:target.id,command:mutation};
+          if(mutation.ambiguousHour)return display('Is '+mutation.ambiguousHour+' AM or PM? Nothing changed.');
+          const rule={...target.recurrence,time:mutation.time??target.recurrence.time,days:mutation.days??target.recurrence.days};
+          const first=mutation.kind==='change'?await eventAlarm.previewRecurringEdit(owner,target,rule):null;
+          if(!current())return null;
+          // Confirmation is a separate visible UI action. The native layer
+          // validates the exact previous instance again after the dialog.
+          if(spoken?.conversation)conversation.end('Review the exact alarm change.');
+          const confirmText=mutation.kind==='cancel'?'Cancel the entire repeating series?': 'Change to '+describeRecurring(target,rule)+'? Next: '+new Date(first!).toLocaleString();
+          setDraft('');setAlarmNotice('Review the device alarm confirmation. Nothing changed yet.');
+          const until=performance.now()+90000;
+          Alert.alert('Confirm recurring alarm',describeRecurring(target)+'\n'+confirmText,[
+            {text:'Keep unchanged',style:'cancel',onPress:()=>setAlarmNotice('Alarm unchanged.')},
+            {text:mutation.kind==='cancel'?'Cancel series':'Change alarm',onPress:()=>void(async()=>{
+              if(!current() || performance.now()>until || lock.current || !currentActions.current)return;
+              lock.current=true;setBusy(true);
+              try{
+                const result=mutation.kind==='cancel'?await eventAlarm.cancelRecurring(owner,target):await eventAlarm.editRecurring(owner,target,rule,first!);
+                if(!current())return;
+                const replacement=result.items.find(item=>item.eventId===target.eventId);
+                recentAlarm.current=replacement?{until:performance.now()+120000,selected:replacement.id,command:mutation}:null;
+                setAlarmNotice(mutation.kind==='cancel'?'Repeating series cancelled.':'Repeating alarm updated on this device.');
+              }catch{if(current())setAlarmNotice('Alarm change was not confirmed. Review Calendar & alarms and request again.');}
+              finally{lock.current=false;setBusy(false);}
+            })()}
+          ],{cancelable:false});
+          return null;
+        }catch{if(current())return display('Recurring alarm query or preview unavailable. Check Calendar & alarms. Nothing changed.');return null;}
+        finally{lock.current=false;setBusy(false);}
+      }
+      // An unrelated turn must not retain a selection or pending mutation.
+      recentAlarm.current=null;setAlarmNotice('');
+    }
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
     if (!pending) {
@@ -593,6 +652,7 @@ function Chat({ api, route, navigation, prefs, prefsBusy, prefsError, setPrefs }
       />
       <View style={styles.composerArea}>
         <Notice text={voiceLaunchNotice || voiceState.error || wakeState.notice || conversationState.notice} />
+        <Notice text={alarmNotice} />
         {chargingState.phase !== 'off' && <View style={styles.voiceSession}>
           <Text accessibilityLiveRegion="polite">{chargingState.phase === 'active' ? 'Charging mode · screen awake (15 min max)' : chargingState.phase === 'starting' ? 'Checking charging mode…' : 'Turning off charging mode…'}</Text>
           {chargingState.phase !== 'stopping' && <Button title="Turn off charging mode" onPress={() => charging.stop('Charging mode ended.')} />}
@@ -846,6 +906,7 @@ export default function App() {
         await Promise.all([
           briefingAlarm.refreshFromServer(owner, () => api.briefingSettings(), current),
           eventAlarm.refreshCalendar(owner,(connection,ids)=>api.calendarAlarmStatus(connection,ids),()=>current() && AppState.currentState==='active')
+            .then(()=>eventAlarm.renewBackgroundWatch(owner,api,()=>current() && AppState.currentState==='active'))
         ]);
       } catch { /* Keep bounded native schedule when offline; no private data in alarms. */ }
     };
@@ -916,7 +977,7 @@ export default function App() {
           <Stack.Screen name="Applications" options={{ title: "Job applications" }}>{({ route }) => <ApplicationsScreen api={api} jobKey={route.params?.jobKey} jobTitle={route.params?.jobTitle} />}</Stack.Screen>
           <Stack.Screen name="Calendar" options={{ title: "Calendar & alarms" }}>{() => <CalendarScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
           <Stack.Screen name="Gmail">{() => <GmailScreen api={api} owner={user.id} isCurrentOwner={() => entryAccount.current === user.id} />}</Stack.Screen>
-          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} prefs={chatPrefs.owner === user.id ? chatPrefs.prefs : defaultPreferences()} prefsBusy={chatPrefs.owner !== user.id || chatPrefs.busy} prefsError={chatPrefs.owner === user.id ? chatPrefs.error : ''} setPrefs={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
+          <Stack.Screen name="Chat" getId={({ params }) => params.id} options={({ route }) => ({ title: route.params.title })}>{props => <Chat key={props.route.params.id} {...props} api={api} owner={user.id} isCurrentOwner={()=>entryAccount.current===user.id} prefs={chatPrefs.owner === user.id ? chatPrefs.prefs : defaultPreferences()} prefsBusy={chatPrefs.owner !== user.id || chatPrefs.busy} prefsError={chatPrefs.owner === user.id ? chatPrefs.error : ''} setPrefs={patch => { void preferences.change(user.id, patch); }} />}</Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>}
   </SafeAreaProvider>;

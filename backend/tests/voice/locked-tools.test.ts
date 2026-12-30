@@ -14,7 +14,7 @@ const connectionId = '10000000-0000-4000-8000-000000000001';
 const initial = Date.parse('2026-12-28T10:00:00Z');
 const command = 'Buddy, I have an interview tomorrow at ten am remind me before fifteen minutes';
 const zone = 'Asia/Kolkata';
-function fixture(calendar = true, web = true, reminders = false) {
+function fixture(calendar = true, web = true, reminders = false, recurringAlarms = false) {
   let now = initial;
   const previewVoice = vi.fn<CalendarService['previewVoice']>().mockImplementation(async (_owner, text, timezone, date) => parseLockedEvent(text, date, timezone, connectionId));
   const createVoice = vi.fn<CalendarService['createVoice']>().mockImplementation(async (_owner, _req, _event, auth) => {
@@ -25,7 +25,7 @@ function fixture(calendar = true, web = true, reminders = false) {
   const generate = vi.fn().mockResolvedValue({ content: 'Ordinary answer.', toolCalls: [] });
   const active = vi.fn().mockResolvedValue(true);
   const service = new LockedVoiceService(() => ({ generate }), active, () => now, { previewVoice, createVoice }, { answer: webAnswer });
-  const token = service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar, web, reminders, timezone: zone } }).token;
+  const token = service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false, tools: { calendar, web, reminders, recurringAlarms, timezone: zone } }).token;
   return { service, token, previewVoice, createVoice, webAnswer, generate, active,
     ask: (text: string) => service.answerResult(token, text), advance: (ms: number) => { now += ms; } };
 }
@@ -302,4 +302,17 @@ it('routes explicit private queries to authenticated handoff, invalidates drafts
   expect(f.createVoice).not.toHaveBeenCalled();
   expect(f.webAnswer).not.toHaveBeenCalled();
   expect(f.generate).not.toHaveBeenCalled();
+});
+
+it('requires explicit recurring capability and exact single-use confirmation',async()=>{
+  const denied=fixture(false,false,true);
+  expect((await denied.ask('Wake me up every day at 8 AM')).standaloneAlarm).toBeUndefined();
+  expect((await denied.ask('Confirm alarm')).standaloneAlarm).toBeUndefined();
+  const f=fixture(false,false,true,true);
+  const preview=await f.ask('Wake me up every day at 8 AM');
+  expect(preview).toMatchObject({reminderConfirmationRequired:true,reply:expect.stringContaining('until cancelled')});
+  const receipt=await f.ask('Confirm alarm');
+  expect(receipt.standaloneAlarm).toMatchObject({recurrence:{zone,time:'08:00',days:[1,2,3,4,5,6,7]}});
+  expect((await f.ask('Confirm alarm')).standaloneAlarm).toBeUndefined();
+  expect((await f.ask('Cancel my morning alarm')).requiresUnlock).toBe(true);
 });
