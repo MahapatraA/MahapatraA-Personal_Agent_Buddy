@@ -1,3 +1,4 @@
+import type { PrivateVoiceScope } from "./api";
 import { AppState, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 
@@ -10,6 +11,9 @@ type NativeAssistant = {
   consumeEntryMode?(owner: string): Promise<unknown>;
   armPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string): Promise<boolean>;
   armPersistentPublicVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number): Promise<boolean>;
+  preparePrivateVoice?(owner: string, scopes: PrivateVoiceScope[]): Promise<{ id: string; publicKey: string } | null>;
+  discardPrivateVoice?(owner: string, id: string): Promise<void>;
+  armPrivateVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, config: { id: string; scopes: number }): Promise<boolean>;
   armToolVoiceWake?(owner: string, chargingOnly: boolean, language: string, origin: string, token: string, minutes: number, autoRearm: boolean, scopes: number): Promise<boolean>;
   resumeHandsFreeWake?(owner: string): Promise<boolean>;
   stopHandsFreeWake?(): Promise<void>;
@@ -50,8 +54,14 @@ export const assistantNative = {
     if (device.armExtendedHandsFreeWake) return await device.armExtendedHandsFreeWake(owner, chargingOnly, language, minutes, autoVoice) === true;
     return minutes === 15 && !autoVoice && await device.armHandsFreeWake?.(owner, chargingOnly, language) === true;
   },
-  async armPublicVoiceWake(owner: string, chargingOnly: boolean, language: string, grant: { origin: string; token: string }, minutes = 15, autoRearm = false, scopes = 0) {
+  privateVoiceSupported: () => typeof native()?.preparePrivateVoice === "function" && typeof native()?.armPrivateVoiceWake === "function",
+  async preparePrivateVoice(owner: string, scopes: PrivateVoiceScope[]) {
+    return foreground() ? await native()?.preparePrivateVoice?.(owner, scopes) ?? null : null;
+  },
+  async discardPrivateVoice(owner: string, id: string) { await native()?.discardPrivateVoice?.(owner, id); },
+  async armPublicVoiceWake(owner: string, chargingOnly: boolean, language: string, grant: { origin: string; token: string }, minutes = 15, autoRearm = false, scopes = 0, privateKeyId?: string) {
     const device = native();
+    if (privateKeyId) return foreground() && await device?.armPrivateVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes, autoRearm, { id: privateKeyId, scopes }) === true;
     if (scopes !== 0) return foreground() && await device?.armToolVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes, autoRearm, scopes) === true;
     if (autoRearm) return foreground() && await device?.armPersistentPublicVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token, minutes) === true;
     return foreground() && await device?.armPublicVoiceWake?.(owner, chargingOnly, language, grant.origin, grant.token) === true;

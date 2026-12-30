@@ -5,7 +5,7 @@ import org.junit.Test
 
 class PublicVoicePolicyTest {
   @Test fun identifiesExplicitPrivateReadsWithoutPublicToolAccess() {
-    for (text in listOf("What is my next meeting?", "Who called me?", "Read the second email", "What other unread emails do I have?", "Search the web for my inbox"))
+    for (text in listOf("What is my next meeting?", "Who called me?", "Read the second email", "What other unread emails do I have?", "Search the web for my inbox", "Check Gmail", "List reminders", "Show calendar", "Read saved memories"))
       assertTrue(text, PublicVoicePolicy.privateReadRequest(text))
     assertFalse(PublicVoicePolicy.privateReadRequest("Search the web for cricket"))
     assertFalse(PublicVoicePolicy.privateReadRequest("Schedule interview tomorrow at ten AM"))

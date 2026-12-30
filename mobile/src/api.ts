@@ -1,3 +1,4 @@
+export type PrivateVoiceScope = "email" | "event" | "reminder" | "memory" | "alarm" | "call";
 import { briefingAccess, semanticReply, type SemanticContext } from './briefing-semantic';
 import { z } from 'zod';
 
@@ -306,10 +307,10 @@ export class BuddyApi {
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
-  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }) {
+  async issueLockedVoice(minutes = 15, chargingOnly = false, autoRearm = false, tools?: { web: boolean; calendar: boolean; reminders?: boolean; timezone: string }, privateReads?: { publicKey: string; scopes: PrivateVoiceScope[] }) {
     if (!this.base.startsWith('https://')) throw new ApiError(0, 'Locked voice requires HTTPS.');
     const lease = await this.get(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresInSeconds: z.literal(minutes * 60) }),
-      '/api/locked-voice/lease', 'POST', tools ? { consent: true, minutes, chargingOnly, autoRearm, tools } : autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });
+      '/api/locked-voice/lease', 'POST', tools ? { consent: true, minutes, chargingOnly, autoRearm, tools, ...(privateReads ? { privateReads } : {}) } : autoRearm ? { consent: true, minutes, chargingOnly, autoRearm } : { consent: true });
     return { origin: this.base, token: lease.token };
   }
   async revokeLockedVoice(token: string) {

@@ -53,6 +53,20 @@ describe('mobile API', () => {
     await f.api.signIn(user.email, 'password');
     expect(await f.api.issueLockedVoice(15, false, false, { web: true, calendar: false, timezone: 'Asia/Kolkata' })).toEqual({ origin: 'https://buddy.example', token });
   });
+  it('registers only explicit private read scopes and a public key using ordinary account auth', async () => {
+    const token = 'x'.repeat(43);
+    const privateReads = { publicKey: 'p'.repeat(122), scopes: ['email', 'alarm'] as ('email'|'alarm')[] };
+    const tools = { web: false, calendar: false, timezone: 'Asia/Kolkata' };
+    const f = fixture((path, init) => {
+      if (path.endsWith('/login')) return json({ user, ...pair(1) });
+      expect(path).toBe('/api/locked-voice/lease');
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer access1' });
+      expect(JSON.parse(String(init?.body))).toEqual({ consent: true, minutes: 15, chargingOnly: false, autoRearm: false, tools, privateReads });
+      return json({ token, expiresInSeconds: 900 });
+    });
+    await f.api.signIn(user.email, 'password');
+    expect(await f.api.issueLockedVoice(15, false, false, tools, privateReads)).toEqual({ origin: 'https://buddy.example', token });
+  });
   it('only permits HTTPS outside local development and rejects URL credentials', () => {
     expect(validateBaseUrl('http://10.0.2.2:3000', true)).toBe('http://10.0.2.2:3000');
     expect(() => validateBaseUrl('http://10.0.2.2:3000', false)).toThrow();

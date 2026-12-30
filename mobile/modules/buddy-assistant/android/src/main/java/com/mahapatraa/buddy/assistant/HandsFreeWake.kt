@@ -164,7 +164,7 @@ internal object HandsFreeWake {
       session = null; phase = "stopped"; reason = message
       context.stopService(Intent(context, BuddyHandsFreeWakeService::class.java))
     }
-    if (clearWake) { continuation = null; clearInvitation(context); PrivateVoiceEntry.clear(context) }
+    if (clearWake) { PrivateVoiceKeys.clear(); continuation = null; clearInvitation(context); PrivateVoiceEntry.clear(context) }
   }
   fun ended(context: Context, token: String, message: String) {
     if (session?.token == token) {
@@ -174,6 +174,7 @@ internal object HandsFreeWake {
     }
   }
   fun reconcile(context: Context, owner: String?) {
+    if (owner == null) PrivateVoiceKeys.clear()
     AssistantEntry.reconcile(owner)
     PrivateVoiceEntry.reconcile(context, owner)
     if (continuation?.owner != owner) continuation = null

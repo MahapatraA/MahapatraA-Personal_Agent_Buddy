@@ -17,7 +17,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
-internal class PublicVoiceGrant(val origin: String, val token: String, val scopes: Int = 0) {
+internal class PublicVoiceGrant(val origin: String, val token: String, val scopes: Int = 0, val privateKey: PrivateVoiceKey? = null) {
   private val revoked = AtomicBoolean(false)
   fun resetAfterCall(): Boolean {
     if (revoked.get() || !PublicVoicePolicy.validGrant(origin, token)) return false
@@ -31,7 +31,9 @@ internal class PublicVoiceGrant(val origin: String, val token: String, val scope
     } finally { conn.disconnect() }
   }
   fun revokeAsync() {
-    if (!PublicVoicePolicy.validGrant(origin, token) || !revoked.compareAndSet(false, true)) return
+    if (!revoked.compareAndSet(false, true)) return
+    privateKey?.destroy()
+    if (!PublicVoicePolicy.validGrant(origin, token)) return
     Thread({
       runCatching {
         val conn = URL(origin + "/api/locked-voice/lease").openConnection() as HttpsURLConnection
@@ -80,6 +82,12 @@ internal class PublicVoiceSession(
   @Volatile private var cancelled = false
   private var connection: HttpsURLConnection? = null
 
+  private var authInvitation: String? = null
+  private var privateToken: String? = null
+  private var privateUntil = 0L
+  private var privateTurns = 0
+  private val privateLocal by lazy { PrivateVoiceLocalReads(context, owner, wakeToken, grant.privateKey?.scopes.orEmpty()) { privateValid() && allowed() } }
+  private fun privateValid() = privateToken != null && PrivateVoicePolicy.canRead(SystemClock.elapsedRealtime(), privateUntil, HandsFreeWake.session?.let { it.owner == owner && it.token == wakeToken } == true, !closed)
   private fun live(g: Int) = !closed && g == generation && allowed()
   fun start(initialCommand: String = "") {
     if (closed || !allowed()) { finish("Public voice unavailable."); return }
@@ -110,6 +118,7 @@ internal class PublicVoiceSession(
   private fun watch() {
     if (closed) return
     if (!allowed()) { finish("Public voice permission or session ended."); return }
+    if (privateToken != null && (!privateValid() || !PrivateVoiceKeys.supported(context))) { finish("Private conversation expired."); return }
     if (model?.stalled(SystemClock.elapsedRealtime()) == true) retryCapture(generation, fallback = true)
     main.postDelayed({ watch() }, 1000L)
   }
@@ -154,6 +163,7 @@ internal class PublicVoiceSession(
 
   private fun retryCapture(g: Int, fallback: Boolean = false) {
     if (!live(g)) return
+    if (privateToken != null) { finish("Private conversation interrupted."); return }
     // A recognition failure is not confirmation; never carry a pending
     // call or event approval across an interrupted capture.
     pendingCall = null
@@ -266,6 +276,8 @@ internal class PublicVoiceSession(
       PublicVoicePolicy.SpokenEnd.NONE -> {}
     }
     turns++
+    if (privateToken != null) { askPrivate(question); return }
+    if (PublicVoicePolicy.privateReadRequest(question) && grant.privateKey != null) { beginPrivate(question); return }
     if ((priorCall != null || priorChoices != null) && LockedCallPolicy.cancels(question)) {
       speak("Call cancelled.", ::listen); return
     }
@@ -302,7 +314,7 @@ internal class PublicVoiceSession(
           else endConversation("Voice service unavailable.", recovery = true)
         }
         else {
-          if (reply.requiresUnlock) { privateHandoff(question); return@post }
+          if (reply.requiresUnlock) { if (grant.privateKey != null && PublicVoicePolicy.privateReadRequest(question)) beginPrivate(question) else privateHandoff(question); return@post }
           confirmationPending = calendarAllowed && reply.confirmationRequired
           reminderConfirmationPending = reminderAllowed && reply.reminderConfirmationRequired
           val spoken = if (reply.standaloneAlarm != null) {
@@ -387,6 +399,93 @@ internal class PublicVoiceSession(
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
   private data class StandaloneResult(val id: String, val title: String, val at: Long)
+  private fun beginPrivate(question: String) {
+    val key = grant.privateKey?.takeIf { it.owner == owner } ?: run { privateHandoff(question); return }
+    releaseMic()
+    speak("Authenticate using the Buddy notification to continue privately. Answers may be spoken aloud.", {
+      phase("voice-authenticating")
+      val request = ++generation
+      Thread({
+        val challenge = runCatching { privatePost("challenge", JSONObject()) }.getOrNull()
+        main.post {
+          if (!live(request)) return@post
+          val nonce = challenge?.optString("nonce").orEmpty()
+          val ttl = challenge?.optInt("expiresInSeconds", 0) ?: 0
+          if (!PrivateVoicePolicy.token(nonce) || ttl !in 1..60) { privateHandoff(question); return@post }
+          val deadline = SystemClock.elapsedRealtime() + ttl * 1000L
+          authInvitation = PrivateVoiceAuthentication.offer(context, key, grant.token, nonce, deadline) { proof ->
+            authInvitation = null
+            if (live(request)) {
+              if (proof == null) privateHandoff(question)
+              else authorizePrivate(question, nonce, proof)
+            }
+          }
+          if (authInvitation == null) privateHandoff(question)
+        }
+      }, "BuddyPrivateChallenge").start()
+      main.postDelayed({ if (live(request) && authInvitation == null) privateHandoff(question) }, 15_000L)
+    })
+  }
+  private fun authorizePrivate(question: String, nonce: String, proof: String) {
+    val request = ++generation
+    phase("voice-authenticating")
+    val started = SystemClock.elapsedRealtime()
+    Thread({
+      val result = runCatching { privatePost("authorize", JSONObject().put("nonce", nonce).put("proof", proof)) }.getOrNull()
+      main.post {
+        if (!live(request)) return@post
+        val token = result?.optString("token").orEmpty()
+        val ttl = result?.optInt("expiresInSeconds", 0) ?: 0
+        val deadline = PrivateVoicePolicy.deadline(started, SystemClock.elapsedRealtime(), ttl, 120)
+        if (!PrivateVoicePolicy.token(token) || deadline == null) {
+          privateHandoff(question); return@post
+        }
+        privateToken = token; privateUntil = deadline; privateTurns = 0
+        askPrivate(question)
+      }
+    }, "BuddyPrivateAuthorize").start()
+    main.postDelayed({ if (live(request)) privateHandoff(question) }, 15_000L)
+  }
+  private fun askPrivate(question: String) {
+    val token = privateToken
+    if (token == null || !privateValid() || !PrivateVoicePolicy.canStartTurn(privateTurns)) { finish("Private conversation ended."); return }
+    privateTurns++
+    releaseMic()
+    phase("voice-thinking")
+    val request = ++generation
+    Thread({
+      val answer = runCatching { privatePost("answer", JSONObject().put("privateToken", token).put("question", question)) }.getOrNull()
+      main.post {
+        if (!live(request)) return@post
+        if (!privateValid() || answer == null) { finish("Private authorization expired or service unavailable."); return@post }
+        val local = answer.optJSONObject("local")
+        val text = if (local != null) privateLocal.answer(local.optString("kind"), local.optString("selector"), local.optInt("index", -1))
+          else { privateLocal.clear(); answer.optString("reply") }
+        if (!privateValid() || !allowed() || text.isBlank()) { finish("Private information unavailable."); return@post }
+        speak(text.take(700), ::listen)
+      }
+    }, "BuddyPrivateRead").start()
+    main.postDelayed({ if (live(request)) finish("Private request timed out.") }, 40_000L)
+  }
+  private fun privatePost(path: String, payload: JSONObject): JSONObject {
+    check(path in setOf("challenge", "authorize", "answer"))
+    val conn = URL(grant.origin + "/api/locked-voice/private/" + path).openConnection() as HttpsURLConnection
+    try {
+      synchronized(transportLock) { check(!cancelled); connection = conn }
+      conn.requestMethod = "POST"; conn.instanceFollowRedirects = false
+      conn.connectTimeout = 5_000; conn.readTimeout = if (path == "answer") 30_000 else 8_000
+      conn.setRequestProperty("Authorization", "Bearer " + grant.token)
+      conn.setRequestProperty("Content-Type", "application/json")
+      conn.doOutput = true
+      conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+      check(conn.responseCode == 200)
+      return JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+        val buffer = CharArray(4096); val text = StringBuilder()
+        while (true) { val n = reader.read(buffer); if (n < 0) break; check(text.length + n <= 8192); text.append(buffer, 0, n) }
+        text.toString()
+      })
+    } finally { synchronized(transportLock) { if (connection === conn) connection = null }; conn.disconnect() }
+  }
   private fun privateHandoff(question: String) {
     val active = HandsFreeWake.session?.takeIf { it.owner == owner && it.token == wakeToken }
     val offered = active != null && allowed() && PrivateVoiceEntry.offer(context, owner, question, active.until)
@@ -449,6 +548,10 @@ internal class PublicVoiceSession(
     }
   }
   private fun endConversation(reason: String, recovery: Boolean = false) {
+    if (privateToken != null || authInvitation != null) {
+      // Never rearm an authenticated conversation across an interruption.
+      finish(reason); return
+    }
     if (!autoRearm) { if (recovery) finish(reason) else speak("Goodbye.", { finish(reason) }); return }
     if (closed || !allowed()) { finish(reason); return }
     releaseMic()
@@ -494,6 +597,9 @@ internal class PublicVoiceSession(
   fun close(revoke: Boolean = true) {
     if (closed) return
     closed = true; generation++
+    PrivateVoiceAuthentication.cancel(context, authInvitation); authInvitation = null
+    if (privateToken != null) privateLocal.clear()
+    privateToken = null; privateUntil = 0
     pendingCall = null
     pendingChoices = null
     cancelled = true

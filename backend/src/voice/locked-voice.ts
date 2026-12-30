@@ -13,13 +13,16 @@ import { classifyWebCommand, freshnessCandidate } from '../integrations/web-sear
 import { classifyFreshness } from '../integrations/web-search/freshness';
 import { eventCancellation, eventConfirmation, reminderConfirmation, eventPreview, isEventRequest, noLockedTools, pendingVoiceEvent, validLockedTools, type LockedTools, type LockedReply, type PendingVoiceEvent } from './locked-tools';
 
+import { PrivateVoiceAuthorization, PRIVATE_TURNS, type PrivateRegistration } from './private-authorization';
+import { PrivateReadService, type PrivateReadContext } from './private-read';
+
 const MAX_SESSIONS = 1000;
 const MAX_TURNS = 12;
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const unlockReply = 'Please unlock Buddy to use personal information or perform an action.';
 
-export interface VoiceLeaseOptions { autoRearm: boolean; minutes: number; chargingOnly: boolean; tools?: LockedTools }
+export interface VoiceLeaseOptions { autoRearm: boolean; minutes: number; chargingOnly: boolean; tools?: LockedTools; privateReads?: PrivateRegistration }
 const defaultOptions: VoiceLeaseOptions = { autoRearm: false, minutes: 15, chargingOnly: false };
 export function validVoiceLease(options: VoiceLeaseOptions): boolean {
   if (options.tools && !validLockedTools(options.tools)) return false;
@@ -28,13 +31,14 @@ export function validVoiceLease(options: VoiceLeaseOptions): boolean {
     : options.minutes === 15;
 }
 interface Lease {
+  privateTimer?: ReturnType<typeof setTimeout>; privateAuth?: PrivateVoiceAuthorization; privateContext: PrivateReadContext; privateTurns: number;
   owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
 /** Explicit account reads must not be interpreted as draft fragments or sent
  * to a public model/web provider, even when another scoped tool is enabled. */
 export function privateReadRequest(text: string): boolean {
-  return /\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b/i.test(text) ||
+  return /\b(?:what|when|which|where|how many|read|check|list|show|fetch|tell me|summari[sz]e)\b.{0,50}\b(?:my|our) (?:[\w-]+ ){0,3}(?:calendar|schedule|e-?mails?|events?|meetings?|appointments?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /^\s*(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you )?(?:please )?(?:read|check|list|show|summari[sz]e|fetch)\s+(?:my |the )?(?:recent |pending |upcoming |saved )?(?:gmail|inbox|calendar|e-?mails?|meetings?|appointments?|events?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b/i.test(text) ||
     /\b(?:read|check|list|show|fetch|summari[sz]e|tell me about|search)\b.{0,80}\b(?:my|the|second|first|other)\s+(?:[\w-]+\s+){0,3}(?:e-?mails?|inbox|calendar|contacts?|reminders?|alarms?|messages?)\b/i.test(text);
 }
 export function requiresUnlock(text: string): boolean {
@@ -53,7 +57,8 @@ export class LockedVoiceService {
       tx ? hasActiveRefreshFamily(tx, owner, family, new Date()) : isActiveSession(owner, family),
     private readonly now: () => number = Date.now,
     private readonly calendar: Pick<CalendarService, 'previewVoice' | 'createVoice'> = new CalendarService(),
-    private readonly web: Pick<WebSearchService, 'answer'> = new WebSearchService(provider)
+    private readonly web: Pick<WebSearchService, 'answer'> = new WebSearchService(provider),
+    private readonly privateRead = new PrivateReadService()
   ) {}
   private remove(key: string) {
     const lease = this.leases.get(key);
@@ -62,6 +67,8 @@ export class LockedVoiceService {
     if (lease.timer) clearTimeout(lease.timer);
     lease.abort?.abort();
     lease.history = [];
+    if (lease.privateTimer) clearTimeout(lease.privateTimer);
+    lease.privateAuth?.clear(); lease.privateContext = {};
     lease.pending = undefined;
     lease.draft = undefined; lease.reminderDraft = undefined; lease.pendingReminder = undefined;
   }
@@ -70,6 +77,8 @@ export class LockedVoiceService {
   }
   issue(owner: string, family: string, options = defaultOptions) {
     if (!validVoiceLease(options)) throw new HttpError(400, 'Invalid voice duration.');
+    const privateAuth = options.privateReads ? new PrivateVoiceAuthorization(options.privateReads) : undefined;
+    if (privateAuth && !options.tools) throw new HttpError(400, 'Private voice requires a timezone.');
     const ttl = options.minutes * 60_000;
     const maxTurns = options.autoRearm ? Math.min(120, options.minutes * 2) : MAX_TURNS;
     this.sweep();
@@ -80,7 +89,7 @@ export class LockedVoiceService {
     const key = hash(token);
     const timer = setTimeout(() => this.remove(key), ttl);
     timer.unref();
-    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, reminderAttempts: 0, calendarAttempts: 0, webAttempts: 0, timer });
+    this.leases.set(key, { owner, family, expires: this.now() + ttl, turns: 0, conversationTurns: 0, maxTurns, resets: 0, autoRearm: options.autoRearm, busy: false, history: [], tools: { ...(options.tools ?? noLockedTools) }, reminderAttempts: 0, calendarAttempts: 0, webAttempts: 0, privateAuth, privateContext: {}, privateTurns: 0, timer });
     return { token, expiresInSeconds: ttl / 1000 };
   }
   revoke(token: string) {
@@ -101,9 +110,69 @@ export class LockedVoiceService {
       lease.pending = undefined;
       lease.draft = undefined;
       lease.reminderDraft = undefined; lease.pendingReminder = undefined;
+      if (lease.privateTimer) clearTimeout(lease.privateTimer);
+      lease.privateAuth?.clear(); lease.privateContext = {}; lease.privateTurns = 0;
       lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
+  }
+  private async withPrivate<T>(token: string, run: (lease: Lease, auth: PrivateVoiceAuthorization, check: () => Promise<void>) => Promise<T>): Promise<T> {
+    this.sweep();
+    const key = tokenPattern.test(token) ? hash(token) : '';
+    const lease = this.leases.get(key);
+    if (!lease?.privateAuth) throw unauthorized();
+    if (lease.busy || lease.turns >= lease.maxTurns || lease.conversationTurns >= MAX_TURNS) throw new HttpError(429, 'Voice session limit reached.');
+    lease.busy = true;
+    const current = () => this.leases.get(key) === lease && lease.expires > this.now();
+    const check = async () => {
+      if (!current() || !await this.active(lease.owner, lease.family) || !current()) {
+        this.remove(key); throw unauthorized();
+      }
+    };
+    try { await check(); return await run(lease, lease.privateAuth, check); }
+    finally { lease.busy = false; lease.abort = undefined; }
+  }
+  private clearPrivateContext(lease: Lease) {
+    lease.history = []; lease.pending = undefined; lease.draft = undefined;
+    lease.reminderDraft = undefined; lease.pendingReminder = undefined;
+    if (lease.privateTimer) clearTimeout(lease.privateTimer);
+    lease.privateContext = {}; lease.privateTurns = 0;
+  }
+  privateChallenge(token: string) {
+    return this.withPrivate(token, async (lease, auth) => {
+      this.clearPrivateContext(lease);
+      return auth.challenge(this.now(), lease.expires);
+    });
+  }
+  authorizePrivate(token: string, nonce: string, proof: string) {
+    return this.withPrivate(token, async (lease, auth) => {
+      this.clearPrivateContext(lease);
+      const result = auth.authorize(token, nonce, proof, this.now(), lease.expires);
+      // Drop private data at the private deadline even if no further utterance arrives.
+      lease.privateTimer = setTimeout(() => {
+        lease.privateContext = {};
+        lease.abort?.abort();
+      }, result.expiresInSeconds * 1000);
+      lease.privateTimer.unref();
+      return result;
+    });
+  }
+  privateAnswer(token: string, privateToken: string, question: string) {
+    return this.withPrivate(token, async (lease, auth, check) => {
+      const authorized = async () => {
+        await check();
+        if (!auth.valid(privateToken, this.now())) { lease.privateContext = {}; throw unauthorized(); }
+      };
+      await authorized();
+      if (lease.privateTurns >= PRIVATE_TURNS) { lease.privateContext = {}; throw unauthorized(); }
+      lease.privateTurns++; lease.turns++; lease.conversationTurns++;
+      const controller = new AbortController(); lease.abort = controller;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
+      const result = await this.privateRead.answer(lease.owner, auth.scopes, lease.tools.timezone, lease.privateContext,
+        question, new Date(this.now()), authorized, signal);
+      try { await authorized(); signal.throwIfAborted(); } catch (error) { lease.privateContext = {}; throw error; }
+      return result;
+    });
   }
   async answer(token: string, question: string): Promise<string> {
     return (await this.answerResult(token, question)).reply;
@@ -114,6 +183,7 @@ export class LockedVoiceService {
     const lease = this.leases.get(key);
     if (!lease || lease.expires <= this.now()) throw unauthorized();
     if (lease.busy || lease.turns >= lease.maxTurns || lease.conversationTurns >= MAX_TURNS) throw new HttpError(429, 'Voice session limit reached.');
+    if (lease.privateAuth?.engaged()) throw unauthorized();
     lease.busy = true;
     lease.turns++;
     lease.conversationTurns++;

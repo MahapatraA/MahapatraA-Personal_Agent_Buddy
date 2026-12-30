@@ -61,13 +61,16 @@ internal object PrivateVoiceEntry {
 class BuddyPrivateVoiceEntryActivity : Activity() {
   private var requested = false
   private var redeemed = false
+  private var privateAuth = false
   private fun token() = intent?.getStringExtra(PrivateVoiceEntry.TOKEN)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    if (!PrivateVoiceEntry.valid(token())) { finish(); return }
+    privateAuth = PrivateVoiceAuthentication.valid(token())
+    if (!privateAuth && !PrivateVoiceEntry.valid(token())) { finish(); return }
+    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     setShowWhenLocked(true)
     setContentView(TextView(this).apply {
-      text = "Unlock your device to continue in Buddy."
+      text = if (privateAuth) "Authenticate to continue. Private answers may be audible to others nearby." else "Unlock your device to continue in Buddy."
       textSize = 20f
       setPadding(32, 64, 32, 32)
     })
@@ -75,6 +78,7 @@ class BuddyPrivateVoiceEntryActivity : Activity() {
   override fun onPostResume() {
     super.onPostResume()
     if (isFinishing || requested) return
+    if (privateAuth) { requested = true; PrivateVoiceAuthentication.launch(this, token()); return }
     if (!PrivateVoiceEntry.valid(token())) { finish(); return }
     if (unlocked(this)) { redeem(); return }
     requested = true
@@ -92,7 +96,8 @@ class BuddyPrivateVoiceEntryActivity : Activity() {
     if (redeemed) AssistantEntry.open(this, issueEntry = false) else finish()
   }
   override fun onDestroy() {
-    if (!redeemed) PrivateVoiceEntry.cancel(this, token())
+    if (privateAuth) PrivateVoiceAuthentication.cancel(this, token())
+    else if (!redeemed) PrivateVoiceEntry.cancel(this, token())
     super.onDestroy()
   }
 }

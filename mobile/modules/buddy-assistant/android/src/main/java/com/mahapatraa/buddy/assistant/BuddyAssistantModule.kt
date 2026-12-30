@@ -64,6 +64,25 @@ class BuddyAssistantModule : Module() {
       if (!armed) grant.revokeAsync()
       armed
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("preparePrivateVoice") { owner: String, scopes: List<String> ->
+      appContext.currentActivity?.let { PrivateVoiceKeys.prepare(it, owner, scopes) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("discardPrivateVoice") { owner: String, id: String ->
+      PrivateVoiceKeys.discard(owner, id)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("armPrivateVoiceWake") { owner: String, chargingOnly: Boolean, language: String, origin: String, token: String, minutes: Int, autoRearm: Boolean, config: Map<String, Any> ->
+      val key = PrivateVoiceKeys.take(owner, config["id"] as? String ?: "")
+      val scopes = (config["scopes"] as? Number)?.toInt() ?: -1
+      val grant = PublicVoiceGrant(origin, token, scopes, key)
+      val armed = key != null && appContext.currentActivity?.let {
+        PublicVoicePolicy.validScopes(scopes) && (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL) || LockedCall.ready(it)) &&
+          (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALENDAR) || EventAlarm.voiceReady(it, owner)) &&
+          (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.REMINDER) || EventAlarm.voiceReady(it, owner)) &&
+          HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, false, grant, autoRearm)
+      } == true
+      if (!armed) grant.revokeAsync()
+      armed
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("resumeHandsFreeWake") { owner: String ->
       appContext.currentActivity?.let { HandsFreeWake.resume(it, owner) } == true
     }.runOnQueue(Queues.MAIN)
