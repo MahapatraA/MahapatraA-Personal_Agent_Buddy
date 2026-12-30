@@ -132,7 +132,7 @@ describe('mobile client → actual HTTP API → PostgreSQL', () => {
     expect((await request(h,'/api/conversations',watchToken)).status).toBe(401);
     const key=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
     const voice='/api/locked-voice';
-    const lease=await request(h,voice+'/lease',a.authorization(),'POST',{consent:true,autoRearm:true,privateReads:{publicKey:key.publicKey.export({type:'spki',format:'der'}).toString('base64url'),scopes:['alarm_edit']}});
+    const lease=await request(h,voice+'/lease',a.authorization(),'POST',{consent:true,autoRearm:true,tools:{web:false,calendar:false,timezone:'Asia/Kolkata'},privateReads:{publicKey:key.publicKey.export({type:'spki',format:'der'}).toString('base64url'),scopes:['alarm_edit']}});
     expect(lease.status).toBe(200);
     const {token:parent}=await lease.json() as {token:string};
     const lockedPost=(path:string,body:object,bearer='Bearer '+parent)=>request(h,voice+path,bearer,'POST',body);
