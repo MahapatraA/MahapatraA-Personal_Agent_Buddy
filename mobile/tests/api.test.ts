@@ -578,3 +578,13 @@ describe('fresh sign-in preference boundary', () => {
     expect(cleanup).not.toHaveBeenCalled();
   });
 });
+
+
+it('invalidates the authenticated session after unrecoverable preference persistence', async () => {
+  const f = fixture(path => path.endsWith('/login') ? json({ user, ...pair(1) }) : json({}));
+  await f.api.signIn(user.email, 'password');
+  await f.api.invalidatePreferenceSession();
+  expect(f.saved()).toBeNull();
+  expect(f.expired).toHaveBeenCalledOnce();
+  expect(f.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/logout'))).toHaveLength(1);
+});

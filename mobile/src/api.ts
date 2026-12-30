@@ -262,6 +262,13 @@ export class BuddyApi {
       }
     });
   }
+  /** A failed preference write AND deletion must invalidate the current
+   * authenticated session. Logout still attempts server revocation even if
+   * secure storage is unavailable; the expiration callback clears UI/native grants. */
+  async invalidatePreferenceSession(): Promise<void> {
+    try { await this.logout(); } finally { this.onExpired(); }
+  }
+
   async logout(): Promise<boolean> {
     if (this.logoutFlight) return this.logoutFlight;
     this.closing = true;

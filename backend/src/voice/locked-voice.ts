@@ -31,8 +31,15 @@ interface Lease {
   owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
 
+/** Explicit account reads must not be interpreted as draft fragments or sent
+ * to a public model/web provider, even when another scoped tool is enabled. */
+export function privateReadRequest(text: string): boolean {
+  return /\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b/i.test(text) ||
+    /\b(?:read|check|list|show|fetch|summari[sz]e|tell me about|search)\b.{0,80}\b(?:my|the|second|first|other)\s+(?:[\w-]+\s+){0,3}(?:e-?mails?|inbox|calendar|contacts?|reminders?|alarms?|messages?)\b/i.test(text);
+}
 export function requiresUnlock(text: string): boolean {
-  return /\b(?:my|our|someone.s)\s+(?:[\w-]+\s+){0,2}(?:emails?|gmails?|mail|inbox|calendar|schedule|events?|appointments?|contacts?|messages?|passwords?|accounts?|resume|applications?|briefing|memories|data|files?)\b/i.test(text) ||
+  return privateReadRequest(text) ||
+    /\b(?:my|our|someone.s)\s+(?:[\w-]+\s+){0,2}(?:emails?|gmails?|mail|inbox|calendar|schedule|events?|appointments?|contacts?|messages?|passwords?|accounts?|resume|applications?|briefing|memories|data|files?)\b/i.test(text) ||
     /^(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|dial|text|email|send|forward|delete|schedule|book|remind|set|cancel|change|apply|submit|monitor|track|open|read|summari[sz]e|summeri[sz]e)\b/i.test(text);
 }
 
@@ -131,6 +138,10 @@ export class LockedVoiceService {
       lease.draft = undefined;
       // Every new utterance invalidates the previous preview, except its exact confirmation.
       lease.pending = undefined;
+      if (privateReadRequest(question)) {
+        lease.history = [];
+        return { reply: unlockReply, requiresUnlock: true };
+      }
       if (eventConfirmation(question)) {
         if (!lease.tools.calendar || !pending || pending.expires <= this.now()) return { reply: 'No active event confirmation. Ask me to schedule the event again.' };
         if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };
@@ -162,7 +173,7 @@ export class LockedVoiceService {
       const activeReminder = previousReminder && previousReminder.expires > this.now() ? previousReminder : undefined;
       const reminder = !draftActive || activeReminder ? stepReminderDraft(question, activeReminder?.fields, this.now()) : null;
       if (reminder) {
-        if (!lease.tools.reminders) return { reply: unlockReply };
+        if (!lease.tools.reminders) return { reply: unlockReply, requiresUnlock: true };
         if (lease.reminderAttempts >= 3) return { reply: 'The locked alarm limit is reached. Unlock Buddy for more alarms.' };
         if (reminder.kind === 'cancel') return { reply: reminder.reply };
         if (reminder.kind === 'collect') {
@@ -181,7 +192,7 @@ export class LockedVoiceService {
         return { reply: 'Alarm cancelled. Nothing was scheduled.' };
       const step = stepEventDraft(question, draftActive?.fields, this.now());
       if (step || isEventRequest(question)) {
-        if (!lease.tools.calendar) return { reply: unlockReply };
+        if (!lease.tools.calendar) return { reply: unlockReply, requiresUnlock: true };
         if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };
         if (step?.kind === 'cancel') return { reply: step.reply };
         if (step?.kind === 'collect') {
@@ -203,6 +214,7 @@ export class LockedVoiceService {
       if (previousDraft && !draftActive)
         return { reply: 'The event draft expired. Please state the event again. Nothing was scheduled.' };
       if (orphanEventOffset(question)) return { reply: 'No active event draft. Please state the event name, date and time first. Nothing was scheduled.' };
+      if (requiresUnlock(question)) return { reply: unlockReply, requiresUnlock: true };
       let webCommand = classifyWebCommand(question);
       if (!webCommand && !requiresUnlock(question) && freshnessCandidate(question)) {
         if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };
@@ -223,7 +235,6 @@ export class LockedVoiceService {
         await check();
         return { reply: reply.slice(0, 700) };
       }
-      if (requiresUnlock(question)) return { reply: unlockReply };
       const userMessage: AIMessage = { role: 'user', content: question };
       const response = await this.provider().generate({
         messages: [{ role: 'system', content: 'You are Buddy in a public voice conversation. Answer general knowledge questions concisely in plain spoken language, in at most three short sentences. You have no account data, personal context, tools or live web access. Never claim to have performed an action. Ask the user to unlock Buddy for personal tasks, and say when you do not know current information. Do not request private details.' }, ...lease.history, userMessage],

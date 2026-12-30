@@ -288,3 +288,18 @@ describe('R3 locked standalone alarms', () => {
     expect((await f.ask('Set an alarm in 30 minutes')).reply).toContain('limit');
   });
 });
+
+
+it('routes explicit private queries to authenticated handoff, invalidates drafts, and never calls tools or the public model', async () => {
+  const f = fixture();
+  expect((await f.ask(command)).confirmationRequired).toBe(true);
+  const result = await f.ask('What is my next meeting?');
+  expect(result).toEqual({ reply: expect.stringContaining('unlock'), requiresUnlock: true });
+  expect((await f.ask('confirm event')).reply).toContain('No active');
+  for (const text of ['Who called me while sleeping?', 'Read the second email', 'What other unread emails do I have?', 'Search the web for my inbox']) {
+    expect((await f.ask(text)).requiresUnlock).toBe(true);
+  }
+  expect(f.createVoice).not.toHaveBeenCalled();
+  expect(f.webAnswer).not.toHaveBeenCalled();
+  expect(f.generate).not.toHaveBeenCalled();
+});

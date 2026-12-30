@@ -67,6 +67,9 @@ class BuddyAssistantModule : Module() {
     AsyncFunction("resumeHandsFreeWake") { owner: String ->
       appContext.currentActivity?.let { HandsFreeWake.resume(it, owner) } == true
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumePrivateVoiceDraft") { owner: String ->
+      appContext.currentActivity?.let { PrivateVoiceEntry.consume(it, owner) }
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("consumeEntryMode") { owner: String ->
       appContext.currentActivity?.let { AssistantEntry.consumeMode(it, owner) } ?: "none"
     }.runOnQueue(Queues.MAIN)
@@ -222,6 +225,7 @@ class BuddyAssistantModule : Module() {
       mapOf(
         "roleAvailable" to assistantRoleAvailable(activity),
         "roleHeld" to assistantRoleHeld(activity),
+        "voiceInteractionSelected" to voiceInteractionSelected(activity),
         "tilePromptAvailable" to (Build.VERSION.SDK_INT >= 33),
         "plugged" to isPlugged(activity),
         "unlocked" to unlocked(activity)

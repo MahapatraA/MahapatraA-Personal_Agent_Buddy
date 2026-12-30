@@ -285,8 +285,8 @@ internal class PublicVoiceSession(
       speak("Buddy alarm permissions or storage are unavailable. Unlock Buddy to schedule the alarm or event.", ::listen)
       return
     }
-    if (PublicVoicePolicy.requiresUnlock(question) && !(calendarAllowed && PublicVoicePolicy.calendarUtterance(question)) && !(reminderAllowed && PublicVoicePolicy.reminderUtterance(question))) {
-      speak("Please unlock Buddy to use personal information or perform an action.", ::listen)
+    if (PublicVoicePolicy.privateReadRequest(question) || (PublicVoicePolicy.requiresUnlock(question) && !(calendarAllowed && PublicVoicePolicy.calendarUtterance(question)) && !(reminderAllowed && PublicVoicePolicy.reminderUtterance(question)))) {
+      privateHandoff(question)
       return
     }
     discardDraftOnNextRequest = false
@@ -302,6 +302,7 @@ internal class PublicVoiceSession(
           else endConversation("Voice service unavailable.", recovery = true)
         }
         else {
+          if (reply.requiresUnlock) { privateHandoff(question); return@post }
           confirmationPending = calendarAllowed && reply.confirmationRequired
           reminderConfirmationPending = reminderAllowed && reply.reminderConfirmationRequired
           val spoken = if (reply.standaloneAlarm != null) {
@@ -386,7 +387,13 @@ internal class PublicVoiceSession(
   }
   private data class AlarmResult(val eventId: String, val start: Long, val at: Long)
   private data class StandaloneResult(val id: String, val title: String, val at: Long)
-  private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?, val reminderConfirmationRequired: Boolean, val standaloneAlarm: StandaloneResult?)
+  private fun privateHandoff(question: String) {
+    val active = HandsFreeWake.session?.takeIf { it.owner == owner && it.token == wakeToken }
+    val offered = active != null && allowed() && PrivateVoiceEntry.offer(context, owner, question, active.until)
+    // End/revoke the locked grant before entering ordinary authenticated chat.
+    speak(if (offered) "Unlock and open the Buddy notification to continue." else "Unlock Buddy and repeat your request.", { finish("Private request requires unlock.") })
+  }
+  private data class VoiceReply(val text: String, val confirmationRequired: Boolean, val alarm: AlarmResult?, val reminderConfirmationRequired: Boolean, val standaloneAlarm: StandaloneResult?, val requiresUnlock: Boolean)
   private fun ask(question: String, discardDraft: Boolean): VoiceReply {
     val conn = URL(grant.origin + "/api/locked-voice/answer").openConnection() as HttpsURLConnection
     try {
@@ -433,7 +440,9 @@ internal class PublicVoiceSession(
         StandaloneResult(id, title, it.getLong("at"))
       }
       check(alarm == null || standalone == null)
-      return VoiceReply(text, result.optBoolean("confirmationRequired", false), alarm, result.optBoolean("reminderConfirmationRequired", false), standalone)
+      val unlock = result.optBoolean("requiresUnlock", false)
+      check(!unlock || (alarm == null && standalone == null && !result.optBoolean("confirmationRequired") && !result.optBoolean("reminderConfirmationRequired")))
+      return VoiceReply(text, result.optBoolean("confirmationRequired", false), alarm, result.optBoolean("reminderConfirmationRequired", false), standalone, unlock)
     } finally {
       synchronized(transportLock) { if (connection === conn) connection = null }
       conn.disconnect()

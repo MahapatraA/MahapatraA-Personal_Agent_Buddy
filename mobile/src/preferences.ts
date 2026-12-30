@@ -25,7 +25,7 @@ export class PreferencesController {
   private state: PreferenceState = { owner: null, prefs: defaultPreferences(), busy: false, error: '' };
   private epoch = 0;
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(private store: PreferenceStorage, private origin: string, private notify: (state: PreferenceState) => void) {}
+  constructor(private store: PreferenceStorage, private origin: string, private notify: (state: PreferenceState) => void, private invalidateSession: () => void = () => {}) {}
   snapshot() { return this.state; }
   private update(state: PreferenceState) { this.state = state; this.notify(state); }
   private queue(task: () => Promise<void>) {
@@ -64,8 +64,14 @@ export class PreferencesController {
         if (epoch === this.epoch) this.update({ owner, prefs: next, busy: false, error: '' });
       } catch {
         // Best effort removal prevents a failed revocation from restoring stale consent.
-        await this.store.clear().catch(() => undefined);
-        if (epoch === this.epoch) this.update({ owner, prefs: defaultPreferences(), busy: false, error: unavailable });
+        let removed = false;
+        try { await this.store.clear(); removed = true; } catch { /* Invalidate the authenticated session below. */ }
+        if (epoch === this.epoch) {
+          this.update({ owner, prefs: defaultPreferences(), busy: !removed, error: unavailable });
+          // If even deletion fails, the on-disk opt-in may still exist. Do not
+          // keep an active refresh family that could restore it after restart.
+          if (!removed) this.invalidateSession();
+        }
       }
     });
   }

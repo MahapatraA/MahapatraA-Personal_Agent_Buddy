@@ -204,6 +204,8 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
       </>}
       {armed && <Button title="Stop Hey Buddy" disabled={busy} onPress={() => void run(assistantNative.stopWake)} />}
       {wake.extended && <>
+        {typeof wake.batteryPercent === 'number' && wake.batteryPercent >= 0 && <Text>Battery: {wake.batteryPercent}%. Listening stops at 10% when unplugged.</Text>}
+        {wake.microphoneMuted && <Notice text="Android microphone is muted. Enable it and arm Buddy again." />}
         <Text>{wake.batterySaver ? 'Battery saver is on. Android may interrupt listening.' : 'Battery saver is off.'} {wake.batteryUnrestricted ? 'Buddy is on Android’s power allowlist.' : 'Android battery restrictions may still apply.'}</Text>
         {wake.manufacturer?.toLowerCase() === 'samsung' && <Text>Samsung: if listening stops unexpectedly, check Buddy’s app battery setting and Battery → Background usage limits. Keep Buddy out of Sleeping / Deep sleeping apps only if you want longer sessions.</Text>}
         <Button title="Open Buddy Android settings" disabled={busy || armed} onPress={() => void run(() => Linking.openSettings())} />
@@ -216,8 +218,9 @@ export default function HandsFreeScreen({ api, owner, startChat, openChats, resu
       <Text>{status.plugged ? 'Charger connected.' : 'Charger not connected.'}</Text>
       <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>Android assistant shortcut</Text>
       <Text>{status.roleHeld ? 'Buddy is the selected assistant.' : status.roleAvailable ? 'Buddy is not the selected assistant.' : 'Android assistant selection is unavailable on this device.'}</Text>
+      {status.roleHeld && <Text>{status.voiceInteractionSelected ? 'Android voice interaction service selected. System invocation can use an already armed voice session.' : 'Assistant shortcut selected; voice interaction service is not active on this device.'}</Text>}
       {status.roleAvailable && !status.roleHeld && <Button title="Choose Buddy as device assistant" disabled={busy || !status.unlocked} onPress={() => Alert.alert('Change default assistant?',
-        'This may replace your current system assistant. Android will ask for approval. Buddy opens an unlock-first entry, not an always-listening system assistant. You can change back in device settings.',
+        'This may replace your current system assistant. Android will ask for approval. Buddy opens an unlock-first entry, with a system voice session on supported devices. Listening still requires explicit arming. You can change back in device settings.',
         [{ text: 'Cancel', style: 'cancel' }, { text: 'Open Android prompt', onPress: () => void run(assistantNative.requestRole) }])} />}
       <Button title="Manage default assistant" disabled={busy || !status.unlocked} onPress={() => void run(assistantNative.manageRole)} />
       <Text accessibilityRole="header" style={{ fontSize: 19, fontWeight: '700' }}>Quick Settings shortcut</Text>

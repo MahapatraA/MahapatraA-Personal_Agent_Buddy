@@ -10,6 +10,12 @@ internal object HandsFreeWakePolicy {
   // Bound even a broken engine that produces results almost instantly.
   fun attemptBudget(durationMs: Long): Int = (durationMs / 500L).toInt().coerceIn(1, 57_600)
   fun retryDelay(failures: Int): Long = if (failures <= 0) 750L else (1200L shl (failures - 1).coerceIn(0, 3)).coerceAtMost(10_000L)
+  // Keep a reserve while running a bounded microphone foreground service.
+  // Unknown capacity is not a fabricated low-battery reading.
+  fun powerAllowed(plugged: Boolean, percent: Int?) = plugged || percent == null || percent > 10
+  fun roleAuthorized(roleBound: Boolean, selected: Boolean) = !roleBound || selected
+  fun mayInvokeSystemAssistant(selected: Boolean, serviceOwnsMic: Boolean, scoped: Boolean, now: Long, until: Long) =
+    selected && serviceOwnsMic && scoped && now < until
   const val ENTRY_MS = 60 * 1000L
   const val MAX_ATTEMPTS = 180
   const val MAX_FAILURES = 5

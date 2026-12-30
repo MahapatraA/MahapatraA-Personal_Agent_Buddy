@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PublicVoicePolicyTest {
+  @Test fun identifiesExplicitPrivateReadsWithoutPublicToolAccess() {
+    for (text in listOf("What is my next meeting?", "Who called me?", "Read the second email", "What other unread emails do I have?", "Search the web for my inbox"))
+      assertTrue(text, PublicVoicePolicy.privateReadRequest(text))
+    assertFalse(PublicVoicePolicy.privateReadRequest("Search the web for cricket"))
+    assertFalse(PublicVoicePolicy.privateReadRequest("Schedule interview tomorrow at ten AM"))
+  }
   @Test fun secureOriginAndScopedCredential() {
     val token = "X".repeat(43)
     assertTrue(PublicVoicePolicy.validGrant("https://buddy.example", token))

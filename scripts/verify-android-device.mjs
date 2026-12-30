@@ -65,8 +65,12 @@ export function inspectManifest(raw, { dialerCandidate = false } = {}) {
   };
   const wake = privateComponent(ASSISTANT + 'BuddyHandsFreeWakeService', 'service');
   requireThat(wake.foregroundServiceType === 'microphone' || /^(?:\(type 0x[0-9a-f]+\))?0x0*80$/i.test(wake.foregroundServiceType ?? ''), 'APK wake service is not microphone-only.');
-  for (const name of ['BuddyWakeEntryActivity', 'BuddyBriefingAlarmActivity', 'BuddyEventAlarmActivity', 'BuddyTileEntryActivity']) privateComponent(ASSISTANT + name, 'activity');
+  for (const name of ['BuddyPrivateVoiceEntryActivity', 'BuddyWakeEntryActivity', 'BuddyBriefingAlarmActivity', 'BuddyEventAlarmActivity', 'BuddyTileEntryActivity']) privateComponent(ASSISTANT + name, 'activity');
   for (const name of ['BuddyBriefingAlarmReceiver', 'BuddyEventAlarmReceiver']) privateComponent(ASSISTANT + name, 'receiver');
+  for (const name of ['BuddyVoiceInteractionService', 'BuddyVoiceInteractionSessionService']) {
+    const voice = component(ASSISTANT + name, 'service');
+    requireThat(trueValue(voice.exported) && voice.permission === 'android.permission.BIND_VOICE_INTERACTION', 'APK voice interaction service is not system protected.');
+  }
   const screening = component(PHONE + 'BuddyCallScreeningService', 'service');
   requireThat(trueValue(screening.exported) && screening.permission === 'android.permission.BIND_SCREENING_SERVICE', 'APK screening service is not protected.');
   const phone = component(PHONE + 'BuddyInCallService', 'service');
