@@ -40,6 +40,21 @@ function fixture(scopes: PrivateScope[] = ['email','event','alarm','reminder','c
     advance:(ms:number)=>{now+=ms;}};
 }
 describe('authenticated private locked voice', () => {
+  it('revokes only the matching owner/family private Memory lease, including an in-flight read',async()=>{
+    const f=fixture(['memory']);
+    const token=await f.authorize();
+    let release!:(value:{id:string;title:string}[])=>void;
+    f.listMemory.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+    f.service.revokeConsent('other','family','memory');
+    const pending=f.service.privateAnswer(f.parent,token,'Show my saved memories');
+    const rejected=expect(pending).rejects.toMatchObject({status:401});
+    await vi.waitFor(()=>expect(f.listMemory).toHaveBeenCalledOnce());
+    f.service.revokeConsent('owner','family','memory');
+    release([{id:'private',title:'Private note'}]);
+    await rejected;
+    await expect(f.service.privateAnswer(f.parent,token,'Show my saved memories')).rejects.toMatchObject({status:401});
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it('requires ordinary account registration and a parent-bound one-use proof on the HTTP routes', async () => {
     const f=fixture();
     const app=express();app.use(express.json());app.use('/voice',createLockedVoiceRouter(f.service));app.use(errorHandler);

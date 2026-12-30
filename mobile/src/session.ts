@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { BuddyApi, validateBaseUrl, type TokenStore } from './api';
 const key = 'buddy.refresh.v1';
@@ -7,7 +8,7 @@ const store: TokenStore = {
   clear: () => SecureStore.deleteItemAsync(key)
 };
 export function createApi(onExpired: () => void, beforeSignIn: () => Promise<void>) {
-  return new BuddyApi(validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__), store, onExpired, fetch, beforeSignIn);
+  return new BuddyApi(validateBaseUrl(process.env.EXPO_PUBLIC_API_URL ?? '', __DEV__), store, onExpired, fetch, beforeSignIn, Crypto.randomUUID);
 }
 
 const preferencesKey = 'buddy.preferences.v1';

@@ -8,6 +8,7 @@ import { closeDatabase, getDatabase } from '../../src/db/client';
 import { backgroundJobs, users, refreshTokens, approvals } from '../../src/db/schema';
 import { signAccessToken } from '../../src/utils/jwt';
 import { cancelBriefingProposals } from '../../src/briefings/repository';
+import {semanticActionIdentity,actionFingerprint,semanticActionFingerprint,parseAction} from '../../src/approvals/actions';
 import { ApprovalRepository } from '../../src/approvals/repository';
 import { beginRun, finishRun, createConversation } from '../../src/repositories/conversation.repository';
 
@@ -74,19 +75,39 @@ describe('R2 briefing action and standalone reminder authorization', () => {
     expect(other.body.message.content).toContain('Nothing was scheduled');
     expect(generate).toHaveBeenCalledOnce();
   });
+  it('serializes cross-entry equivalent proposals and permits distinct work beyond 500 retained records',async()=>{
+    const a=await account(),db=getDatabase(),repo=new ApprovalRepository();
+    const first=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm',false,true);
+    const at=new Date(Date.now()+3600000).toISOString();
+    const payload={scheduledAt:at,deviceAlarm:{title:'Interview'}};
+    const secondConversation=await createConversation(db,a.userId);
+    const second=await beginRun(db,a.userId,secondConversation.id,randomUUID(),'Set alarm',false,true,null,false,true);
+    // Seed retained distinct terminal identities, not real side effects.
+    await db.insert(approvals).values(Array.from({length:501},(_,index)=>{
+      const action=parseAction('schedule_reminder',{...payload,deviceAlarm:{title:'Other '+index}}),id=randomUUID();
+      return {id,userId:a.userId,runId:first.run.id,callId:'seed-'+index,kind:action.kind,status:'executed' as const,payload:null,fingerprint:actionFingerprint(id,a.userId,first.run.id,action),semanticFingerprint:semanticActionFingerprint(id,a.userId,action),semanticIdentity:semanticActionIdentity(a.userId,action),expiresAt:new Date(Date.now()+600000)};
+    }));
+    // Use new runs because the per-run limit also includes historical rows.
+    await finishRun(db,a.userId,a.conversationId,first.run.id,{status:'completed',content:'seed'},{providerCalls:0,toolCalls:0,inputTokens:0,outputTokens:0});
+    const next=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm',false,true);
+    const results=await Promise.allSettled([repo.propose(a.userId,next.run.id,'one','schedule_reminder',payload),repo.propose(a.userId,second.run.id,'two','schedule_reminder',{...payload,deviceAlarm:{title:'INTERVIEW!'}})]);
+    expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect(results.filter(r=>r.status==='rejected')).toHaveLength(1);
+    await expect(repo.propose(a.userId,next.run.id,'distinct','schedule_reminder',{...payload,deviceAlarm:{title:'Round two'}})).resolves.toEqual(expect.any(String));
+  });
   it('recovers semantic deduplication from verified legacy pending payloads and bounded terminal witnesses',async()=>{
     const a=await account(),db=getDatabase(),repo=new ApprovalRepository();
     const payload={scheduledAt:new Date(Date.now()+3600000).toISOString(),deviceAlarm:{title:'Interview'}};
     const first=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm',false,true,null,false,true);
     const id=await repo.propose(a.userId,first.run.id,'one','schedule_reminder',payload);
-    await db.update(approvals).set({semanticFingerprint:null}).where(eq(approvals.id,id));
+    await db.update(approvals).set({semanticFingerprint:null,semanticIdentity:null}).where(eq(approvals.id,id));
     await finishRun(db,a.userId,a.conversationId,first.run.id,{status:'completed',content:'review'},{providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0});
     const row=await repo.get(a.userId,id);
     await repo.decide(a.userId,id,row.fingerprint,'approve',undefined,true);
     const [backfilled]=await db.select().from(approvals).where(eq(approvals.id,id));
     expect(backfilled.semanticFingerprint).not.toBeNull();expect(backfilled.payload).toBeNull();
-    await db.update(approvals).set({semanticFingerprint:null}).where(eq(approvals.id,id));
-    const next=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true,null,false,true);
+    await db.update(approvals).set({semanticFingerprint:null,semanticIdentity:null}).where(eq(approvals.id,id));
+    const next=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true);
     await expect(repo.propose(a.userId,next.run.id,'same','schedule_reminder',{...payload,deviceAlarm:{title:'INTERVIEW!'}})).rejects.toThrow('equivalent action');
     await expect(repo.propose(a.userId,next.run.id,'distinct','schedule_reminder',{...payload,deviceAlarm:{title:'Interview round 2'}})).resolves.toEqual(expect.any(String));
   });
@@ -99,7 +120,7 @@ describe('R2 briefing action and standalone reminder authorization', () => {
     await finishRun(db,a.userId,a.conversationId,first.run.id,{status:'completed',content:'review'}, {providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0});
     const row=await repo.get(a.userId,id);
     expect((await repo.decide(a.userId,id,row.fingerprint,'approve',undefined,true)).status).toBe('executed');
-    const second=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true,null,false,true);
+    const second=await beginRun(db,a.userId,a.conversationId,randomUUID(),'Set alarm again',false,true);
     await expect(repo.propose(a.userId,second.run.id,'one','schedule_reminder',payload)).rejects.toThrow('identical action');
     await expect(repo.propose(a.userId,second.run.id,'equivalent','schedule_reminder',{...payload,deviceAlarm:{title:' INTERVIEW! '}})).rejects.toThrow('equivalent action');
     const pending=await repo.propose(a.userId,second.run.id,'two','schedule_reminder',{...payload,deviceAlarm:{title:'Different event'}});

@@ -1,3 +1,4 @@
+import { revokeChatConsent } from '../services/chat-consent';
 import { freshKey,getFreshContext,publicFreshView } from '../briefings/fresh-context';
 import { getDatabase } from '../db/client';
 import { GoogleService } from '../integrations/google/service';
@@ -10,9 +11,16 @@ import { authenticate } from '../middleware/auth.middleware';
 import { rateLimit } from '../middleware/rate-limit.middleware';
 import { chatController } from '../controllers/chat.controller';
 import { ChatService } from '../services/chat.service';
-export function createChatRouter(service: ChatService,reader:Pick<GoogleService,'read'>=new GoogleService()) {
+export function createChatRouter(service: ChatService,reader:Pick<GoogleService,'read'>=new GoogleService(), revokeVoice?:(owner:string,family:string,scope:'actions'|'memory')=>void) {
   const router = Router();
   const limit=rateLimit({max:30,windowMs:60000,key:req=>req.user!.id});
+  router.post('/consent/revoke',authenticate,limit,async(req,res)=>{
+    const {scope,grant}=parse(z.strictObject({scope:z.enum(['actions','memory']),grant:z.uuid()}),req.body);
+    revokeVoice?.(userId(req),req.user!.sessionId,scope);
+    await revokeChatConsent(userId(req),req.user!.sessionId,scope,grant);
+    revokeVoice?.(userId(req),req.user!.sessionId,scope);
+    res.status(204).end();
+  });
   router.post('/result',authenticate,limit,async(req,res)=>{
     res.set('Cache-Control','no-store');
     const key=parse(freshKey,req.body);

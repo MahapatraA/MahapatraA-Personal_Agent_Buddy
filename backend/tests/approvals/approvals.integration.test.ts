@@ -35,6 +35,22 @@ const input = { title: 'Tea', content: 'Assam' };
 describe('M13 transactional approvals', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+  it('cancels a prior scoped approval on real authenticated revocation without a memory write',async()=>{
+    const a=await account(),b=await account();
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue({content:'review',toolCalls:[{id:'proposal',name:'memory_store',arguments:JSON.stringify(input)}]});
+    const app=createApp(new ChatService(()=>({generate})));
+    const conversationId=(await createConversation(getDatabase(),a.userId)).id,grant=randomUUID();
+    const data={conversationId,requestId:randomUUID(),message:'Save tea preference',allowActions:true,consentGrants:{actions:grant}};
+    await request(app).post('/api/chat').set('Authorization',a.auth).send(data).expect(200);
+    const [row]=(await request(app).get('/api/approvals').set('Authorization',a.auth)).body.items;
+    await request(app).post('/api/chat/consent/revoke').set('Authorization',b.auth).send({scope:'actions',grant}).expect(204);
+    expect((await request(app).get('/api/approvals/'+row.id).set('Authorization',a.auth)).body.status).toBe('pending');
+    await request(app).post('/api/chat/consent/revoke').set('Authorization',a.auth).send({scope:'actions',grant}).expect(204);
+    const result=await request(app).post('/api/approvals/'+row.id+'/approve').set('Authorization',a.auth).send({fingerprint:row.fingerprint,consent:true});
+    expect(result.body.status).toBe('cancelled');
+    expect(await memory.list(a.userId)).toEqual([]);
+    await request(app).post('/api/chat').set('Authorization',a.auth).send({...data,requestId:randomUUID()}).expect(409);
+  });
   it('requires chat opt-in, persists pending preview, binds request replay, denies cross-user and executes exact action once', async () => {
     const a = await account(), b = await account();
     const generate = vi.fn<AIProvider['generate']>().mockResolvedValueOnce({ content: '', toolCalls: [{ id: 'blocked', name: 'memory_store', arguments: JSON.stringify(input) }] })
@@ -101,7 +117,8 @@ describe('M13 transactional approvals', () => {
     const [job] = await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId, a.userId));
     expect(job).toMatchObject({ id: result.resultId, requestId: id, scheduledAt: new Date(scheduledAt) });
     const second = await run(a.userId);
-    const other = await repo.propose(a.userId, second.runId, 'one', 'schedule_reminder', { scheduledAt });
+    await expect(repo.propose(a.userId, second.runId, 'duplicate', 'schedule_reminder', { scheduledAt })).rejects.toThrow('equivalent action');
+    const other = await repo.propose(a.userId, second.runId, 'one', 'schedule_reminder', { scheduledAt:new Date(Date.parse(scheduledAt)+60000).toISOString() });
     await second.finish(); const otherRow = await repo.get(a.userId, other); enabled = false;
     expect(await repo.decide(a.userId, other, otherRow.fingerprint, 'approve')).toMatchObject({ status: 'failed', payload: null, errorCode: 'action_failed' });
     expect(await getDatabase().select().from(backgroundJobs).where(eq(backgroundJobs.userId, a.userId))).toHaveLength(1);
@@ -144,7 +161,8 @@ describe('M13 transactional approvals', () => {
     expect(await repo.get(a.userId, id)).toMatchObject({ status: 'executed', resultId: id, payload: null });
     expect((await repo.decide(a.userId, id, row.fingerprint, 'approve')).status).toBe('executed');
     const second = await run(a.userId);
-    const other = await repo.propose(a.userId, second.runId, 'calendar-event', 'calendar_create', event);
+    await expect(repo.propose(a.userId, second.runId, 'duplicate', 'calendar_create', event)).rejects.toThrow('equivalent action');
+    const other = await repo.propose(a.userId, second.runId, 'calendar-event', 'calendar_create', {...event,title:'OA round two'});
     await second.finish(); const pending = await repo.get(a.userId, other);
     await getDatabase().update(calendarConnections).set({ connectionId: randomUUID() }).where(eq(calendarConnections.userId, a.userId));
     expect(await repo.decide(a.userId, other, pending.fingerprint, 'approve')).toMatchObject({ status: 'failed', errorCode: 'action_failed' });

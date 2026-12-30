@@ -1,3 +1,4 @@
+import { HttpError } from '../errors/http-error';
 import {briefingReferenceSchema} from '../briefings/reference';
 import { boundedWork } from '../middleware/security.middleware';
 import type { Request, Response } from 'express';
@@ -8,12 +9,17 @@ import { parse, userId } from './conversation.controller';
 
 const runChat = boundedWork(8);
 const body = z.strictObject({
-  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional(), briefingActionOnly: z.literal(true).optional(), briefingUnified: z.literal(true).optional(), briefingReference:briefingReferenceSchema.optional(),queryContinuation:z.uuid().optional()
+  conversationId: z.uuid(), requestId: z.uuid(), message: z.string().trim().min(1).max(16000), useMemory: z.boolean().optional().default(false), allowActions: z.boolean().optional().default(false), deviceTimezone: z.string().min(1).max(100).refine(validTimezone).optional(), briefingActionOnly: z.literal(true).optional(), briefingUnified: z.literal(true).optional(), briefingReference:briefingReferenceSchema.optional(),queryContinuation:z.uuid().optional(),consentGrants:z.strictObject({actions:z.uuid().optional(),memory:z.uuid().optional()}).optional()
 }).refine(input=>!input.queryContinuation||!!(input.briefingUnified&&!input.briefingReference),'Query pagination requires an authorized briefing context.').refine(input=>!input.briefingReference||!!(input.allowActions&&(input.briefingUnified||input.briefingActionOnly)), 'Reference requires briefing action consent.').refine(input => !input.briefingActionOnly || (input.allowActions && !input.useMemory && !input.briefingUnified), 'Briefing actions require explicit action permission and memory off.');
 export function chatController(service: ChatService) {
   return async (req: Request, res: Response): Promise<void> => {
     const input = parse(body, req.body);
     const actor = userId(req);
+    const {consentGrants,...request}=input;
+    // Session ID is authenticated, never supplied by the client.
+    if(consentGrants && (!!consentGrants.actions!==input.allowActions||!!consentGrants.memory!==input.useMemory))
+      throw new HttpError(400,'Grant must match explicit turn consent.');
+    const consent={sessionId:req.user!.sessionId,...consentGrants};
     const streaming = req.accepts(['json', 'text/event-stream']) === 'text/event-stream';
     const abort = new AbortController();
     const onClose = () => { if (!res.writableEnded) abort.abort(); };
@@ -27,7 +33,7 @@ export function chatController(service: ChatService) {
       res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     try {
-      const result = await runChat(() => service.send({ userId: actor, ...input, signal: abort.signal }, send));
+      const result = await runChat(() => service.send({ userId: actor, ...request, consent, signal: abort.signal }, send));
       if (res.destroyed || res.writableEnded) return;
       if (streaming) {
         send(result.run.status === 'completed' ? 'done' : 'error', result);

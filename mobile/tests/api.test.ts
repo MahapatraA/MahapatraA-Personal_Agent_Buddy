@@ -4,6 +4,7 @@ import { BuddyApi, googleAuthorizationUrl, validateBaseUrl, type TokenStore } fr
 const user = { id: '00000000-0000-4000-8000-000000000001', email: 'test@example.org' };
 const conversationId = '00000000-0000-4000-8000-000000000002';
 const requestId = '00000000-0000-4000-8000-000000000003';
+const stored = (token: string, origin = "https://buddy.example") => JSON.stringify({ v: 2, origin, token });
 const pair = (n: number) => ({ accessToken: 'access' + n, refreshToken: 'refresh' + n });
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 function fixture(handler: (path: string, init?: RequestInit) => Response | Promise<Response>, initial: string | null = null) {
@@ -75,9 +76,9 @@ describe('mobile API', () => {
     expect(validateBaseUrl('https://example.org/', false)).toBe('https://example.org');
   });
   it('restores by rotating refresh and loading the account', async () => {
-    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : json({ user }), 'refresh1');
+    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : json({ user }), stored('refresh1'));
     expect(await f.api.restore()).toEqual(user);
-    expect(f.saved()).toBe('refresh2');
+    expect(f.saved()).toBe(stored('refresh2'));
     expect(f.fetcher.mock.calls[1]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access2' });
   });
   it('single-flights concurrent refresh and retries protected API once', async () => {
@@ -90,7 +91,7 @@ describe('mobile API', () => {
     await f.api.signIn(user.email, 'password');
     expect(await Promise.all([f.api.me(), f.api.me()])).toEqual([user, user]);
     expect(rotations).toBe(1);
-    expect(f.saved()).toBe('refresh2');
+    expect(f.saved()).toBe(stored('refresh2'));
   });
   it('does not replay an ambiguous rotation and expires the session', async () => {
     const f = fixture(path => {
@@ -200,7 +201,7 @@ describe('mobile API', () => {
     await expect(api.me()).rejects.toThrow();
   });
   it('revokes a restored family if loading the account fails', async () => {
-    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : path.endsWith('/logout') ? json({}) : path.endsWith('/login') ? json({ user, ...pair(3) }) : json({}, 503), 'refresh1');
+    const f = fixture(path => path.endsWith('/refresh') ? json(pair(2)) : path.endsWith('/logout') ? json({}) : path.endsWith('/login') ? json({ user, ...pair(3) }) : json({}, 503), stored('refresh1'));
     await expect(f.api.restore()).rejects.toThrow();
     expect(f.saved()).toBeNull();
     expect(f.fetcher.mock.calls.some(([url]) => String(url).endsWith('/logout'))).toBe(true);
@@ -584,7 +585,7 @@ describe('fresh sign-in preference boundary', () => {
     expect(fetcher).not.toHaveBeenCalled(); expect(store.write).not.toHaveBeenCalled();
   });
   it('normal authenticated-session restoration does not clear preferences', async () => {
-    const store: TokenStore = { read: async () => 'previous', write: async () => {}, clear: async () => {} };
+    const store: TokenStore = { read: async () => stored('previous'), write: async () => {}, clear: async () => {} };
     const cleanup = vi.fn(async () => {});
     const fetcher = vi.fn(async (url: string) => url.endsWith('/refresh') ? json(pair(2)) : json({ user }));
     const api = new BuddyApi('https://buddy.example', store, vi.fn(), fetcher as typeof fetch, cleanup);
@@ -601,4 +602,35 @@ it('invalidates the authenticated session after unrecoverable preference persist
   expect(f.saved()).toBeNull();
   expect(f.expired).toHaveBeenCalledOnce();
   expect(f.fetcher.mock.calls.filter(([url]) => String(url).endsWith('/logout'))).toHaveLength(1);
+});
+
+describe('origin-bound restore and consent withdrawal',()=>{
+  it.each(['legacy-secret',stored('foreign-secret','https://other.example'),JSON.stringify({v:2,origin:'https://buddy.example',token:42})])('discards unverifiable or foreign credential without any network request',async initial=>{
+    const f=fixture(()=>{throw Error('network must not run');},initial);
+    expect(await f.api.restore()).toBeNull();
+    expect(f.saved()).toBeNull();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.expired).toHaveBeenCalledOnce();
+  });
+  it('never retries a memory turn after withdrawal during a delayed unauthorized response',async()=>{
+    let reply!:(r:Response)=>void;
+    const deferred=new Promise<Response>(resolve=>{reply=resolve;});
+    const f=fixture((path)=>{
+      if(path.endsWith('/login'))return json({user,...pair(1)});
+      if(path.endsWith('/consent/revoke'))return new Response(null,{status:204});
+      if(path.endsWith('/chat'))return deferred;
+      throw Error('Unexpected retry');
+    });
+    await f.api.signIn(user.email,'password');
+    const turn=f.api.chat({conversationId,requestId,message:'Recall tea',useMemory:true});
+    const rejected=expect(turn).rejects.toThrow();
+    await vi.waitFor(()=>expect(f.fetcher.mock.calls.some(([url])=>String(url).endsWith('/chat'))).toBe(true));
+    const version=f.api.consentVersion('memory');
+    await f.api.revokeConsent('memory');
+    expect(f.api.consentVersion('memory')).toBe(version+1);
+    reply(json({},401));
+    await rejected;
+    expect(f.fetcher.mock.calls.filter(([url])=>String(url).endsWith('/chat'))).toHaveLength(1);
+    expect(f.fetcher.mock.calls.filter(([url])=>String(url).endsWith('/refresh'))).toHaveLength(0);
+  });
 });

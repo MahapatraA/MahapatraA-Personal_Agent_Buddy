@@ -1,13 +1,15 @@
 import { disableBriefingSource, cancelBriefingProposals } from '../../briefings/repository';
 import { and, eq, gt, isNull, lte } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../../db/client';
-import { calendarConnections, calendarOAuthAttempts, users } from '../../db/schema';
+import { calendarConnections, calendarOAuthAttempts, calendarActionClaims, users } from '../../db/schema';
 import { HttpError } from '../../errors/http-error';
 import { GoogleGrantRevoked } from '../google/oauth-client';
 import { decrypt, encrypt, hash, secret, type GoogleConfig } from '../google/config';
 import { calendarConfig, requireCalendarConfig, calendarWritesEnabled } from './config';
 import { CalendarClient, validateWindow, type AlarmEventState } from './client';
 import { buildManualEvent, validateEvent, type EventInput, type ManualEventInput } from './event';
+import {actionFingerprint,semanticActionIdentity} from '../../approvals/actions';
+import {equivalentApproval,equivalentCalendarClaim} from '../../approvals/identity-repository';
 import { parseLockedEvent } from '../../voice/locked-tools';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
@@ -125,11 +127,13 @@ export class CalendarService {
   }
   // Called only while holding the owner lock. Disconnect/reconnect
   // cannot race insertion; the preview is bound to the exact authorized connection.
-  async createApproved(tx: Transaction, userId: string, approvalId: string, event: EventInput, now: Date, authorization?: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }) {
+  async createApproved(tx: Transaction, userId: string, approvalId: string, event: EventInput, now: Date, authorization?: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }, onDispatch?:()=>void) {
     if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
     validateEvent(event, now);
     const [connection] = await tx.select().from(calendarConnections).where(eq(calendarConnections.userId, userId));
     if (!connection?.writeAccess || connection.connectionId !== event.connectionId) throw notConnected();
+    const action={kind:'calendar_create' as const,...event};
+    if(await equivalentCalendarClaim(tx,userId,action,approvalId))throw new HttpError(409,'An equivalent Calendar action already exists.');
     const cfg = this.configuration(), client = this.clientFactory(cfg, true);
     const deadline = AbortSignal.timeout(15000);
     const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline;
@@ -148,6 +152,7 @@ export class CalendarService {
     try {
       await authorization?.check(tx);
       signal.throwIfAborted();
+      onDispatch?.();
       return await client.create(pair.access, approvalId, event, new Date(), signal);
     } catch { return null; }
   }
@@ -158,14 +163,45 @@ export class CalendarService {
     if (!connection?.writeAccess) throw notConnected();
     return parseLockedEvent(text, now, timezone, connection.connectionId);
   }
-  async createVoice(userId: string, requestId: string, event: EventInput, authorization: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }) {
-    const result = await this.database().transaction(async tx => {
-      await lockUser(tx, userId);
-      await authorization.check(tx);
-      return this.createApproved(tx, userId, requestId, event, new Date(), authorization);
+  private async createDirect(userId:string,requestId:string,event:EventInput,authorization?:{signal:AbortSignal;check:(tx?:Transaction)=>Promise<void>}){
+    const action={kind:'calendar_create' as const,...event};
+    const exact=actionFingerprint(requestId,userId,requestId,action);
+    const identity=semanticActionIdentity(userId,action)!;
+    const reserved=await this.database().transaction(async tx=>{
+      await lockUser(tx,userId);
+      await authorization?.check(tx);
+      authorization?.signal.throwIfAborted();
+      const [old]=await tx.select().from(calendarActionClaims).where(and(eq(calendarActionClaims.userId,userId),eq(calendarActionClaims.id,requestId)));
+      if(old){
+        if(old.exact!==exact)throw new HttpError(409,'Calendar request ID already used with different input.');
+        return {claimed:false,result:old.resultId};
+      }
+      validateEvent(event,new Date());
+      const [connection]=await tx.select().from(calendarConnections).where(eq(calendarConnections.userId,userId));
+      if(!this.writesEnabled()||!connection?.writeAccess||connection.connectionId!==event.connectionId)throw notConnected();
+      if(await equivalentApproval(tx,userId,action,false)||await equivalentCalendarClaim(tx,userId,action))throw new HttpError(409,'An equivalent Calendar action already exists; check Calendar.');
+      await tx.insert(calendarActionClaims).values({userId,id:requestId,identity,exact,eventEnd:new Date(event.end)});
+      return {claimed:true,result:null};
     });
-    if (!result) throw new HttpError(502, 'Calendar creation not confirmed. Check Google Calendar before trying again.');
-    return { id: result.replace(/-/g, '') };
+    if(!reserved.claimed){
+      if(reserved.result)return {id:reserved.result.replace(/-/g,'')};
+      throw new HttpError(502,'Calendar creation not confirmed. Check Google Calendar before trying again.');
+    }
+    let dispatched=false;
+    try{
+      const result=await this.database().transaction(async tx=>{
+        await lockUser(tx,userId);
+        const result=await this.createApproved(tx,userId,requestId,event,new Date(),authorization,()=>{dispatched=true;});
+        if(result)await tx.update(calendarActionClaims).set({resultId:result}).where(and(eq(calendarActionClaims.userId,userId),eq(calendarActionClaims.id,requestId)));
+        return result;
+      });
+      if(result)return {id:result.replace(/-/g,'')};
+    }catch{/* Keep uncertain dispatch claims; known pre-dispatch failure can be released. */}
+    if(!dispatched)await this.database().delete(calendarActionClaims).where(and(eq(calendarActionClaims.userId,userId),eq(calendarActionClaims.id,requestId)));
+    throw new HttpError(502,'Calendar creation not confirmed. Check Google Calendar before trying again.');
+  }
+  async createVoice(userId: string, requestId: string, event: EventInput, authorization: { signal: AbortSignal; check: (tx?: Transaction) => Promise<void> }) {
+    return this.createDirect(userId,requestId,event,authorization);
   }
   async previewManual(userId: string, input: ManualEventInput, now = new Date()) {
     if (!this.writesEnabled()) throw new HttpError(403, 'Calendar writing is disabled.');
@@ -176,12 +212,7 @@ export class CalendarService {
   // The form is an explicit user action, not an agent/tool call. Its request UUID
   // also determines the provider event ID; ambiguous inserts are not retried.
   async createManual(userId: string, requestId: string, event: EventInput) {
-    const result = await this.database().transaction(async tx => {
-      await lockUser(tx, userId);
-      return this.createApproved(tx, userId, requestId, event, new Date());
-    });
-    if (!result) throw new HttpError(502, 'Calendar creation not confirmed. Check Google Calendar before trying again.');
-    return { id: result.replace(/-/g, '') };
+    return this.createDirect(userId,requestId,event);
   }
   async list(userId: string, from: Date, to: Date, pageToken?: string, signal?: AbortSignal) {
     const { connectionId: _, ...result } = await this.listBound(userId, from, to, pageToken, signal);

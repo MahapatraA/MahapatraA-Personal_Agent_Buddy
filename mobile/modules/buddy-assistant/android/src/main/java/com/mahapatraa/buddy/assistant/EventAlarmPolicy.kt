@@ -36,6 +36,11 @@ internal data class RecurringAlarmRule(val zone: String, val time: String, val d
     require(days.isNotEmpty() && days.size <= 7 && days.distinct().size == days.size && days.all { it in 1..7 })
   }
 }
+internal fun equivalentStandaloneAlarm(title:String, start:Long, rule:RecurringAlarmRule?, otherTitle:String?, otherStart:Long, otherRule:RecurringAlarmRule?):Boolean {
+  fun normalized(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFC).trim()
+    .replace(Regex("\\s+")," ").lowercase(java.util.Locale.ROOT).trimEnd('.','!','?').trim()
+  return otherTitle!=null && normalized(title)==normalized(otherTitle) && rule==otherRule && (rule!=null || start==otherStart)
+}
 internal fun nextRecurringAlarm(rule: RecurringAlarmRule, after: Long): Long {
   val zone = java.time.ZoneId.of(rule.zone)
   val today = java.time.Instant.ofEpochMilli(after).atZone(zone).toLocalDate()

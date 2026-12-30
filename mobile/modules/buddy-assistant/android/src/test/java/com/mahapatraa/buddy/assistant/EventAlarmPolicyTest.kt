@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EventAlarmPolicyTest {
+  @Test fun equivalentCrossEntryStandaloneOnlyMatchesSameEffect() {
+    val rule=RecurringAlarmRule("UTC","08:00",listOf(1,3))
+    assertTrue(equivalentStandaloneAlarm("INTERVIEW!",1000,null,"Interview",1000,null))
+    assertFalse(equivalentStandaloneAlarm("Interview",1000,null,"Interview",2000,null))
+    assertFalse(equivalentStandaloneAlarm("Interview",1000,null,"Round two",1000,null))
+    assertTrue(equivalentStandaloneAlarm("Interview",1000,rule,"Interview",2000,rule))
+    assertFalse(equivalentStandaloneAlarm("Interview",1000,rule,"Interview",1000,rule.copy(days=listOf(2))))
+  }
   @Test fun futureAndBounded() {
     val now = 1000000L
     val start = now + 3600000L

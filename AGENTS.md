@@ -1,6 +1,6 @@
 # Buddy development contract
 
-Read this file, [REMEDIATION_ROADMAP.md](REMEDIATION_ROADMAP.md), [PROGRESS.md](PROGRESS.md), and [RELEASE_ACCEPTANCE.md](RELEASE_ACCEPTANCE.md) at the start of every task, including fresh chats and model changes. The immutable F1–F21 titles in RELEASE_ACCEPTANCE.md are canonical; never substitute interim milestone labels. The F20 audit linked in the roadmap is the fixed 98-criterion baseline. Chat memory is not authoritative.
+Read this file, [REMEDIATION_ROADMAP.md](REMEDIATION_ROADMAP.md), [PROGRESS.md](PROGRESS.md), and [RELEASE_ACCEPTANCE.md](RELEASE_ACCEPTANCE.md) at the start of every task, including fresh chats and model changes. The immutable F1–F21 titles in RELEASE_ACCEPTANCE.md are canonical; never substitute interim milestone labels. Read [F20_BASELINE.md](F20_BASELINE.md) for immutable audit rows and [F20_CURRENT.md](F20_CURRENT.md) for their current statuses. The linked F20 audit remains the source of record. Chat memory is not authoritative.
 
 ## Execution rules
 1. Resolve latest main and verify the preceding PR was merged. Read the latest progress record. If a PR is open, resume its scope rather than starting the next phase.

@@ -3,7 +3,7 @@ import { Alert, AppState, StyleSheet, View } from 'react-native';
 import { Button, Text, PageScroll as ScrollView, Notice, Busy } from './ui';
 import { palette } from './ux';
 import { useFocusEffect } from '@react-navigation/native';
-import { approvalAlarmDetail, decideWithAlarm, isDeviceReminder } from './approval-alarm';
+import { approvalAlarmDetail, approvalAuthority, decideWithAlarm, isDeviceReminder } from './approval-alarm';
 import { eventAlarm, type EventAlarmStatus } from './event-alarm';
 import { type Approval, type BuddyApi } from './api';
 
@@ -21,6 +21,7 @@ export default function ApprovalsScreen({ api, owner, isCurrentOwner }: { api: B
   const [alarmStatus, setAlarmStatus] = useState<EventAlarmStatus | null>(null);
   const [notice, setNotice] = useState('');
   const lock = useRef(false);
+  const focus = useRef(0);
   const action = async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(''); setNotice('');
@@ -28,8 +29,10 @@ export default function ApprovalsScreen({ api, owner, isCurrentOwner }: { api: B
     finally { lock.current = false; setBusy(false); }
   };
   const load = async () => { setAlarmStatus(await eventAlarm.status(owner).catch(() => null)); setItems((await api.listApprovals()).items); setLoaded(true); };
-  useFocusEffect(useCallback(() => { void action(load); }, [api, owner]));
+  useFocusEffect(useCallback(() => { ++focus.current; void action(load); return ()=>{++focus.current;}; }, [api, owner]));
   const decide = (item: Approval, decision: 'approve' | 'reject', withAlarm = false) => {
+    const stamp=focus.current;
+    const current=approvalAuthority(api,()=>isCurrentOwner() && AppState.currentState==='active' && focus.current===stamp,decision);
     const payload = item.payload;
     if (!payload || payload.kind !== item.kind || item.status !== 'pending') return;
     const detail = payload.kind === 'memory_store' ? payload.title + '\n' + payload.content : (payload.kind === 'calendar_create' || isDeviceReminder(payload)) ? approvalAlarmDetail(payload) : payload.kind === 'job_monitor_configure' ? monitorDetail(payload) : payload.scheduledAt;
@@ -37,15 +40,15 @@ export default function ApprovalsScreen({ api, owner, isCurrentOwner }: { api: B
       (isDeviceReminder(payload) ? 'Schedule Buddy alarm' : name(item.kind)) + '\n' + detail + (withAlarm ? '\nAlso schedule an optional ringing Buddy alarm on this phone.' : ''), [
         { text: 'Cancel', style: 'cancel' },
         { text: decision === 'approve' ? 'Approve' : 'Reject', style: decision === 'reject' ? 'destructive' : 'default', onPress: () => void action(async () => {
-          if (!isCurrentOwner() || AppState.currentState !== 'active') return;
-          const { notice: outcome } = await decideWithAlarm(api, owner, item, decision, withAlarm, () => isCurrentOwner() && AppState.currentState === 'active');
+          if (!current()) {setNotice('Approval interrupted. No new action was sent.');return;}
+          const { notice: outcome } = await decideWithAlarm(api, owner, item, decision, withAlarm,current);
           if (isCurrentOwner()) setNotice(outcome);
           await load();
         }) }
       ]);
   };
   return <ScrollView contentContainerStyle={styles.content}>
-    <Text>Review each proposal carefully. Nothing is executed until you approve the exact action. Proposals expire after 10 minutes.</Text>
+    <Text>Review each proposal carefully. Nothing is executed until you approve the exact action. Proposals expire after 10 minutes. Explicitly approving a current preview authorizes only that action; withdrawal cancels pending grants.</Text>
     <Button title="Refresh" disabled={busy} onPress={() => void action(load)} />
     <Busy visible={busy} /><Notice text={error} /><Notice text={notice} success />
     {loaded && !busy && !error && !items.length && <Text>No approvals yet.</Text>}

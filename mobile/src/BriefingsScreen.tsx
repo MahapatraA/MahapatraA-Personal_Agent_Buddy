@@ -7,7 +7,7 @@ import { deviceTimezone, validScheduleTimezone, wallTimeLabel, nextRunLabel } fr
 import { voice } from './native-voice';
 import * as Crypto from 'expo-crypto';
 import { VoiceConversation } from './voice-conversation';
-import { approvalAlarmDetail, decideWithAlarm, isDeviceReminder } from './approval-alarm';
+import { approvalAlarmDetail, approvalAuthority, decideWithAlarm, isDeviceReminder } from './approval-alarm';
 import { collectLocalBriefing, configureLocalCalls, localCallsEnabled } from './briefing-local';
 import { contextualRead, readSelection, type BriefingSelection } from './briefing-context';
 import { authorizedSnapshot, resolveBriefingMeaning, semanticContext, snapshotKey, type SelectionHistory } from './briefing-semantic';
@@ -193,8 +193,9 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     let item=sessionItem;
     const stamp = generation.current;
     const actionModeForTurn = actionRef.current, aiForTurn = aiRef.current, memoryForTurn = memoryRef.current;
+    const actionVersion=api.consentVersion('actions'),memoryVersion=api.consentVersion('memory');
     const current = () => foreground() && stamp === generation.current && talkingRef.current === sessionItem &&
-      actionRef.current === actionModeForTurn && aiRef.current === aiForTurn && memoryRef.current === memoryForTurn && (!voiced || conversation.snapshot().phase === 'processing');
+      actionRef.current === actionModeForTurn && aiRef.current === aiForTurn && memoryRef.current === memoryForTurn && (!actionModeForTurn||api.consentVersion('actions')===actionVersion) && (!memoryForTurn||api.consentVersion('memory')===memoryVersion) && (!voiced || conversation.snapshot().phase === 'processing');
     // Existing local snapshot is not an ongoing grant. Revalidate the saved
     // source and the native call permission without sending private content.
     try {
@@ -420,8 +421,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   };
   const decideProposal = (decision: 'approve' | 'reject', calendarAlarm = false) => {
     const item = proposal, stamp = generation.current, briefing = talkingRef.current;
-    if (!item?.payload || !foreground() || !actionRef.current) return;
-    const current = () => foreground() && stamp === generation.current && talkingRef.current === briefing && actionRef.current;
+    if (!item?.payload || !foreground() || (decision==='approve'&&!actionRef.current)) return;
+    const current = approvalAuthority(api,()=>foreground() && stamp === generation.current && talkingRef.current === briefing && (decision==='reject'||actionRef.current),decision);
     const detail = approvalAlarmDetail(item.payload) + (calendarAlarm ? '\nAlso register a ringing Buddy alarm on this device.' : '');
     Alert.alert(decision === 'approve' ? 'Approve this exact action?' : 'Reject this proposal?', detail, [
       { text: 'Cancel', style: 'cancel' },
@@ -592,14 +593,14 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         <Button title="Continue voice conversation" onPress={askVoice} />
         {Platform.OS === 'android' && <Button title="Continue with system speech" onPress={askWithSystemSpeech} />}
         <Button title={actionMode ? 'Disable action proposals' : 'Enable Calendar and alarm proposals'} onPress={() => {
-          if (actionMode) { actionRef.current = false; setActionMode(false); } else enableActions();
+          if (actionMode) { actionRef.current = false; setActionMode(false); void api.revokeConsent('actions').catch(()=>setError('Could not confirm server revocation. Check connection and sign out if needed.')); } else enableActions();
         }} />
         {actionMode && <Text>Action mode: state the event or alarm and time. Buddy asks for missing details, then shows an approval. Enable AI follow-ups as well to ask general questions in the same conversation.</Text>}
         <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
-          if (aiEnabled) { aiRef.current = false; memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; selected.current=undefined; selectionHistory.current={}; setAiEnabled(false); } else enableAI();
+          if (aiEnabled) { aiRef.current = false; if(memoryRef.current)void api.revokeConsent('memory').catch(()=>setError('Could not confirm server revocation.')); memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; selected.current=undefined; selectionHistory.current={}; setAiEnabled(false); } else enableAI();
         }} />
         {aiEnabled && <Button title={memoryEnabled ? 'Saved memory: On' : 'Saved memory: Off'} disabled={busy} onPress={() => {
-          if (memoryEnabled) { memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; return; }
+          if (memoryEnabled) { memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; void api.revokeConsent('memory').catch(()=>setError('Could not confirm server revocation.')); return; }
           const stamp = generation.current;
           Alert.alert('Use saved memory for AI questions?', 'Relevant saved memories may be sent to your configured AI provider with your question. No new memories are written. Turning this off starts a fresh follow-up conversation.', [
             { text: 'Cancel', style: 'cancel' }, { text: 'Enable', onPress: () => {

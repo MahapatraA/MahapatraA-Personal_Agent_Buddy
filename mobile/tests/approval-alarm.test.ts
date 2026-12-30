@@ -80,3 +80,18 @@ it('fences a pending recurring-alarm registration when Actions is revoked or the
   await expect(decideWithAlarm(api,'owner',repeating,'approve',false,current)).rejects.toThrow('no longer active');
   expect(decide).toHaveBeenCalledTimes(1);
 });
+
+it('uses the same captured approval authority for manual and scoped consent; withdrawal/re-enable does not resurrect it',async()=>{
+  const {approvalAuthority}=await import('../src/approval-alarm');
+  let version=4,foreground=true;
+  const api={consentVersion:()=>version};
+  const grant=approvalAuthority(api,()=>foreground,'approve');
+  const reject=approvalAuthority(api,()=>foreground,'reject');
+  expect(grant()).toBe(true);
+  version++;
+  expect(grant()).toBe(false);
+  expect(reject()).toBe(true);
+  expect(approvalAuthority(api,()=>foreground,'approve')()).toBe(true);
+  foreground=false;
+  expect(reject()).toBe(false);
+});

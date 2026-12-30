@@ -36,6 +36,37 @@ describe('M5 chat and conversations', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
 
+  it('binds ordinary request replay to timezone, preserves equivalent retry and rejects unknown legacy identity',async()=>{
+    const {app,generate}=mockApp(),a=await account(app);
+    const id=await conversation(app,a.auth);
+    const data={...payload(id),deviceTimezone:'Asia/Kolkata'};
+    const send=(body:unknown)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body as object);
+    const first=await send(data);expect(first.status).toBe(200);
+    expect((await send(data)).body.replayed).toBe(true);
+    expect((await send({...data,deviceTimezone:'America/New_York'})).status).toBe(409);
+    expect(generate).toHaveBeenCalledOnce();
+    await getDatabase().update(agentRuns).set({requestIdentity:null}).where(eq(agentRuns.id,first.body.run.id));
+    expect((await send(data)).status).toBe(409);
+    expect(generate).toHaveBeenCalledOnce();
+  });
+  it('rejects a revoked Memory grant and suppresses an in-flight response, but a newly consented turn works',async()=>{
+    let release!:(value:typeof final)=>void;
+    const deferred=new Promise<typeof final>(resolve=>{release=resolve;});
+    const generate=vi.fn<AIProvider['generate']>().mockImplementationOnce(()=>deferred).mockResolvedValue(final);
+    const {app}=mockApp(generate),a=await account(app);
+    const id=await conversation(app,a.auth),grant=randomUUID();
+    const data={...payload(id,'Recall tea'),useMemory:true,consentGrants:{memory:grant}};
+    const send=(body:unknown)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body as object);
+    const inFlight=send(data).then(r=>r);
+    await vi.waitFor(()=>expect(generate).toHaveBeenCalledOnce(),{timeout:5000});
+    await request(app).post('/api/chat/consent/revoke').set('Authorization',a.auth).send({scope:'memory',grant}).expect(204);
+    release(final);
+    const cancelled=await inFlight;expect(cancelled.status).toBe(409);
+    expect(cancelled.body.message).toBeNull();
+    await send({...data,requestId:randomUUID()}).then(r=>expect(r.status).toBe(409));
+    await send({...data,requestId:randomUUID(),consentGrants:{memory:randomUUID()}}).then(r=>expect(r.status).toBe(200));
+  });
+
   it('records sanitized run/tool outcomes once across idempotent replays', async () => {
     const generate = vi.fn<AIProvider['generate']>()
       .mockResolvedValueOnce({ content: '', toolCalls: [{ id: 'call-private', name: 'current_time', arguments: '{}' }], usage: { inputTokens: 10, outputTokens: 1 } })

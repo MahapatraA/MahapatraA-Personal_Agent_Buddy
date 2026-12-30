@@ -50,6 +50,11 @@ export function semanticActionFingerprint(id:string,userId:string,action:Approva
   return fields?createHash('sha256').update(JSON.stringify(['buddy-semantic-action-v1',id,userId,fields])).digest('hex'):null;
 }
 
+/** Stable owner-scoped index; the exact approval fingerprint remains separate. */
+export function semanticActionIdentity(userId:string,action:ApprovalAction):string|null {
+  return semanticActionFingerprint('owner-index-v2',userId,action);
+}
+
 /** A legacy terminal row has only its exact salted fingerprint. Match a
  * bounded set of canonical spellings of the proposed action, never guess
  * an unrelated title, time, connection, reminder or delivery mechanism.

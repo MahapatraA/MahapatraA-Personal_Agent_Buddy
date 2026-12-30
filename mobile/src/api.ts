@@ -139,6 +139,9 @@ export type Message = z.infer<typeof messageSchema>;
 export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; queryContinuation?:string; briefingReference?: {day:string;slot:string;index:number;kind?:'email'|'event'}|{queryRunId:string;index:number;kind:'email'|'event'} };
 export type ChatResult = z.infer<typeof resultSchema>;
 
+const refreshRecord = z.strictObject({ v: z.literal(2), origin: z.string(), token: z.string().min(1) });
+
+export type ConsentScope = 'actions'|'memory';
 export interface TokenStore { read(): Promise<string | null>; write(token: string): Promise<void>; clear(): Promise<void> }
 export class ApiError extends Error {
   constructor(public readonly status: number, message = 'Request failed. Please try again.') { super(message); }
@@ -174,13 +177,40 @@ export class BuddyApi {
   private opening: Promise<unknown> | null = null;
   private logoutFlight: Promise<boolean> | null = null;
   private epoch = 0;
+  private consent = { actions: { version:0, grant:'', abort:new AbortController() }, memory: { version:0, grant:'', abort:new AbortController() } };
+  consentVersion(scope:ConsentScope) { return this.consent[scope].version; }
+  private consentGrant(scope:ConsentScope) {
+    const current=this.consent[scope];
+    if(!current.grant)current.grant=this.newGrant();
+    return current.grant;
+  }
+  async revokeConsent(scope:ConsentScope) {
+    const old=this.consent[scope], grant=old.grant||this.newGrant();
+    old.abort.abort();
+    this.consent[scope]={version:old.version+1,grant:'',abort:new AbortController()};
+    // Device-side withdrawal is effective before any awaited network operation.
+    if(!this.access||this.closing)return;
+    try {
+      const response=await this.authorized('/api/chat/consent/revoke','POST',{scope,grant});
+      if(!response.ok)throw statusError(response.status);
+    } catch(error) {
+      // If the server may not have recorded withdrawal, do not retain a
+      // refresh session that could re-open the old approval or private lease.
+      await this.invalidatePreferenceSession().catch(()=>undefined);
+      throw error;
+    }
+  }
   constructor(private readonly base: string, private readonly store: TokenStore,
     private readonly onExpired: () => void, private readonly fetcher: typeof fetch = fetch,
-    private readonly beforeSignIn?: () => Promise<void>) {}
+    private readonly beforeSignIn?: () => Promise<void>,
+    private readonly newGrant: () => string = () => crypto.randomUUID()) {}
 
-  private async raw(path: string, method = 'GET', body?: unknown, access?: string | null, timeout = 15000) {
+  private async raw(path: string, method = 'GET', body?: unknown, access?: string | null, timeout = 15000, consentSignal?:AbortSignal) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
+    const abort=()=>controller.abort();
+    consentSignal?.addEventListener('abort',abort,{once:true});
+    if(consentSignal?.aborted)abort();
     try {
       const res = await this.fetcher(this.base + path, { method, redirect: 'error', signal: controller.signal,
         headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -189,17 +219,21 @@ export class BuddyApi {
       const value: unknown = res.status === 204 ? null : await res.json().catch(() => null);
       return { status: res.status, ok: res.ok, value };
     } catch { throw new ApiError(0, 'Unable to reach Buddy. Check your connection.'); }
-    finally { clearTimeout(timer); }
+    finally { clearTimeout(timer); consentSignal?.removeEventListener('abort',abort); }
   }
 
   private async clear() {
     this.access = null;
     this.refresh = null;
     this.epoch++;
+    for(const scope of ['actions','memory'] as const){
+      this.consent[scope].abort.abort();
+      this.consent[scope]={version:this.consent[scope].version+1,grant:'',abort:new AbortController()};
+    }
     await this.store.clear();
   }
   private async save(pair: z.infer<typeof tokensSchema>) {
-    try { await this.store.write(pair.refreshToken); }
+    try { await this.store.write(JSON.stringify({ v: 2, origin: this.base, token: pair.refreshToken })); }
     catch {
       this.access = null; this.refresh = null;
       await this.raw('/api/auth/logout', 'POST', { refreshToken: pair.refreshToken }).catch(() => undefined);
@@ -252,8 +286,21 @@ export class BuddyApi {
   }
   async restore(): Promise<Account | null> {
     return this.open(async () => {
-      this.refresh = await this.store.read();
-      if (!this.refresh) return null;
+      const raw = await this.store.read();
+      if (raw === null) return null;
+      // Legacy or foreign-origin credentials have no authority at this backend.
+      // Do not send them even to logout. Clear dependent device consent too.
+      let stored: unknown;
+      try { stored = JSON.parse(raw); } catch { stored = null; }
+      const record = refreshRecord.safeParse(stored);
+      if (!record.success || record.data.origin !== this.base) {
+        try {
+          await this.clear();
+          await this.beforeSignIn?.();
+        } finally { this.onExpired(); }
+        return null;
+      }
+      this.refresh = record.data.token;
       if (this.closing) throw new ApiError(401, 'Session restore cancelled.');
       try {
         await this.rotate();
@@ -294,22 +341,22 @@ export class BuddyApi {
     this.logoutFlight = operation;
     try { return await operation; } finally { this.logoutFlight = null; this.closing = false; }
   }
-  private async authorized(path: string, method = 'GET', body?: unknown, timeout = 15000) {
-    if (!this.access || this.closing) throw new ApiError(401);
+  private async authorized(path: string, method = 'GET', body?: unknown, timeout = 15000, consentSignal?:AbortSignal) {
+    if (!this.access || this.closing || consentSignal?.aborted) throw new ApiError(401);
     const generation = this.epoch;
     const token = this.access;
-    let result = await this.raw(path, method, body, token, timeout);
-    if (generation !== this.epoch || this.closing) throw new ApiError(401);
+    let result = await this.raw(path, method, body, token, timeout,consentSignal);
+    if (generation !== this.epoch || this.closing || consentSignal?.aborted) throw new ApiError(401);
     if (result.status === 401) {
       if (this.access === token) await this.rotate();
-      if (!this.access || generation !== this.epoch || this.closing) throw new ApiError(401);
-      result = await this.raw(path, method, body, this.access, timeout);
-      if (generation !== this.epoch || this.closing) throw new ApiError(401);
+      if (!this.access || generation !== this.epoch || this.closing || consentSignal?.aborted) throw new ApiError(401);
+      result = await this.raw(path, method, body, this.access, timeout,consentSignal);
+      if (generation !== this.epoch || this.closing || consentSignal?.aborted) throw new ApiError(401);
     }
     return result;
   }
-  private async get<S extends z.ZodType>(schema: S, path: string, method = 'GET', body?: unknown, timeout = 15000) {
-    const res = await this.authorized(path, method, body, timeout);
+  private async get<S extends z.ZodType>(schema: S, path: string, method = 'GET', body?: unknown, timeout = 15000, consentSignal?:AbortSignal) {
+    const res = await this.authorized(path, method, body, timeout,consentSignal);
     if (!res.ok) throw statusError(res.status);
     return validate(schema, res.value);
   }
@@ -338,7 +385,7 @@ export class BuddyApi {
   }
   listApprovals() { return this.get(z.object({ items: z.array(approvalSchema).max(70) }), '/api/approvals'); }
   decideApproval(id: string, fingerprint: string, decision: 'approve' | 'reject', deviceAlarmConsent = false, recurringAlarmConsent=false) {
-    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}),...(recurringAlarmConsent?{recurringAlarmConsent:true}:{}) }, 30000);
+    return this.get(approvalSchema, '/api/approvals/' + encodeURIComponent(id) + '/' + decision, 'POST', { fingerprint, consent: true, ...(deviceAlarmConsent ? { deviceAlarmConsent: true } : {}),...(recurringAlarmConsent?{recurringAlarmConsent:true}:{}) }, 30000, decision==='approve'?this.consent.actions.abort.signal:undefined);
   }
   listMemory() { return this.get(memoryListSchema, '/api/memory'); }
   searchMemory(query: string) { return this.get(memoryListSchema, '/api/memory/search', 'POST', { query }); }
@@ -497,7 +544,15 @@ export class BuddyApi {
     })).max(50) }), '/api/jobs');
   }
   async chat(input: ChatInput): Promise<ChatResult> {
-    const res = await this.authorized('/api/chat', 'POST', input, 45000);
+    const grants={...(input.allowActions?{actions:this.consentGrant('actions')}:{}),...(input.useMemory?{memory:this.consentGrant('memory')}: {})};
+    const signals=[...(input.allowActions?[this.consent.actions.abort.signal]:[]),...(input.useMemory?[this.consent.memory.abort.signal]:[])];
+    // A revoked turn must not transparently retry after token rotation.
+    const controller=new AbortController();
+    const abort=()=>controller.abort();
+    for(const signal of signals){if(signal.aborted)abort();signal.addEventListener('abort',abort,{once:true});}
+    let res;
+    try{res=await this.authorized('/api/chat', 'POST', signals.length?{...input,consentGrants:grants}:input, 45000,controller.signal);}
+    finally{for(const signal of signals)signal.removeEventListener('abort',abort);}
     if (!res.ok && ![409, 502, 503].includes(res.status)) throw statusError(res.status);
     const value = resultSchema.safeParse(res.value);
     if (!value.success) throw statusError(res.status);

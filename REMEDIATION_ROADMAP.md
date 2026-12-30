@@ -5,7 +5,7 @@ Owner-approved documentation setup: 2026-12-31. This is a remediation sequence, 
 ## Baseline
 F20 independent audit: [Buddy-F20-audit.html (owner's ChatGPT Library)](https://chatgpt.com/library?file_id=libfile_fde3_f-673eca69fe8481919abe6ebc1cb96b64_cb5b53b2f3548191aefab0b20dd7a49f&account_id=personal).
 Audited main: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e; merged PR #97, verified head 5983aebc7fd35c976ead8fd59cd4fe2bedcc3fc3.
-The full 98-row report is not embedded in this initial documentation PR. Retrieve it from the owner/library before assigning exact rows. Do not treat the older ledger as a substitute for the independent audit. Preserve its original titles and evidence. One historical wording criterion is unverified.
+The 98 exact recovered rows are now persisted in [F20_BASELINE.md](F20_BASELINE.md); the independent live status register is [F20_CURRENT.md](F20_CURRENT.md). Read both rather than repeating the full audit. Do not treat the older ledger as a substitute for the independent audit. Preserve its original titles and evidence. One historical wording criterion is unverified.
 
 | Feature | Fulfilled | Partial | Missing | Device | Unverified |
 |---|---:|---:|---:|---:|---:|
