@@ -83,6 +83,13 @@ describe('public voice capability', () => {
     expect(validVoiceLease({ autoRearm: false, minutes: 60, chargingOnly: true })).toBe(false);
     expect(validVoiceLease({ autoRearm: true, minutes: 0, chargingOnly: true })).toBe(false);
   });
+  it('does not send natural historical inbox questions to the public model', async () => {
+    const f=fixture();
+    for (const question of ['What emails did I receive from recruiter@example.org yesterday?', 'Search emails from recruiter@example.org', 'Show me Calendar events between 2026-12-01 and 2026-12-10']) {
+      expect(await f.service.answer(f.token,question)).toContain('unlock Buddy');
+    }
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it('clears conversation context on rearm without extending time or total quota', async () => {
     const f = fixture();
     const { token, expiresInSeconds } = f.service.issue('owner', 'family', { autoRearm: true, minutes: 30, chargingOnly: false });
@@ -100,6 +107,23 @@ describe('public voice capability', () => {
     await expect(f.service.resetConversation(token)).rejects.toMatchObject({ status: 429 });
     await expect(f.service.answer(token, 'Question')).rejects.toMatchObject({ status: 429 });
     f.service.revoke(token);
+  });
+  it('resumes bounded public conversation after calls without extending the conversation quota', async () => {
+    const f=fixture();
+    const {token}=f.service.issue('owner','family',{autoRearm:true,minutes:30,chargingOnly:false});
+    const app=express(); app.use(express.json()); app.use('/voice',createLockedVoiceRouter(f.service));app.use(errorHandler);
+    await f.service.answer(token,'Explain a binary tree');
+    expect((await request(app).post('/voice/conversation/resume-after-call').set('Authorization','Bearer '+token)).status).toBe(204);
+    await f.service.answer(token,'What is the height?');
+    expect(f.generate.mock.calls[1]![0].messages).toHaveLength(4);
+    expect(f.generate.mock.calls[1]![0].messages[1]?.content).toBe('Explain a binary tree');
+    for(let i=2;i<12;i++) await f.service.answer(token,'General question');
+    await expect(f.service.resetConversation(token,true)).rejects.toMatchObject({status:429});
+    await f.service.resetConversation(token);
+    await f.service.answer(token,'New conversation');
+    expect(f.generate.mock.calls.at(-1)?.[0].messages).toHaveLength(2);
+    f.active.mockResolvedValue(false);
+    await expect(f.service.resetConversation(token,true)).rejects.toMatchObject({status:401});
   });
   it('reset requires an active persistent lease and is refused while busy or expired', async () => {
     const f = fixture();

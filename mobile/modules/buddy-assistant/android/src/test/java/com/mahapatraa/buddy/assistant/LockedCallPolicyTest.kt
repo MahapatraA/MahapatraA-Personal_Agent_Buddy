@@ -20,6 +20,37 @@ class LockedCallPolicyTest {
     }
     assertFalse(LockedCallPolicy.handles("What is the Taj Mahal?"))
   }
+  @Test fun boundedNameAndContextualSelection() {
+    assertEquals(2, ContactMatchPolicy.rank("Maa","MAA"))
+    assertEquals(1, ContactMatchPolicy.rank("Ani Mah","Anish Mahapatra"))
+    assertEquals(0, ContactMatchPolicy.rank("nish","Anish"))
+    assertEquals(0, ContactMatchPolicy.rank("Ani Ani","Anish Mahapatra"))
+    assertEquals("Anish", LockedCallPolicy.contact("Ring Anish"))
+    assertTrue(LockedCallPolicy.lookupOnly("Find contact Anish"))
+    assertTrue(LockedCallPolicy.contextual("Call them"))
+    assertNull(LockedCallPolicy.contact("Call them"))
+    val a=LockedCallPolicy.Contact("Anish Das","9876543210")
+    val b=LockedCallPolicy.Contact("Anish Mahapatra","9876543211")
+    val options=requireNotNull(LockedCallPolicy.safeOptions(listOf(a,b)))
+    val choices=LockedCallPolicy.Choices(options,100,"Anish")
+    val selected=LockedCallPolicy.select(choices,"Call the second one",50,options)
+    assertEquals(b,selected?.contact)
+    assertEquals("Anish",selected?.query)
+    assertFalse(LockedCallPolicy.mayConfirmOptions(selected,"Confirm call",51,true,listOf(b)))
+    assertTrue(LockedCallPolicy.mayConfirmOptions(selected,"Confirm call",51,true,options))
+  }
+
+  @Test fun microphoneClaimCannotBeReleasedByStaleActivity() {
+    val claim=CallMicClaim()
+    assertTrue(claim.reserve("first"))
+    assertFalse(claim.reserve("second"))
+    claim.release("second")
+    assertEquals("first",claim.token)
+    claim.release("first")
+    assertTrue(claim.reserve("second"))
+    claim.release("first")
+    assertEquals("second",claim.token)
+  }
   @Test fun rejectsUnsafeNumberSyntax() {
     assertEquals("+919876543210", LockedCallPolicy.number("+91 (98765) 43210"))
     for (number in listOf("112", "911", "*123#", "1234567;123", "1234567,123", "tel:1234567", "1234567#")) assertNull(number, LockedCallPolicy.number(number))
@@ -68,7 +99,7 @@ class LockedCallPolicyTest {
     assertTrue(PublicVoicePolicy.hasScope(call or reminder, call))
     assertTrue(PublicVoicePolicy.hasScope(call or reminder, reminder))
     // Unknown bits must still invalidate the entire grant, even with CALL set.
-    assertFalse(PublicVoicePolicy.hasScope(16 or call, call))
+    assertFalse(PublicVoicePolicy.hasScope(32 or call, call))
     assertFalse(PublicVoicePolicy.hasScope(-1, call))
   }
 }

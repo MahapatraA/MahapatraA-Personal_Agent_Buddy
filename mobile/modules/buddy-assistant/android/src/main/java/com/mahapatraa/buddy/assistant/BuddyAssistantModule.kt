@@ -58,6 +58,7 @@ class BuddyAssistantModule : Module() {
       val grant = PublicVoiceGrant(origin, token, scopes)
       val armed = appContext.currentActivity?.let {
         PublicVoicePolicy.validScopes(scopes) && (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL) || LockedCall.ready(it)) &&
+          (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL_RECOVERY) || autoRearm && LockedCall.monitorReady(it)) &&
           (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALENDAR) || EventAlarm.voiceReady(it, owner)) &&
           HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, false, grant, autoRearm)
       } == true
@@ -76,6 +77,7 @@ class BuddyAssistantModule : Module() {
       val grant = PublicVoiceGrant(origin, token, scopes, key)
       val armed = key != null && appContext.currentActivity?.let {
         PublicVoicePolicy.validScopes(scopes) && (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL) || LockedCall.ready(it)) &&
+          (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALL_RECOVERY) || autoRearm && LockedCall.monitorReady(it)) &&
           (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.CALENDAR) || EventAlarm.voiceReady(it, owner)) &&
           (!PublicVoicePolicy.hasScope(scopes, PublicVoicePolicy.REMINDER) || EventAlarm.voiceReady(it, owner)) &&
           HandsFreeWake.arm(it, owner, chargingOnly, language, minutes, false, grant, autoRearm)

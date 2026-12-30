@@ -15,6 +15,7 @@ type NativeTelephony = {
   beginIncomingCallControl?(): Promise<unknown>;
   performIncomingCallControl?(token: string, action: string): Promise<unknown>;
   cancelIncomingCallControl?(token: string): Promise<void>;
+  revokeIncomingVoice?(): Promise<void>;
   findContacts(name: string): Promise<unknown>;
   openDialer(number: string): Promise<void>;
   callerStatus?(): Promise<unknown>;
@@ -67,6 +68,7 @@ export const missedCallDevice = {
 };
 
 export const telephony = {
+  async revokeIncomingVoice() { await native()?.revokeIncomingVoice?.(); },
   available: () => native() !== null,
   async contactsGranted() {
     return native() !== null && AppState.currentState === 'active' &&

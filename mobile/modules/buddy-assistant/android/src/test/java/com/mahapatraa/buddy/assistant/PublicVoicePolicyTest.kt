@@ -5,7 +5,7 @@ import org.junit.Test
 
 class PublicVoicePolicyTest {
   @Test fun identifiesExplicitPrivateReadsWithoutPublicToolAccess() {
-    for (text in listOf("What is my next meeting?", "Who called me?", "Read the second email", "What other unread emails do I have?", "Search the web for my inbox", "Check Gmail", "List reminders", "Show calendar", "Read saved memories"))
+    for (text in listOf("What is my next meeting?", "Who called me?", "Read the second email", "What other unread emails do I have?", "Search the web for my inbox", "Check Gmail", "Search emails from recruiter@example.org", "What emails did I receive from recruiter@example.org yesterday?", "Show me Calendar events between 2026-12-01 and 2026-12-10", "List reminders", "Show calendar", "Read saved memories"))
       assertTrue(text, PublicVoicePolicy.privateReadRequest(text))
     assertFalse(PublicVoicePolicy.privateReadRequest("Search the web for cricket"))
     assertFalse(PublicVoicePolicy.privateReadRequest("Schedule interview tomorrow at ten AM"))
@@ -72,7 +72,13 @@ class PublicVoicePolicyTest {
     assertFalse(PublicVoicePolicy.mayScheduleStandalone(2, true, true))
     assertFalse(PublicVoicePolicy.mayScheduleStandalone(8, false, true))
     assertFalse(PublicVoicePolicy.mayScheduleStandalone(8, true, false))
-    assertFalse(PublicVoicePolicy.validScopes(16))
+    assertTrue(PublicVoicePolicy.validScopes(16))
+    assertFalse(PublicVoicePolicy.validScopes(32))
+    assertTrue(PublicVoicePolicy.callRecovery(16, true))
+    assertTrue(PublicVoicePolicy.callRecovery(4, true))
+    assertFalse(PublicVoicePolicy.callRecovery(16, false))
+    assertFalse(PublicVoicePolicy.callRecovery(0, true))
+    assertFalse(PublicVoicePolicy.hasScope(16, PublicVoicePolicy.CALL))
   }
 
   @Test fun exactStopAndPrivateCommandGate() {

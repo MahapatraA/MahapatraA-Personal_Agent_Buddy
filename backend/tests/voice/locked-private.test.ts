@@ -86,8 +86,76 @@ describe('authenticated private locked voice', () => {
     expect(f.scan.mock.calls.at(-1)?.[1].cursor).toEqual({pageToken:'next',skip:0});
     expect((await answer('What is my next meeting?')).reply).toContain('Dentist');
     expect((await answer('Tell me more')).reply).toContain('Dentist');
-    expect((await answer('Read second email')).reply).toContain('List Gmail first');
+    expect((await answer('Read second email')).reply).toContain('Due Friday');
     await expect(answer('Tell me more')).rejects.toMatchObject({status:401});
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('binds a historical filtered inbox query and its cursor to the authenticated owner', async () => {
+    const f=fixture(['email','event']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    expect((await answer('Show unread emails from recruiter@example.org between 2026-12-01 and 2026-12-03')).reply).toContain('recruiter@example.org');
+    const query=f.scan.mock.calls[0][1];
+    expect(query).toMatchObject({from:new Date('2026-11-30T18:30:00Z'),to:new Date('2026-12-03T18:30:00Z'),filters:{sender:'recruiter@example.org'},historical:true,oldestUnread:true});
+    expect((await answer('Tell me more about the assessment email')).reply).toContain('Due Friday');
+    await answer('What is my next meeting?');
+    await answer('More emails');
+    expect(f.scan.mock.calls.at(-1)?.[1]).toMatchObject({...query,cursor:{pageToken:'next',skip:0}});
+    f.read.mockResolvedValueOnce({id:'b',from:'different@example.org',subject:'Assessment',text:'private',snippet:''});
+    expect((await answer('Read second email')).reply).toContain('no longer matches');
+    expect((await answer('Show emails from recruiter')).reply).toContain('No broader private query');
+    expect(f.scan).toHaveBeenCalledTimes(2);
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('pages both halves of a Calendar provider page, revalidates the selected page and rejects ambiguous labels', async () => {
+    const f=fixture(['event']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    const event=(id:number,title:string)=>({id:String(id),title,start:'2026-12-15T09:00:00Z',end:'2026-12-15T10:00:00Z',allDay:false});
+    const first={items:Array.from({length:10},(_,i)=>event(i,i<2?'Interview':'Meeting '+i)),nextPageToken:'second'};
+    const second={items:[event(11,'Review')]};
+    f.calendar.mockImplementation(async (_o,_f,_t,page)=>page==='second'?second:first);
+    expect((await answer('List Calendar events between 2026-12-10 and 2026-12-20')).reply).toContain('Interview');
+    expect((await answer('Tell me more about the interview')).reply).toContain('Several items match');
+    expect((await answer('Next page')).reply).toContain('Meeting 5');
+    expect((await answer('Read the second meeting')).reply).toContain('Meeting 6');
+    expect((await answer('Next page')).reply).toContain('Review');
+    expect((await answer('Tell me more')).reply).toContain('Review');
+    expect(f.calendar.mock.calls.at(-1)?.[3]).toBe('second');
+    f.calendarBinding.mockResolvedValue('changed');
+    expect((await answer('Read it')).reply).toContain('authorization changed');
+    expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('does not revive an old filtered source following a failed replacement and keeps local selectors scoped', async () => {
+    const f=fixture(['email','call','alarm']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    await answer('Show unread emails');
+    expect((await answer('Show emails from missing')).reply).toContain('No broader private query');
+    expect((await answer('Read second email')).reply).toContain('List Gmail first');
+    expect(await answer('Who called me?')).toMatchObject({local:{kind:'call',selector:'list'}});
+    expect(await answer('List my alarms')).toMatchObject({local:{kind:'alarm',selector:'list'}});
+    expect(await answer('Read second caller')).toMatchObject({local:{kind:'call',selector:'number',index:1}});
+    expect(await answer('Next page')).toMatchObject({local:{kind:'call',selector:'page'}});
+    expect((await answer('Call them back')).reply).toContain('read-only');
+  });
+  it('validates spoken sender syntax and refuses unsupported date forms rather than broadening', async () => {
+    const f=fixture(['email','event']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    await answer('What emails did I receive from recruiter at example dot org yesterday?');
+    expect(f.scan.mock.calls[0]?.[1]).toMatchObject({filters:{sender:'recruiter@example.org'},from:new Date('2026-12-28T18:30:00Z'),to:new Date('2026-12-29T18:30:00Z')});
+    expect((await answer('Show emails in 2020')).reply).toContain('No broader');
+    expect((await answer('List Calendar events during December')).reply).toContain('No broader');
+    expect(f.scan).toHaveBeenCalledTimes(1);
+    expect(f.calendar).not.toHaveBeenCalled();
+  });
+  it('encodes only a validated missed-call range, then uses local page selectors without returning history to the server', async () => {
+    const f=fixture(['call','memory','reminder']); const token=await f.authorize();
+    const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+    expect(await answer('Who called me yesterday?')).toMatchObject({local:{kind:'call',selector:'list',from:Date.parse('2026-12-28T18:30:00Z'),to:Date.parse('2026-12-29T18:30:00Z'),scope:'yesterday'}});
+    expect(await answer('Next page')).toEqual({reply:'Reading authorized device information.',local:{kind:'call',selector:'page'}});
+    expect((await answer('Who called me between 2020-01-01 and 2025-01-01?')).reply).toContain('No broader');
+    f.listMemory.mockResolvedValue(Array.from({length:7},(_,i)=>({id:'m'+i,title:'Plan '+i})));
+    expect((await answer('List memories')).reply).toContain('Plan 0');
+    expect((await answer('Next page')).reply).toContain('Plan 5');
+    expect((await answer('Next page')).reply).toContain('No further');
     expect(f.generate).not.toHaveBeenCalled();
   });
   it('limits scopes, clears stale context on denied source or binding change, and never runs actions', async () => {
@@ -103,6 +171,15 @@ describe('authenticated private locked voice', () => {
     expect(await answer('Read the first one')).toMatchObject({local:{kind:'call',selector:'number',index:0}});
     expect((await answer('Call them back')).reply).toContain('read-only');
     expect(f.generate).not.toHaveBeenCalled();
+  });
+  it('invalidates the private capability and selections when resuming public voice after a call', async () => {
+    const f=fixture(['email']);const token=await f.authorize();
+    await f.service.privateAnswer(f.parent,token,'List unread emails');
+    await f.service.resetConversation(f.parent,true);
+    await expect(f.service.privateAnswer(f.parent,token,'Read second email')).rejects.toMatchObject({status:401});
+    const fresh=await f.authorize();
+    expect((await f.service.privateAnswer(f.parent,fresh,'Read second email')).reply).toContain('List Gmail first');
+    expect(f.read).not.toHaveBeenCalled();
   });
   it('fences concurrent and revoked in-flight requests, and resets without retaining private context', async () => {
     const f=fixture();const t=await f.authorize();

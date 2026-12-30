@@ -38,7 +38,7 @@ interface Lease {
 /** Explicit account reads must not be interpreted as draft fragments or sent
  * to a public model/web provider, even when another scoped tool is enabled. */
 export function privateReadRequest(text: string): boolean {
-  return /\b(?:what|when|which|where|how many|read|check|list|show|fetch|tell me|summari[sz]e)\b.{0,50}\b(?:my|our) (?:[\w-]+ ){0,3}(?:calendar|schedule|e-?mails?|events?|meetings?|appointments?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /^\s*(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you )?(?:please )?(?:read|check|list|show|summari[sz]e|fetch)\s+(?:my |the )?(?:recent |pending |upcoming |saved )?(?:gmail|inbox|calendar|e-?mails?|meetings?|appointments?|events?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b/i.test(text) ||
+  return /^(?:(?:hey )?buddy[,: ]+)?(?:what|which|how many|any|do i have any) (?:unread |recent |new )?e-?mails?\b/i.test(text) || /\b(?:what|when|which|where|how many|read|check|list|show|fetch|tell me|summari[sz]e)\b.{0,50}\b(?:my|our) (?:[\w-]+ ){0,3}(?:calendar|schedule|e-?mails?|events?|meetings?|appointments?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /^\s*(?:(?:hey )?buddy[,: ]+)?(?:(?:can|could|would) you )?(?:please )?(?:read(?: me)?|check|list|show(?: me)?|summari[sz]e|fetch|find|search(?: for)?)\s+(?:my |the )?(?:(?:recent|pending|upcoming|saved|unread|all|interview|assessment|important|today) ){0,3}(?:gmail|inbox|calendar|e-?mails?|meetings?|appointments?|events?|reminders?|alarms?|memories|missed calls?)\b/i.test(text) || /\b(?:unread (?:e-?mails?|messages?)|missed calls?|who called me|(?:what|when|where|which) (?:is |are |will be )?my next (?:meeting|appointment|interview|event|alarm|reminder)|(?:what|when|where|which|how many) (?:[\w-]+ ){0,5}(?:my|our) (?:calendar|schedule|appointments?|reminders?|alarms?|contacts?|emails?|messages?)|(?:alarms|reminders|events|meetings|appointments) (?:do i have|are pending|are scheduled)|my (?:saved )?memories|my (?:daily )?briefing|my inbox|my gmail)\b/i.test(text) ||
     /\b(?:read|check|list|show|fetch|summari[sz]e|tell me about|search)\b.{0,80}\b(?:my|the|second|first|other)\s+(?:[\w-]+\s+){0,3}(?:e-?mails?|inbox|calendar|contacts?|reminders?|alarms?|messages?)\b/i.test(text);
 }
 export function requiresUnlock(text: string): boolean {
@@ -95,24 +95,26 @@ export class LockedVoiceService {
   revoke(token: string) {
     if (tokenPattern.test(token)) this.remove(hash(token));
   }
-  async resetConversation(token: string): Promise<void> {
+  async resetConversation(token: string, resumePublicAfterCall = false): Promise<void> {
     this.sweep();
     const key = tokenPattern.test(token) ? hash(token) : '';
     const lease = this.leases.get(key);
     if (!lease || !lease.autoRearm) throw unauthorized();
-    if (lease.busy || lease.turns >= lease.maxTurns || lease.resets >= 120) throw new HttpError(429, 'Voice session limit reached.');
+    if (lease.busy || lease.turns >= lease.maxTurns || lease.resets >= 120 || resumePublicAfterCall && lease.conversationTurns >= MAX_TURNS) throw new HttpError(429, 'Voice session limit reached.');
     lease.busy = true;
     try {
       if (!await this.active(lease.owner, lease.family) || this.leases.get(key) !== lease || lease.expires <= this.now()) {
         this.remove(key); throw unauthorized();
       }
-      lease.history = [];
+      // Preserve only the existing bounded public general-chat history on a
+      // post-call restart. All drafts, approvals and private context are cleared.
+      if (!resumePublicAfterCall) lease.history = [];
       lease.pending = undefined;
       lease.draft = undefined;
       lease.reminderDraft = undefined; lease.pendingReminder = undefined;
       if (lease.privateTimer) clearTimeout(lease.privateTimer);
       lease.privateAuth?.clear(); lease.privateContext = {}; lease.privateTurns = 0;
-      lease.conversationTurns = 0;
+      if (!resumePublicAfterCall) lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
   }

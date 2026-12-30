@@ -1,5 +1,7 @@
 package com.mahapatraa.buddy.telephony
 
+import com.mahapatraa.buddy.assistant.ContactMatchPolicy
+
 import android.Manifest
 import android.app.Activity
 import android.app.role.RoleManager
@@ -160,12 +162,14 @@ class BuddyTelephonyModule : Module() {
       mapOf("items" to result, "truncated" to truncated)
     }
 
+    AsyncFunction("revokeIncomingVoice") { IncomingCallControl.revokeAutomaticVoice() }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("findContacts") { name: String ->
       require(name.isNotBlank() && name.length <= 80)
       val context = requireNotNull(appContext.reactContext)
       check(context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
 
-      val uri = Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(name))
+      val uri = Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(ContactMatchPolicy.providerQuery(name)))
       val results = linkedSetOf<Map<String, String>>()
       val cursor = context.contentResolver.query(
         uri, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null
@@ -175,8 +179,8 @@ class BuddyTelephonyModule : Module() {
         while (it.moveToNext()) {
           check(++scanned <= 500) { "Too many matching contacts" }
           val displayName = it.getString(0)?.trim() ?: continue
-          // The provider may return partial or phone-number matches; never select those.
-          if (CallerAlertPolicy.key(displayName) != CallerAlertPolicy.key(name.trim())) continue
+          // The provider proposes candidates; apply our own bounded name policy.
+          if (ContactMatchPolicy.rank(name, displayName) == 0) continue
           val number = it.getString(1)?.trim() ?: continue
           if (!Regex("^[+0-9 ().-]{3,40}$").matches(number)) continue
           val normalized = number.filter { ch -> ch == '+' || ch in '0'..'9' }
@@ -185,7 +189,10 @@ class BuddyTelephonyModule : Module() {
           check(results.size <= 50) { "Too many matching numbers" }
         }
       }
-      results.toList()
+      check(context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
+      val best = results.maxOfOrNull { ContactMatchPolicy.rank(name, it.getValue("name")) } ?: 0
+      results.filter { ContactMatchPolicy.rank(name, it.getValue("name")) == best }
+        .sortedWith(compareBy<Map<String,String>> { it.getValue("name") }.thenBy { it.getValue("number") })
     }
 
     AsyncFunction("openDialer") { number: String ->
