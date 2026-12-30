@@ -31,9 +31,14 @@ export function createCalendarRouter(service = new CalendarService()) {
     const input = parse(z.strictObject({ requestId: z.uuid(), event: eventInput, consent: z.literal(true) }), req.body);
     res.status(201).json(await service.createManual(userId(req), input.requestId, input.event));
   });
+  router.post('/events/alarm-status', async (req, res) => {
+    const input = parse(z.strictObject({ connectionId: z.uuid(), consent: z.literal(true),
+      eventIds: z.array(z.string().min(1).max(1024)).min(1).max(32).refine(ids => new Set(ids).size === ids.length) }), req.body);
+    res.json(await service.alarmChanges(userId(req), input.connectionId, input.eventIds, AbortSignal.timeout(15000)));
+  });
   router.get('/events', async (req, res) => {
     const query = parse(z.strictObject({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), pageToken: z.string().min(1).max(2048).optional() }), req.query);
-    res.json(await service.list(userId(req), new Date(query.from), new Date(query.to), query.pageToken, AbortSignal.timeout(15000)));
+    res.json(await service.listBound(userId(req), new Date(query.from), new Date(query.to), query.pageToken, AbortSignal.timeout(15000)));
   });
   return router;
 }

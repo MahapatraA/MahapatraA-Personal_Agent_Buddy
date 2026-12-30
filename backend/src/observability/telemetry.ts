@@ -9,7 +9,7 @@ const groups = {
   http_request: ['health', 'auth', 'conversations', 'chat', 'calendar', 'google', 'notifications', 'approvals', 'memory', 'briefings', 'applications', 'job_monitoring', 'job_discovery', 'jobs', 'other'],
   agent_run: ['chat'],
   agent_tool: ['current_time', 'memory_store', 'schedule_reminder', 'web_search', 'unknown'],
-  job_attempt: ['maintenance', 'reminder', 'briefing', 'job_monitor'],
+  job_attempt: ['maintenance', 'reminder', 'briefing', 'job_monitor', 'notification_retry'],
   dispatch_tick: ['scheduler'],
   service_event: ['api', 'worker', 'database', 'redis', 'queue', 'maintenance']
 } as const;

@@ -538,7 +538,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     {alarmStatus.supported ? <>
       <Text>Ring at saved briefing times, even when Buddy is not open. Answer, unlock if needed, and Buddy reads the briefing and listens for a question. No telephone call. Open Buddy at least once a week to refresh the schedule.</Text>
       <Text>{alarmStatus.enabled ? (alarmStatus.nextAt ? 'Next alarm: ' + nextRunLabel(new Date(alarmStatus.nextAt).toISOString(), savedTimezone) : alarmStatus.leaseExpired ? 'Alarm authorization expired. Refresh saved settings.' : 'Alarm enabled but not registered. Check permissions and refresh.') : 'Alarm is off on this phone.'}</Text>
-      {alarmStatus.enabled && alarmStatus.lastOutcome === 'missed' && <Notice text="A previous briefing alarm missed its delivery window." />}
+      {alarmStatus.enabled && !!alarmStatus.snoozeAt && <Text>Snoozed until {new Date(alarmStatus.snoozeAt).toLocaleTimeString()}</Text>}
+      {alarmStatus.enabled && alarmStatus.lastOutcome === 'missed'  && <Notice text="A previous briefing alarm missed its delivery window." />}
       {alarmStatus.enabled && alarmStatus.lastOutcome === 'post_failed' && <Notice text="Android could not post the previous alarm." />}
       {alarmStatus.enabled && alarmStatus.lastOutcome === 'registration_failed' && <Notice text="Android could not register an alarm. Check exact alarm permissions and refresh." />}
       {!alarmStatus.notifications && <Button title="Allow alarm notifications" disabled={busy} onPress={() => void action(() => briefingAlarm.permission('notifications'))} />}

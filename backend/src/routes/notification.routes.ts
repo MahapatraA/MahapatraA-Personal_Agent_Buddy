@@ -19,11 +19,21 @@ export function createNotificationRouter(service = new NotificationService()) {
     res.json(await service.registration(session(req), parse(z.uuid(), req.params.id)));
   });
   router.put('/devices/:id', async (req, res) => {
-    const input = parse(z.strictObject({ token: z.string().min(20).max(4096).regex(/^[!-~]+$/), platform: z.enum(['android', 'ios']), consent: z.literal(true) }), req.body);
+    const input = parse(z.strictObject({ token: z.string().min(20).max(4096).regex(/^[!-~]+$/), platform: z.enum(['android', 'ios']), consent: z.literal(true), tracked: z.literal(true).optional() }).refine(v => !v.tracked || v.platform === 'android'), req.body);
     res.json(await service.register(session(req), parse(z.uuid(), req.params.id), input));
   });
   router.delete('/devices/:id', async (req, res) => {
     res.json(await service.remove(session(req), parse(z.uuid(), req.params.id)));
+  });
+  router.post('/devices/:id/receipts', async (req, res) => {
+    const input = parse(z.strictObject({ items: z.array(z.strictObject({
+      deliveryId: z.uuid(), receivedAt: z.number().int().min(0).max(8640000000000000),
+      display: z.enum(['posted','blocked','unavailable','unknown'])
+    })).max(100) }), req.body);
+    res.json(await service.receipts(session(req), parse(z.uuid(), req.params.id), input.items));
+  });
+  router.get('/devices/:id/deliveries', async (req, res) => {
+    res.json(await service.deliveries(session(req), parse(z.uuid(), req.params.id)));
   });
   router.post('/devices/:id/test', rateLimit({ max: 3, windowMs: 60000, key: req => req.user!.id }), async (req, res) => {
     const input = parse(z.strictObject({ testId: z.uuid().optional() }), req.body ?? {});

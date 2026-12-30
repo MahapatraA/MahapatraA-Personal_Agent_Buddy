@@ -22,6 +22,35 @@ function fixture(owner: string | null = null) {
     rotate: () => { token = 'mock-token-two'; refresh?.(); }, owner: () => current };
 }
 describe('notification opt-in', () => {
+  it('registers tracked capability, restores durable receipts, uploads within owner consent and retries a failed upload', async () => {
+    const f = fixture(user), binding = 'a'.repeat(64);
+    const receipt = { deliveryId:id,kind:'reminder' as const,receivedAt:Date.now(),display:'posted' as const };
+    f.native.tracked = () => true;
+    f.native.configureReceipts = vi.fn(async()=>undefined);
+    f.native.clearReceipts = vi.fn(async()=>undefined);
+    f.native.receiptHistory = vi.fn(async()=>[receipt]);
+    f.api.uploadNotificationReceipts = vi.fn().mockRejectedValueOnce(Error('offline')).mockResolvedValue({saved:true});
+    vi.mocked(f.api.registerNotification).mockResolvedValue({registered:true,deliveryBinding:binding});
+    await f.manager.sync();
+    expect(f.api.registerNotification).toHaveBeenCalledWith(id,'mock-token-one','android',true);
+    expect(f.native.configureReceipts).toHaveBeenCalledWith(id,binding);
+    expect(f.manager.receiptHistory()).toEqual([receipt]);
+    expect(f.api.uploadNotificationReceipts).toHaveBeenCalledWith(id,[{ deliveryId:id,receivedAt:receipt.receivedAt,display:'posted' }]);
+    const calls = vi.mocked(f.api.uploadNotificationReceipts).mock.calls.length;
+    await f.manager.sync();
+    expect(f.api.uploadNotificationReceipts).toHaveBeenCalledTimes(calls);
+    await f.manager.signOut();
+    expect(f.native.clearReceipts).toHaveBeenCalled();
+    expect(f.manager.receiptHistory()).toEqual([]);
+  });
+  it('does not request tracked history for somebody else’s owner marker', async () => {
+    const f = fixture('other');
+    f.native.receiptHistory = vi.fn(async()=>[]);
+    f.native.clearReceipts = vi.fn(async()=>undefined);
+    await f.manager.sync();
+    expect(f.native.receiptHistory).not.toHaveBeenCalled();
+    expect(f.native.clearReceipts).toHaveBeenCalled();
+  });
   it('does not ask for OS permission or register a token without consent', async () => {
     const f = fixture();
     await f.manager.sync();

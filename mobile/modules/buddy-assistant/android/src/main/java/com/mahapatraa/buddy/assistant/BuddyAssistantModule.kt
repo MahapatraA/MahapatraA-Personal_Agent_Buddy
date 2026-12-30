@@ -23,7 +23,10 @@ class BuddyAssistantModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("BuddyAssistant")
     Events("entryAvailable", "chargingEnded")
-    OnNewIntent { sendEvent("entryAvailable", emptyMap<String, Any>()) }
+    OnNewIntent { intent ->
+      appContext.reactContext?.let { runCatching { PushReceipts.captureOpen(it,intent) } }
+      sendEvent("entryAvailable", emptyMap<String, Any>())
+    }
     OnActivityEntersForeground {
       // The foreground conversation owns the microphone again; preserve a fresh wake invitation.
       appContext.reactContext?.let { HandsFreeWake.stop(it, "App returned to foreground.", clearWake = false) }
@@ -106,6 +109,24 @@ class BuddyAssistantModule : Module() {
       val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
       ensureChannels(manager)
       manager.areNotificationsEnabled()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("configurePushReceipts") { installation: String, binding: String ->
+      PushReceipts.configure(requireNotNull(appContext.reactContext), installation, binding)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearPushReceipts") {
+      PushReceipts.clear(requireNotNull(appContext.reactContext))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumeTrackedPushOpen") { installation: String ->
+      val context = requireNotNull(appContext.reactContext)
+      PushReceipts.captureOpen(context,appContext.currentActivity?.intent)
+      PushReceipts.consumeOpen(context,installation)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("pushReceiptHistory") { installation: String ->
+      PushReceipts.history(requireNotNull(appContext.reactContext), installation)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("receiveTrackedPush") { binding: String, id: String, kind: String, expiresAt: String, testId: String? ->
+      PushReceipts.receive(requireNotNull(appContext.reactContext), binding, id, kind, expiresAt, testId)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("notificationChannelsStatus") {
@@ -196,6 +217,24 @@ class BuddyAssistantModule : Module() {
       val activity = requireNotNull(appContext.currentActivity)
       check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
       EventAlarm.addStandalone(requireNotNull(appContext.reactContext), owner, id, label, at.toLong())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addRecurringStandaloneAlarm") { owner: String, id: String, label: String, at: Double, zone: String, time: String, days: List<Int> ->
+      check(at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.addRecurring(requireNotNull(appContext.reactContext),owner,id,label,at.toLong(),RecurringAlarmRule(zone,time,days))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("addFollowingCalendarAlarm") { owner: String, eventId: String, start: Double, at: Double, connection: String ->
+      check(start.isFinite() && at.isFinite())
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.addFollowing(requireNotNull(appContext.reactContext),owner,eventId,start.toLong(),at.toLong(),connection)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reconcileCalendarAlarm") { owner: String, id: String, start: Double, at: Double, connection: String, state: String, nextStart: Double? ->
+      check(start.isFinite() && at.isFinite() && (nextStart == null || nextStart.isFinite()))
+      val activity = requireNotNull(appContext.currentActivity)
+      check(unlocked(activity) && !activity.isFinishing && !activity.isDestroyed)
+      EventAlarm.reconcileCalendar(requireNotNull(appContext.reactContext),owner,id,start.toLong(),at.toLong(),connection,state,nextStart?.toLong())
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("clearCalendarAlarms") { owner: String ->
       EventAlarm.clearCalendar(requireNotNull(appContext.reactContext), owner)
@@ -292,7 +331,7 @@ class BuddyAssistantModule : Module() {
 }
 
 
-private fun ensureChannels(manager: NotificationManager) {
+internal fun ensureChannels(manager: NotificationManager) {
       if (Build.VERSION.SDK_INT >= 26) {
         manager.createNotificationChannel(NotificationChannel("buddy_updates", "Buddy updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
           lockscreenVisibility = Notification.VISIBILITY_PRIVATE

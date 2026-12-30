@@ -1,8 +1,10 @@
 export type PlatformName = 'android' | 'ios';
 export interface PushApi {
   notificationStatus(): Promise<{ enabled: boolean }>;
+  notificationDeliveries?(id:string):Promise<{items:ProviderDelivery[]}>;
   notificationRegistration(id: string): Promise<{ registered: boolean }>;
-  registerNotification(id: string, token: string, platform: PlatformName): Promise<{ registered: boolean }>;
+  registerNotification(id: string, token: string, platform: PlatformName, tracked?: true): Promise<{ registered: boolean; deliveryBinding?: string }>;
+  uploadNotificationReceipts?(id: string, items: { deliveryId: string; receivedAt: number; display: 'posted' | 'blocked' | 'unavailable' | 'unknown' }[]): Promise<{ saved: boolean }>;
   removeNotification(id: string): Promise<{ registered: boolean }>;
   testNotification(id: string, testId?: string): Promise<{ accepted: boolean; testId?: string }>;
   backgroundStatus?(): Promise<{ enabled: boolean }>;
@@ -14,8 +16,10 @@ export interface PushStorage {
   setOwner(owner: string | null): Promise<void>;
 }
 export type BackgroundRun = { id: string; kind: 'maintenance' | 'reminder' | 'briefing' | 'job_monitor'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; scheduledAt: string; finishedAt: string | null; errorCode: string | null };
+export type ProviderDelivery={id:string;kind:PushEvent['kind'];status:string;createdAt:string;receivedAt:string|null;display:string|null;attempts?:number;retryAt?:string|null};
 export type PushDisplay = 'posted' | 'blocked' | 'unavailable' | 'system_opened' | 'unknown';
 export type PushEvent = { kind: 'briefing_voice' | 'briefing' | 'reminder' | 'update' | 'test'; opened: boolean; testId?: string; display?: PushDisplay };
+export type PushReceipt = { deliveryId: string; kind: PushEvent['kind']; receivedAt: number; display: PushDisplay; testId?: string };
 export type PushTest = { testId: string | null; startedAt: string; acceptance: 'sending' | 'accepted' | 'unconfirmed'; correlated: boolean; receivedAt: string | null; display: PushDisplay };
 export function describeBackgroundRun(run: BackgroundRun, now = Date.now()) {
   if (run.status === 'completed') return run.kind === 'reminder' ? 'Worker completed; FCM accepted, device delivery unconfirmed' : 'Worker completed; push may not have been requested';
@@ -34,6 +38,11 @@ export interface PushNative {
   channels?(): Promise<PushChannels | null>;
   testId?(): string;
   localTest?(briefing: boolean): Promise<boolean>;
+  tracked?(): boolean;
+  configureReceipts?(installationId: string, binding: string): Promise<void>;
+  clearReceipts?(): Promise<void>;
+  consumeOpened?(installationId: string): Promise<PushReceipt | null>;
+  receiptHistory?(installationId: string): Promise<PushReceipt[]>;
   stop(): Promise<void>;
   subscribe(refresh: () => void, message: (event?: PushEvent) => void): () => void;
 }
@@ -43,6 +52,38 @@ const nativeQueues = new WeakMap<PushNative, Promise<unknown>>();
 export class PushManager {
   private unsubscribe?: () => void;
   private closed = false;
+  private receipts: PushReceipt[] = [];
+  private receiptRevision = 0;
+  private uploaded = new Set<string>();
+  receiptHistory() { return [...this.receipts]; }
+  private async loadReceipts(id: string) {
+    if (!this.native.receiptHistory || this.closed || await this.storage.owner() !== this.userId) return;
+    const revision = this.receiptRevision;
+    const items = await this.native.receiptHistory(id).catch(() => null);
+    if (!this.closed && items && revision === this.receiptRevision && await this.storage.owner() === this.userId) {
+      this.receipts = items;
+      if (this.testState?.testId) {
+        const matching = items.find(item => item.testId === this.testState?.testId);
+        if (matching) this.testState = { ...this.testState, receivedAt: new Date(matching.receivedAt).toISOString(), display: matching.display };
+      }
+      this.changed();
+      const opened = await this.native.consumeOpened?.(id).catch(() => null);
+      if (opened && !this.closed && revision === this.receiptRevision && await this.storage.owner() === this.userId) {
+        this.message({ kind: opened.kind, testId: opened.testId, opened: true, display: 'system_opened' });
+      }
+      const pending = items.filter(item => !this.uploaded.has(item.deliveryId) && item.display !== 'system_opened')
+        .map(item => ({ deliveryId: item.deliveryId, receivedAt: item.receivedAt, display: item.display as 'posted' | 'blocked' | 'unavailable' | 'unknown' }));
+      // Only authenticated, opted-in foreground synchronization uploads bounded
+      // generic device evidence; the headless receipt handler never uses credentials.
+      if (this.api.uploadNotificationReceipts && pending.length && !this.closed && revision === this.receiptRevision) {
+        const result = await this.api.uploadNotificationReceipts(id, pending).catch(() => null);
+        if (result?.saved && !this.closed && revision === this.receiptRevision) {
+          if (this.uploaded.size > 200) this.uploaded.clear();
+          pending.forEach(item => this.uploaded.add(item.deliveryId));
+        }
+      }
+    }
+  }
   private lastReceivedAt: string | null = null;
   private testState: PushTest | null = null;
   private syncFlight?: Promise<void>;
@@ -51,6 +92,14 @@ export class PushManager {
   diagnostics() { return this.testState ? { ...this.testState } : null; }
   subscribeDiagnostics(listener: () => void) { this.observers.add(listener); return () => { this.observers.delete(listener); }; }
   private changed() { for (const listener of this.observers) try { listener(); } catch { /* UI observer only */ } }
+  async providerHistory():Promise<ProviderDelivery[]|null> {
+    if (!this.api.notificationDeliveries || this.closed || await this.storage.owner()!==this.userId) return null;
+    const revision=this.receiptRevision;
+    try {
+      const data=await this.api.notificationDeliveries(await this.storage.installationId());
+      return !this.closed && revision===this.receiptRevision && await this.storage.owner()===this.userId ? data.items : null;
+    } catch {return null;}
+  }
   async schedulerDiagnostics() {
     const [config, recent] = await Promise.allSettled([this.api.backgroundStatus?.() ?? Promise.reject(), this.api.backgroundHistory?.() ?? Promise.reject()]);
     return { enabled: config.status === 'fulfilled' ? config.value.enabled : null,
@@ -84,6 +133,7 @@ export class PushManager {
         }
         this.changed();
         this.message(event);
+        if (this.native.receiptHistory) void this.storage.installationId().then(id => this.loadReceipts(id)).catch(() => undefined);
       }
     });
   }
@@ -101,14 +151,26 @@ export class PushManager {
     const channels = this.native.channels ? await this.native.channels().catch(() => null) : null;
     return { enabled, backend, available, optedIn, permission, registered, registration, ...(channels ? { channels } : {}) };
   }
-  private async registerCurrent(replace = false) {
+  private async registerCurrent(replace = false, enabling = false) {
     if (this.closed) throw Error('Session closed.');
     const id = await this.storage.installationId();
     if (this.closed) throw Error('Session closed.');
+    if (replace) await this.native.clearReceipts?.();
     const token = await (replace ? this.native.token(true) : this.native.token());
     if (this.closed) throw Error('Session closed.');
-    if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
+    const tracked = this.native.tracked?.() === true;
+    const result = tracked ? await this.api.registerNotification(id, token, this.native.platform, true) : await this.api.registerNotification(id, token, this.native.platform);
+    if (!result.registered) throw Error('Notification registration was not confirmed.');
     if (this.closed) throw Error('Session closed.');
+    if (enabling) await this.storage.setOwner(this.userId);
+    if (this.closed) throw Error('Session closed.');
+    if (tracked) {
+      if (!result.deliveryBinding) throw Error('Receipt tracking requires an updated backend.');
+      this.receiptRevision++;
+      await this.native.configureReceipts?.(id, result.deliveryBinding);
+      if (this.closed) { await this.native.clearReceipts?.(); throw Error('Session closed.'); }
+      await this.loadReceipts(id);
+    }
     return id;
   }
 
@@ -123,15 +185,9 @@ export class PushManager {
       await this.native.stop();
       await this.storage.setOwner(null);
     }
-    const id = await this.storage.installationId();
-    if (this.closed) throw Error('Session closed.');
     try {
-      const token = await this.native.token();
-      if (this.closed) throw Error('Session closed.');
-      if (!(await this.api.registerNotification(id, token, this.native.platform)).registered) throw Error('Notification registration was not confirmed.');
-      if (this.closed) throw Error('Session closed.');
-      await this.storage.setOwner(this.userId);
-      if (this.closed) throw Error('Session closed.');
+      if (owner !== this.userId) await this.native.clearReceipts?.();
+      await this.registerCurrent(false, true);
       this.watch();
     } catch (e) {
       await this.disableWork().catch(() => undefined);
@@ -147,6 +203,7 @@ export class PushManager {
       const owner = await this.storage.owner();
       if (this.closed) return;
       if (owner !== this.userId) {
+        await this.native.clearReceipts?.();
         if (owner !== null) { if (this.native.available()) await this.native.stop(); await this.storage.setOwner(null); }
         return;
       }
@@ -154,6 +211,7 @@ export class PushManager {
       if (!await this.native.permission(false)) { await this.disableWork(); return; }
       // Resume the receipt listener even if the network is temporarily offline.
       this.watch();
+      if (this.native.receiptHistory) await this.loadReceipts(await this.storage.installationId());
       if (!(await this.api.notificationStatus()).enabled) { await this.disableWork(); return; }
       await this.registerCurrent();
     });
@@ -169,7 +227,7 @@ export class PushManager {
       if (this.closed) throw Error('Session closed.');
       // Explicit user repair replaces an SDK token rather than blindly
       // re-registering the same potentially invalid token. No automatic rotation.
-      this.testState = null; this.lastReceivedAt = null; this.changed();
+      this.testState = null; this.lastReceivedAt = null; this.receipts = []; this.receiptRevision++; this.uploaded.clear(); this.changed();
       this.watch();
       await this.registerCurrent(true);
     });
@@ -184,9 +242,10 @@ export class PushManager {
   }
   private async disableWork() {
     this.unsubscribe?.(); this.unsubscribe = undefined;
-    this.testState = null; this.lastReceivedAt = null; this.changed();
+    this.testState = null; this.lastReceivedAt = null; this.receipts = []; this.receiptRevision++; this.uploaded.clear(); this.changed();
     let ok = true;
     try { await this.storage.setOwner(null); } catch { ok = false; }
+    try { await this.native.clearReceipts?.(); } catch { ok = false; }
     // Stop local delivery even if the backend is offline.
     try { if (this.native.available()) await this.native.stop(); } catch { ok = false; }
     try { await this.api.removeNotification(await this.storage.installationId()); } catch { ok = false; }
@@ -221,7 +280,7 @@ export class PushManager {
     await this.queue(async () => { if (await this.storage.owner() === this.userId) await this.disableWork(); }).catch(() => undefined);
   }
   close() {
-    this.closed = true; this.testState = null; this.lastReceivedAt = null; this.observers.clear();
+    this.closed = true; this.testState = null; this.lastReceivedAt = null; this.receipts = []; this.receiptRevision++; this.uploaded.clear(); this.observers.clear();
     this.unsubscribe?.(); this.unsubscribe = undefined;
   }
 }
