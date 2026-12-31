@@ -45,3 +45,13 @@ it('routes who emailed questions to fresh Gmail instead of old briefing highligh
   expect(queryIntent('Who emailed me yesterday?')).toBe('email');
   expect(queryIntent('Which recruiter emailed me today?')).toBe('email');
 });
+
+it('resolves an unqualified page only against the latest current query, and maintains numbered local lists',()=>{
+ expect(queryIntent('Next page','event')).toBe('event');
+ expect(queryIntent('Continue','email')).toBe('email');
+ expect(queryIntent('Next page')).toBeUndefined();
+ const item={...baseline,reminders:[{id:'a',at:'2031-01-03T09:00:00Z'},{id:'b',at:'2031-01-03T10:00:00Z'}]} as unknown as Briefing;
+ const list=contextualRead(item,'List my reminders',Date.parse('2031-01-01T00:00:00Z'));
+ expect(list).toMatchObject({focus:'reminder',text:expect.stringContaining('2. Buddy reminder')});
+ expect(latestOrdinal('the second one',list?.focus)).toEqual({kind:'reminder',index:1});
+});

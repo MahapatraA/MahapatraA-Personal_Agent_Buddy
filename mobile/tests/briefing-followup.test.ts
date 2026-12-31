@@ -93,3 +93,36 @@ it('uses the server-confirmed query identity and sends only the explicit continu
  expect(await briefingFollowup(item,'More events',true,f,true,false,undefined,true,'prior-run')).toEqual({kind:'action',text:'Hello',runId:'new-run',query:{kind:'event',runId:'new-run'}});
  expect(f.chat).toHaveBeenCalledExactlyOnceWith({conversationId:'conversation',requestId:'request',message:'More events',useMemory:false,allowActions:true,deviceTimezone:'Asia/Kolkata',queryContinuation:'prior-run',briefingUnified:true});
 });
+
+it('returns a draft continuation flag only for the exact reference and echoes that reference on a slot turn',async()=>{
+ const f=fixture(),ref={queryRunId:'latest-query',kind:'email' as const,index:1};
+ f.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Schedule that interview',true,f,true,false,ref)).toMatchObject({emailDraftPending:true});
+ await briefingFollowup(item,'45 minutes',true,f,true,false,ref);
+ expect(f.chat).toHaveBeenLastCalledWith(expect.objectContaining({message:'45 minutes',briefingReference:ref,allowActions:true}));
+ const unrelated=fixture();unrelated.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Hello',true,unrelated,true)).not.toHaveProperty('emailDraftPending');
+});
+
+it('retains user-authored contextual action slots and restores pending flag in action-only mode', async()=>{
+ const {contextualActionIntent}=await import('../src/briefing-followup');
+ expect(contextualActionIntent('Schedule it for 1 hour and remind me 30 minutes before')).toMatchObject({mode:'calendar'});
+ expect(contextualActionIntent('Remind me 1 hour before it')).toMatchObject({mode:'reminder'});
+ expect(contextualActionIntent('Schedule it for 45 minutes and send an email')).toBeNull();
+ const f=fixture(),ref={day:'2031-01-02',slot:'08:00',index:0,kind:'email' as const};
+ f.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Schedule that interview',false,f,true,false,ref)).toMatchObject({emailDraftPending:true});
+});
+
+it('preserves voice timing corrections and the exact email reference without copying the snapshot',async()=>{
+ const {contextualActionIntent,emailSlot}=await import('../src/briefing-followup');
+ const ref={kind:'email' as const,index:0,day:item.localDate,slot:'08:00'};
+ const f=fixture();
+ expect(contextualActionIntent('Could you put that interview on my calendar?')).toMatchObject({mode:'calendar',kind:'interview'});
+ const text='Actually tomorrow at 10 AM UTC for half an hour and alert me 15 minutes before';
+ expect(emailSlot(text)).toBe(true);
+ expect(emailSlot('read another email')).toBe(false);
+ await briefingFollowup(item,text,true,f,true,false,ref);
+ expect(f.chat).toHaveBeenCalledWith(expect.objectContaining({message:text,allowActions:true,briefingReference:ref}));
+ expect(JSON.stringify(f.chat.mock.calls)).not.toContain('Private subject');
+});

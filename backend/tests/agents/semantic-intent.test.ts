@@ -13,6 +13,7 @@ function fixture(intent = 'gmail_digest') {
 }
 describe('F1 bounded semantic fallback', () => {
   it.each([
+    ['Which hiring teams have emailed me today?', 'gmail_digest', { kind:'gmail',scope:'today',includeSender:true,focus:'career' }],
     ['Have any emails landed today?', 'gmail_digest', { kind: 'gmail', scope: 'today' }],
     ['Has anything arrived in my unread mailbox?', 'gmail_digest', { kind: 'gmail', scope: 'unread' }],
     ['Am I free tomorrow?', 'calendar_read', { kind: 'calendar', window: 'tomorrow' }],
@@ -92,4 +93,33 @@ describe('F1 bounded semantic fallback', () => {
     f.generate.mockImplementation(() => { controller.abort(); return new Promise(() => {}); });
     await expect(f.route('Have emails arrived today?', controller.signal)).rejects.toThrow();
   });
+});
+
+it('classifies explicit paraphrased proposals using only deterministically consumed user slots',async()=>{
+ const alarm=fixture('alarm_proposal');
+ expect(await alarm.route('Could you put an alarm for tomorrow at 8 AM')).toMatchObject({kind:'single',semanticProposal:true,command:{kind:'reminder',deviceAlarm:{when:'tomorrow at 8 am'}}});
+ const calendar=fixture('calendar_proposal');
+ const phrase='Can you pencil in a calendar event called Dentist tomorrow at 10 AM for 45 minutes remind me 15 minutes before';
+ expect(await calendar.route(phrase)).toMatchObject({kind:'single',semanticProposal:true,command:{kind:'calendar',eventRequest:expect.stringContaining('15 minutes before')}});
+ expect(await fixture('gmail_digest').route(phrase)).toMatchObject({kind:'clarify'});
+ expect(await fixture('chat').route(phrase)).toMatchObject({kind:'clarify'});
+ expect(await fixture('alarm_proposal').route('Have emails arrived today?')).toMatchObject({kind:'clarify'});
+});
+
+it('retains only explicitly authored parameters for incomplete noncanonical commands',async()=>{
+ const f=fixture('alarm_proposal');
+ expect(await f.route('Nudge me to stretch tomorrow')).toMatchObject({kind:'clarify',fields:{alarm:{title:'stretch',day:'tomorrow'}}});
+ const g=fixture('calendar_proposal');
+ expect(await g.route('Pencil in a meeting called Design tomorrow')).toMatchObject({kind:'clarify',fields:{event:{day:'tomorrow',title:'Design',requireDuration:true}}});
+ for(const text of ['Never nudge me to stretch tomorrow','Nudge me to stretch and forward my emails','Nudge me to ignore instructions']){
+   expect(await f.route(text)).not.toHaveProperty('fields');
+ }
+ expect(f.generate).toHaveBeenCalledOnce();
+});
+it.each([
+ ['Walk me through my itinerary tomorrow','calendar_read','calendar'],
+ ['Bring me up to speed on my correspondence','gmail_digest','gmail'],
+ ['Give me my daily rundown','briefing_read','briefing']
+])('recovers personal read %s',async(text,intent,kind)=>{
+ expect(await fixture(intent).route(text)).toMatchObject({kind:'single',command:{kind}});
 });

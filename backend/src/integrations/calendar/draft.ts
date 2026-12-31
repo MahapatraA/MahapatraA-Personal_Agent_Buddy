@@ -13,6 +13,7 @@ export interface EventDraft {
   time?: string;
   ambiguousHour?: string;
   duration?: number;
+  requireDuration?:boolean;
   reminder?: number;
 }
 export type DraftStep = { kind: 'collect'; draft: EventDraft; reply: string } |
@@ -45,12 +46,13 @@ function prompt(draft: EventDraft, error?: string): DraftStep {
     draft.reminder === undefined ? undefined : draft.reminder + ' minutes before'].filter(Boolean).join(', ');
   const question = !draft.title ? 'What is the event name?' : !draft.day ? 'What date? Say today, tomorrow, a weekday, or YYYY-MM-DD.' :
     !draft.time ? (draft.ambiguousHour ? 'Is ' + draft.ambiguousHour + ' AM or PM?' : 'What exact start time? Include AM or PM, or use 24-hour HH:MM.') :
+    draft.requireDuration && draft.duration===undefined ? 'How long should the event last? Say for example “for 45 minutes”.' :
     draft.reminder === undefined ? 'How many minutes or hours before should I remind you? Say, for example, 15 minutes before.' :
     'Please repeat the complete event request.';
   return { kind: 'collect', draft, reply: (error ? error + ' ' : '') + (summary ? 'Event draft: ' + summary + '. ' : '') + question + ' Nothing was scheduled.' };
 }
 function finish(draft: EventDraft): DraftStep {
-  if (!draft.title || !draft.day || !draft.time || draft.reminder === undefined) return prompt(draft);
+  if (!draft.title || !draft.day || !draft.time || draft.requireDuration&&draft.duration===undefined || draft.reminder === undefined) return prompt(draft);
   return { kind: 'ready', request: 'Schedule a calendar event called ' + draft.title + ' ' + draft.day + ' at ' + draft.time +
     (draft.duration === undefined ? '' : ' for ' + draft.duration + ' minutes') + ' remind me ' + draft.reminder + ' minutes before',
     ...(draft.dayEnteredAt === undefined ? {} : { dayEnteredAt: draft.dayEnteredAt }) };
@@ -59,7 +61,7 @@ function finish(draft: EventDraft): DraftStep {
 /** Parse complete or partial explicit scheduling requests and short slot replies.
  * All input must be consumed. Invalid/ambiguous fragments do not change a slot.
  * Unrelated requests cancel the draft; vague assent never becomes a proposal. */
-export function stepEventDraft(raw: string, previous: EventDraft | undefined, now: number): DraftStep | null {
+export function stepEventDraft(raw: string, previous: EventDraft | undefined, now: number,requireDuration=false): DraftStep | null {
   if (raw.length > 350 || /[\p{Cc}\p{Cf}]/u.test(raw)) return previous ? { kind: 'cancel', reply: 'Event draft cleared. Use a short, single-line event request. Nothing was scheduled.' } : null;
   const text = textOf(raw);
   if (previous && /^(?:cancel(?: the)?(?: event| draft)?|no|never mind|forget it|stop|reset (?:task|conversation) context|clear (?:task|conversation) context)$/i.test(text))
@@ -73,7 +75,7 @@ export function stepEventDraft(raw: string, previous: EventDraft | undefined, no
         (!/\b(?:calendar|event)\b/i.test(remainder) &&
          /^(?:[\p{L}\p{N}'-]+ ){1,5}reminder$/iu.test(remainder))) return null;
   }
-  const draft: EventDraft = start ? {} : { ...previous };
+  const draft: EventDraft = start ? (requireDuration?{requireDuration:true}:{}) : { ...previous };
   let details = text;
   if (start) {
     const { title, details: rest } = titleAndDetails(text.slice(start[0].length));

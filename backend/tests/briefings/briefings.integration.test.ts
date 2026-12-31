@@ -82,7 +82,7 @@ describe('briefing persistence', () => {
     await repo.storeManual(owner,{...key,revision:settings.revision},{sourceStatus:'available',emails:[],truncated:false,gmailDigest:digest,gmailBindingId:bindingId},due);
     await db.update(dailyBriefings).set({gmailBindingId:randomUUID()}).where(eq(dailyBriefings.userId,owner));
     const conversationId=(await createConversation(db,owner)).id;
-    const run=await beginRun(db,owner,conversationId,randomUUID(),'Show interview emails',false,false,'gmail',false,false,true);
+    const run=await beginRun(db,owner,conversationId,randomUUID(),'Show interview emails',false,false,'gmail',false,false,true,undefined,undefined,undefined,{sessionId:familyId});
     const context=freshGmailContext(gmailResultContext(digest,{from:before,to:due})!,digest,settings.revision);
     await finishRun(db,owner,conversationId,run.run.id,{status:'completed',content:'Fresh results'},{providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0},undefined,context,'email');
     const classifier=vi.fn().mockResolvedValue({intent:'detail',target:{kind:'email',selector:'matched'}});
@@ -93,6 +93,10 @@ describe('briefing persistence', () => {
     await post(old).expect(409);
     await post({...input,sources:[{kind:'email',count:2,matches:[1]}]}).expect(409);
     await post({...input,queryContext:{...queryContext,conversationId:randomUUID()}}).expect(409);
+    const otherFamily=randomUUID();
+    await db.insert(refreshTokens).values({userId:owner,familyId:otherFamily,tokenHash:randomUUID(),expiresAt:new Date(Date.now()+3600000)});
+    await request(app).post('/briefings/resolve').set('Authorization','Bearer '+signAccessToken(owner,otherFamily)).send(input).expect(409);
+    expect(classifier).not.toHaveBeenCalled();
     await post(input).expect(200);
     expect(classifier).toHaveBeenCalledExactlyOnceWith(old);
     classifier.mockImplementationOnce(async()=>{

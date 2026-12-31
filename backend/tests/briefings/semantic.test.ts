@@ -55,7 +55,7 @@ describe('explicit Gmail dates and action evidence',()=>{
     expect(extractActions('Assessment','Please submit no later than January 3, 2031 at 11:59 PM UTC.')).toContainEqual(expect.objectContaining({kind:'submit',timing:'no later than January 3, 2031 at 11:59 PM UTC'}));
     expect(extractActions('Interview cancelled','Your interview was cancelled.')).not.toContainEqual(expect.objectContaining({kind:'interview'}));
     const now=new Date('2031-01-02T08:00:00Z');
-    const d=buildDigest({items:[{id:'x',subject:'Acme interview invitation',snippet:'Your technical interview is scheduled for 3 January 2031 at 9 AM.'}],complete:true},now,now);
+    const d=buildDigest({items:[{id:'x',subject:'Acme interview invitation',snippet:'Your technical interview is scheduled for 3 January 2031 at 9 AM UTC.'}],complete:true},now,now);
     expect(planBriefingReference('Remind me 15 minutes before that interview',d,'binding',0,'UTC',now)).toMatchObject({kind:'single',command:{deviceAlarm:{title:'Check Acme interview invitation',when:'2031-01-03 at 08:45'}}});
     const security=buildDigest({items:[{id:'secret',subject:'Your OTP',snippet:'verification code'}],complete:true},now,now);
     expect(security.highlights[0]).not.toHaveProperty('messageId');

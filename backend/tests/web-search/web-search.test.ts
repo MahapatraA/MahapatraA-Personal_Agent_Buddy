@@ -7,7 +7,7 @@ import { validatePoints, WebSearchService } from '../../src/integrations/web-sea
 
 const excerpt = 'Android releases platform updates with documented SDK changes.';
 const source = { id: 1, title: 'Android release notes', url: 'https://developer.android.com/about/versions', excerpt };
-const summary = JSON.stringify({ points: [{ text: 'Android documents SDK updates.', source: 1, evidence: excerpt }] });
+const summary = JSON.stringify({ points: [{ text: excerpt, source: 1, evidence: excerpt }] });
 const query = 'Android platform updates';
 const now = new Date('2030-03-01T12:00:00Z');
 function fixture(content = summary) {
@@ -72,7 +72,7 @@ describe('evidence-checked isolated summarization', () => {
   it('returns only server-issued URLs and exact evidence with bounded isolated input', async () => {
     const f = fixture(), emit = vi.fn();
     const result = await f.service.answer(query, undefined, emit);
-    expect(result).toContain('Android documents SDK updates. [1]');
+    expect(result).toContain('“' + excerpt + '” [1]');
     expect(result).toContain(excerpt);
     expect(result).toContain(source.url);
     expect(result).toContain('2030-03-01 12:00 UTC');
@@ -88,7 +88,7 @@ describe('evidence-checked isolated summarization', () => {
   it('speaks only concise evidence-checked points without URLs or unverified excerpts', async () => {
     const f = fixture();
     const spoken = await f.service.answer(query, undefined, undefined, 'voice');
-    expect(spoken).toContain('Android documents SDK updates.');
+    expect(spoken).toContain(excerpt);
     expect(spoken).toContain('incomplete or outdated');
     expect(spoken).not.toContain(source.url);
     expect(spoken).not.toContain('Evidence [1]');
@@ -98,7 +98,7 @@ describe('evidence-checked isolated summarization', () => {
   it('retries invalid JSON once using the same retrieved sources and records both model calls', async () => {
     const f = fixture(), emit = vi.fn();
     f.generate.mockResolvedValueOnce({ content: 'not JSON', toolCalls: [] });
-    expect(await f.service.answer(query, undefined, emit)).toContain('Android documents SDK updates. [1]');
+    expect(await f.service.answer(query, undefined, emit)).toContain('“' + excerpt + '” [1]');
     expect(f.generate).toHaveBeenCalledTimes(2);
     expect(f.search).toHaveBeenCalledOnce();
     expect(emit.mock.calls.filter(call => call[0].kind === 'provider')).toHaveLength(2);
@@ -109,13 +109,17 @@ describe('evidence-checked isolated summarization', () => {
       expect(validatePoints(JSON.stringify({ points }), [source])).toBeNull();
     }
     expect(validatePoints('not json', [source])).toBeNull();
+    const negative={...source,excerpt:'Officials denied that Android launches this version tomorrow.'};
+    const cropped='Android launches this version tomorrow.';
+    expect(validatePoints(JSON.stringify({points:[{text:cropped,evidence:cropped,source:1}]}),[negative])).toBeNull();
     expect(validatePoints(summary, [source])).not.toBeNull();
+    expect(validatePoints(JSON.stringify({points:[{text:'Android has cancelled all SDK updates.',source:1,evidence:excerpt}]}),[source])).toBeNull();
     expect(validatePoints('```json\n' + summary + '\n```', [source])).not.toBeNull();
   });
   it('rejects invented numbers even with a genuine excerpt', () => {
     const cricket = { ...source, excerpt: 'India scored 241 runs in the first match of the series.' };
     expect(validatePoints(JSON.stringify({ points: [{ text: 'India scored 341 runs.', source: 1, evidence: cricket.excerpt }] }), [cricket])).toBeNull();
-    expect(validatePoints(JSON.stringify({ points: [{ text: 'India scored 241 runs.', source: 1, evidence: cricket.excerpt }] }), [cricket])).not.toBeNull();
+    expect(validatePoints(JSON.stringify({ points: [{ text: cricket.excerpt, source: 1, evidence: cricket.excerpt }] }), [cricket])).not.toBeNull();
   });
   it('puts a concise answer first and ranks fallback excerpts without inventing a fact', async () => {
     const f = fixture('not JSON');
@@ -161,4 +165,50 @@ describe('evidence-checked isolated summarization', () => {
     await expect(f.service.answer(query, active.signal)).rejects.toThrow();
     expect(f.generate).not.toHaveBeenCalled();
   });
+});
+
+it('exposes differing comparable evidence instead of silently selecting one source as true',async()=>{
+ const positive={...source,excerpt:'The Android launch is scheduled for June 1.'};
+ const negative={...source,id:2,title:'Another release report',url:'https://example.org/report',excerpt:'The Android launch is not scheduled for June 1.'};
+ const f=fixture(JSON.stringify({points:[{text:positive.excerpt,evidence:positive.excerpt,source:1}]}));
+ f.search.mockResolvedValue([positive,negative]);
+ const reply=await f.service.answer('Android launch June 1');
+ expect(reply).toContain(positive.excerpt);expect(reply).toContain(negative.excerpt);
+ expect(reply).toContain('cannot establish which is correct');expect(reply).toContain(negative.url);
+ expect(f.generate).toHaveBeenCalledTimes(1);
+ const spoken=await f.service.answer('Android launch June 1',undefined,undefined,'voice');
+ expect(spoken).toContain(negative.excerpt);expect(spoken).toContain('cannot establish which is correct');expect(spoken).not.toContain(negative.url);
+});
+it('does not present a clipped incomplete source sentence as exact evidence',async()=>{
+ const incomplete={...source,excerpt:'Android platform updates may be cancelled if'};
+ expect(validatePoints(JSON.stringify({points:[{text:incomplete.excerpt,evidence:incomplete.excerpt,source:1}]}),[incomplete])).toBeNull();
+ const f=fixture('not JSON');f.search.mockResolvedValue([incomplete]);
+ expect(await f.service.answer(query)).toContain('No complete, usable short evidence sentence');
+});
+
+it('reports opposing decisions, with exact linked evidence and refuses unrelated voice answers',async()=>{
+ const a={...source,excerpt:'The Delhi proposal was approved yesterday.'};
+ const b={...source,id:2,url:'https://example.org/review',excerpt:'The Delhi proposal was rejected yesterday.'};
+ const f=fixture(JSON.stringify({points:[{text:a.excerpt,evidence:a.excerpt,source:1}]}));
+ f.search.mockResolvedValue([a,b]);
+ const answer=await f.service.answer('Delhi proposal');
+ for(const phrase of [a.excerpt,b.excerpt,a.url,b.url,'cannot establish which is correct'])expect(answer).toContain(phrase);
+ const unrelated=await f.service.answer('Cricket rankings',undefined,undefined,'voice');
+ expect(unrelated).not.toContain('Delhi');
+ for(const q of ['my saved memories','our device reminders','my missed calls','this phone number']){
+   expect(publicQuery(q)).toBeNull();
+   await f.service.answer(q);
+ }
+ expect(f.search).toHaveBeenCalledTimes(2);
+});
+
+it('keeps opposing evidence from a lower-ranked source even with reordered wording',async()=>{
+ const a={...source,excerpt:'The board approved the Delhi transit plan.'};
+ const b={...source,id:5,url:'https://example.org/decision',excerpt:'The Delhi transit plan was rejected by the board.'};
+ const f=fixture(JSON.stringify({points:[{text:a.excerpt,evidence:a.excerpt,source:1}]}));
+ f.search.mockResolvedValue([a,...[2,3,4].map(id=>({...source,id,excerpt:'The Delhi transit plan is under discussion in area '+id+'.'})),b]);
+ const reply=await f.service.answer('Delhi transit plan');
+ expect(reply).toContain(b.excerpt);
+ expect(reply).toContain(b.url);
+ expect(reply).toContain('cannot establish which is correct');
 });

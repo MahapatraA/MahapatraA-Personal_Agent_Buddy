@@ -5,19 +5,19 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | ID | Requirement | Original | Current |
 |---|---|---|---|
 | F1.1 | Deterministic routing, replay and trace | FULFILLED | FULFILLED |
-| F1.2 | Semantic recovery of paraphrases using existing LLM | PARTIAL | PARTIAL |
+| F1.2 | Semantic recovery of paraphrases using existing LLM | PARTIAL | FULFILLED |
 | F1.3 | Strict intent schema, ambiguity, unsupported/destructive requests | FULFILLED | FULFILLED |
-| F1.4 | Minimal model inputs and usage accounting | PARTIAL | PARTIAL |
+| F1.4 | Minimal model inputs and usage accounting | PARTIAL | FULFILLED |
 | F2.1 | Explicit and automatic fresh public queries | FULFILLED | FULFILLED |
-| F2.2 | User-grounded search, provenance, citations and limits | PARTIAL | PARTIAL |
+| F2.2 | User-grounded search, provenance, citations and limits | PARTIAL | FULFILLED |
 | F2.3 | Web outage and untrusted-source handling | FULFILLED | FULFILLED |
 | F3.1 | Clarify event and reminder slots over turns | FULFILLED | FULFILLED |
 | F3.2 | Cancel, expire, roll over and invalidate drafts | FULFILLED | FULFILLED |
 | F3.3 | Bind retry to same request, permissions and account | PARTIAL | FULFILLED |
 | F4.1 | Persist bounded Gmail-to-Calendar references | FULFILLED | FULFILLED |
 | F4.2 | Fresh explicit queries replace old briefing references | FULFILLED | FULFILLED |
-| F4.3 | Pronouns, ordinals, named ambiguity and pagination across sources | PARTIAL | PARTIAL |
-| F4.4 | Contextual reminder and Calendar proposals | PARTIAL | PARTIAL |
+| F4.3 | Pronouns, ordinals, named ambiguity and pagination across sources | PARTIAL | FULFILLED |
+| F4.4 | Contextual reminder and Calendar proposals | PARTIAL | FULFILLED |
 | F4.5 | Callback references and explicit handoff | FULFILLED | FULFILLED |
 | F4.6 | Semantic action identity across legacy/current approvals | PARTIAL | FULFILLED |
 | F5.1 | Oldest unread ordering in the requested scope | PARTIAL | FULFILLED |
@@ -63,7 +63,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F13.1 | Public locked multi-turn session, scoped quotas, stop/rearm | FULFILLED | FULFILLED |
 | F13.2 | Locked web, Calendar, reminders and standalone create | FULFILLED | FULFILLED |
 | F13.3 | Explicit private scopes, auth-per-use and owner/session binding | FULFILLED | FULFILLED |
-| F13.4 | Private Gmail/Calendar historical filters, pages and references | PARTIAL | PARTIAL |
+| F13.4 | Private Gmail/Calendar historical filters, pages and references | PARTIAL | FULFILLED |
 | F13.5 | Private device reads, memory and reminder consent | PARTIAL | DEVICE_VERIFICATION_REQUIRED |
 | F13.6 | Authenticated unlocked fallback and no unintended submission | FULFILLED | FULFILLED |
 | F13.7 | Private session expiry, revocation and interruption | PARTIAL | DEVICE_VERIFICATION_REQUIRED |
@@ -107,10 +107,10 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 
 | Feature | Fulfilled | Partial | Missing | Platform blocked | Device | Unverified | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| F1 | 2 | 2 | 0 | 0 | 0 | 0 | 4 |
-| F2 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
+| F1 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| F2 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
-| F4 | 4 | 2 | 0 | 0 | 0 | 0 | 6 |
+| F4 | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
 | F5 | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
 | F6 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F7 | 3 | 1 | 0 | 0 | 0 | 0 | 4 |
@@ -119,13 +119,13 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F10 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F11 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F12 | 1 | 0 | 0 | 0 | 2 | 0 | 3 |
-| F13 | 4 | 1 | 0 | 0 | 3 | 0 | 8 |
+| F13 | 5 | 0 | 0 | 0 | 3 | 0 | 8 |
 | F14 | 3 | 0 | 0 | 0 | 1 | 0 | 4 |
 | F15 | 1 | 1 | 0 | 0 | 2 | 0 | 4 |
 | F16 | 2 | 0 | 0 | 0 | 1 | 0 | 3 |
 | F17 | 5 | 0 | 0 | 0 | 1 | 0 | 6 |
 | F18 | 8 | 1 | 0 | 0 | 1 | 0 | 10 |
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
-| Total | 63 | 22 | 1 | 0 | 11 | 1 | 98 |
+| Total | 69 | 16 | 1 | 0 | 11 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 23. P1 exact-head PR #99 verified and merged. P2 seven assigned criteria implemented with source and regression evidence in RELEASE_ACCEPTANCE.md; exact-head PR #100 CI verification required before phase exit. Owner accepted declared-secondary/provider identity boundary for F6.1. No automatic P3; immutable baseline unchanged.
+Software/evidence gaps (PARTIAL + MISSING): 17. P1 exact-head PR #99 verified and merged. P2 seven assigned criteria implemented and verified: PR #100 merged at 09f5b03fb3ce3fa3656654701f5b47a03302e4ba; [all four exact-head workflows](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100#issuecomment-8244943309) passed on e15c21b03c5b30692b05ced7ba2f27beb69c0a36. Owner accepted declared-secondary/provider identity boundary for F6.1. P3 adds F1.2, F2.2, F4.3 and F4.4 to the earlier F1.4 and F13.4 transitions. See the 2026-12-31 P3 entry in [RELEASE_ACCEPTANCE.md](RELEASE_ACCEPTANCE.md) and the [PR #101 verification record](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/101#issuecomment-8257459738) for the controlling commit and checks. The 11 device criteria and one unrecovered criterion remain separate. No scope changes, deferrals or automatic P4.

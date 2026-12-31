@@ -27,14 +27,14 @@ export async function freshAuthorized(db:DatabaseExecutor,userId:string,context:
   }
   return pref;
 }
-export async function getFreshContext(db:DatabaseExecutor,userId:string,conversationId:string,runId:string,now=new Date()){
+export async function getFreshContext(db:DatabaseExecutor,userId:string,conversationId:string,runId:string,now=new Date(),sessionId?:string){
   const [row]=await db.select({context:agentToolContexts.context,expiresAt:agentToolContexts.expiresAt,sequence:messages.sequence})
     .from(agentToolContexts).innerJoin(agentRuns,eq(agentRuns.id,agentToolContexts.runId))
     .innerJoin(conversations,eq(conversations.id,agentRuns.conversationId))
     .innerJoin(messages,and(eq(messages.runId,agentRuns.id),eq(messages.role,'user')))
-    .where(and(eq(agentRuns.id,runId),eq(conversations.id,conversationId),eq(conversations.userId,userId),
+    .where(and(eq(agentRuns.id,runId),sessionId?eq(agentRuns.sessionId,sessionId):undefined,eq(conversations.id,conversationId),eq(conversations.userId,userId),
       eq(agentRuns.status,'completed'),isNotNull(agentRuns.briefingReferenceHash),gt(agentToolContexts.expiresAt,now)));
-  if(!row||row.context.kind==='fresh-unavailable')return null;
+  if(!row||!row.context.fresh)return null;
   // A newer result for the same source supersedes the older list, even if
   // the newer page is empty. Use the exact conversation sequence: PostgreSQL
   // timestamp microseconds cannot be compared safely with JS Date milliseconds.
@@ -61,12 +61,12 @@ export function publicFreshView(row:NonNullable<Awaited<ReturnType<typeof getFre
   })),truncated:context.fresh.truncated,expiresAt:row.expiresAt.toISOString()};
   return null;
 }
-export function planFreshReference(message:string,row:NonNullable<Awaited<ReturnType<typeof getFreshContext>>>,choice:z.infer<typeof freshActionReference>,zone:string,now:Date):RequestPlan{
+export function planFreshReference(message:string,row:NonNullable<Awaited<ReturnType<typeof getFreshContext>>>,choice:z.infer<typeof freshActionReference>,zone:string,now:Date,previous?:import('./reference').EmailActionDraft):RequestPlan{
   const context=row.context;
   const unavailable:RequestPlan={kind:'clarify',content:'Select a current query result of the requested source. Nothing was scheduled.'};
   let plan:RequestPlan;
   if(context.kind==='gmail'&&choice.kind==='email'&&context.fresh&&context.fresh.digest.highlights[choice.index])
-    plan=planBriefingReference(message,context.fresh.digest,context.bindingId,choice.index,zone,now);
+    plan=planBriefingReference(message,context.fresh.digest,context.bindingId,choice.index,zone,now,previous);
   else if(context.kind==='calendar'&&choice.kind==='event'&&context.fresh.events[choice.index])
     plan=planEventReference(message,context.fresh.events[choice.index]!,zone,now,context.bindingId);
   else return unavailable;
@@ -77,10 +77,11 @@ export function planFreshReference(message:string,row:NonNullable<Awaited<Return
 
 export function planFreshContinuation(message:string,row:NonNullable<Awaited<ReturnType<typeof getFreshContext>>>):RequestPlan{
   const context=row.context,q=message.trim().toLowerCase().replace(/[?.!]+$/,'');
-  const page=/^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results|events?|meetings?|calendar results)$/.test(q);
-  if(page&&context.kind==='gmail'&&/emails?|messages?|gmail results/.test(q)&&context.next)
+  const bare=/^(?:next page|more results|continue)$/.test(q);
+  const page=bare||/^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results|events?|meetings?|calendar results)$/.test(q);
+  if(page&&context.kind==='gmail'&&(bare||/emails?|messages?|gmail results/.test(q))&&context.next)
     return {kind:'single',command:{kind:'gmail',continuation:context}};
-  if(page&&context.kind==='calendar'&&/events?|meetings?|calendar results/.test(q)&&context.fresh.window.next)
+  if(page&&context.kind==='calendar'&&(bare||/events?|meetings?|calendar results/.test(q))&&context.fresh.window.next)
     return {kind:'single',command:{kind:'calendar',calendarContinuation:context}};
   return {kind:'clarify',content:'No authorized next page for this query. Repeat the exact search or check the original source.'};
 }

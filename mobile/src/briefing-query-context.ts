@@ -15,7 +15,7 @@ export function applyQueryResult(item:Briefing,kind:QueryKind,result:FreshResult
  * Bare references are not searches. Explicit source changes stay independent. */
 export function queryIntent(question:string,latest?:QueryKind):QueryKind|undefined{
   const q=question.trim().toLowerCase().replace(/[?.!]+$/,'');
-  if(isQueryPage(q)){if(/emails?|messages?|gmail/.test(q))return 'email';if(/events?|meetings?|calendar/.test(q))return 'event';}
+  if(isQueryPage(q)){if(/emails?|messages?|gmail/.test(q))return 'email';if(/events?|meetings?|calendar/.test(q))return 'event';return latest;}
   if(/^(?:what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails)$/.test(q))return undefined;
   if(latest&&/^(?:what about|how about|only|just) (?:today|tomorrow|yesterday|unread(?: ones)?|from .+|the last .+|last .+|since .+|between .+)$/.test(q))return latest;
   if(/^(?:more|next batch of|show (?:me )?more|read more|load more) (?:emails?|messages?|gmail results)$/.test(q))return 'email';
@@ -40,4 +40,4 @@ export function latestOrdinal(question:string,latest?:BriefingSelection['kind'])
   return latest&&index!==undefined?{kind:latest,index}:undefined;
 }
 
-export function isQueryPage(question:string){return /^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results|events?|meetings?|calendar results)[?.!]?$/i.test(question.trim());}
+export function isQueryPage(question:string){return /^(?:next page|more results|continue)[?.!]?$/i.test(question.trim())||/^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results|events?|meetings?|calendar results)[?.!]?$/i.test(question.trim());}

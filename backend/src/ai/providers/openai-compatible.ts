@@ -1,3 +1,5 @@
+import { telemetry } from '../../observability/telemetry';
+import { MODEL_CALL_BYTES } from '../budget';
 import { z } from 'zod';
 import { AIProviderError, type AIProvider, type AIRequest, type AIResponse, type AIMessage } from '../types';
 
@@ -67,17 +69,18 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   async generate(request: AIRequest): Promise<AIResponse> {
+    const messages=request.messages.map(wireMessage);
+    const tools=request.tools.map(tool=>({type:'function',function:tool}));
+    if(Buffer.byteLength(JSON.stringify({messages,tools}))>MODEL_CALL_BYTES)throw new AIProviderError('request');
     let response: Response;
     try {
       response = await this.fetcher(this.endpoint, {
         method: 'POST', redirect: 'error', signal: request.signal,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.config.apiKey },
         body: JSON.stringify({
-          model: this.config.model, messages: request.messages.map(wireMessage),
+          model: this.config.model, messages,
           max_tokens: this.config.maxOutputTokens ?? 1024,
-          ...(request.tools.length ? { tools: request.tools.map(tool => ({
-            type: 'function', function: tool
-          })), tool_choice: 'auto' } : {})
+          ...(request.tools.length ? { tools, tool_choice: 'auto' } : {})
         })
       });
     } catch { throw new AIProviderError('request'); }
@@ -90,6 +93,8 @@ export class OpenAICompatibleProvider implements AIProvider {
     catch { throw new AIProviderError('response'); }
     if (!parsed.success) throw new AIProviderError('response');
     const message = parsed.data.choices[0].message;
+    const usage=parsed.data.usage;
+    telemetry.record('model_usage',usage?'reported':'unavailable','ok',{providerCalls:1,...(usage?{inputTokens:usage.prompt_tokens,outputTokens:usage.completion_tokens}:{})});
     return {
       content: message.content ?? '',
       ...(parsed.data.usage ? { usage: { inputTokens: parsed.data.usage.prompt_tokens, outputTokens: parsed.data.usage.completion_tokens } } : {}),

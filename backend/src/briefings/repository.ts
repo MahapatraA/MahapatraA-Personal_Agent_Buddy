@@ -92,10 +92,10 @@ export class BriefingRepository {
   }
   /** Owner-bound access to an already disclosed snapshot. Every interactive
    * turn rechecks current saved consent and the original account connection. */
-  async sessionSnapshot(userId:string,key:{day:string;slot:string}) {
-    const [row]=await this.database().select({snapshot:dailyBriefings,pref:briefingPreferences,
+  async sessionSnapshot(userId:string,key:{day:string;slot:string},db:Transaction|Database=this.database()) {
+    const [row]=await db.select({snapshot:dailyBriefings,pref:briefingPreferences,
       gmail:{binding:googleConnections.bindingId,connectedAt:googleConnections.connectedAt},
-      calendar:{connectedAt:calendarConnections.connectedAt}})
+      calendar:{connectedAt:calendarConnections.connectedAt,id:calendarConnections.connectionId}})
       .from(dailyBriefings).innerJoin(briefingPreferences,eq(briefingPreferences.userId,dailyBriefings.userId))
       .leftJoin(googleConnections,eq(googleConnections.userId,dailyBriefings.userId))
       .leftJoin(calendarConnections,eq(calendarConnections.userId,dailyBriefings.userId))
@@ -108,7 +108,7 @@ export class BriefingRepository {
       calendar:!!(pref.includeCalendar&&calendar&&calendar.connectedAt<=snapshot.generatedAt&&(pref.includeExtendedCalendar||snapshot.events.length<=10)),
       reminders:pref.includeReminders,jobs:pref.includeJobs
     };
-    return {snapshot,access,revision:pref.revision,binding:gmail?.binding??null};
+    return {snapshot,access,timezone:pref.timezone,calendarBinding:calendar?.id,revision:pref.revision,binding:gmail?.binding??null};
   }
   async manualSnapshot(userId: string, slot: string) {
     const [row] = await this.database().select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.slot,slot)));

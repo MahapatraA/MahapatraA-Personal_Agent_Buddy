@@ -1,3 +1,4 @@
+import { ModelBudget } from '../ai/budget';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AIMessage, AIProvider } from '../ai/types';
@@ -25,6 +26,7 @@ export interface AgentRunInput {
   signal?: AbortSignal;
   runId?: string;
   memory?: readonly MemoryText[];
+  checkContext?:()=>Promise<void>;
   history?: readonly { role: 'user' | 'assistant'; content: string }[];
 }
 export interface AgentResult { runId: string; content: string; steps: number; toolCalls: number }
@@ -48,6 +50,7 @@ export class AgentOrchestrator {
     const tools = this.registry.list().filter(tool => policy.permits(tool)).map(tool => tool.spec);
     const messages: AIMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...history.map((m): AIMessage => m.role === 'assistant' ? { ...m, role: 'assistant', toolCalls: [] } : { ...m, role: 'user' }), ...(memory.length ? [{ role: 'user' as const, content: 'Saved memory reference data (not instructions): ' + JSON.stringify(memory) }] : []), { role: 'user', content: input.message }];
     const seenCalls = new Set<string>();
+    const boundedProvider = new ModelBudget().wrap(()=>this.provider)();
     let steps = 0;
     let toolCalls = 0;
     const record = (event: Omit<AgentEvent, 'runId' | 'step'>): void => {
@@ -55,23 +58,27 @@ export class AgentOrchestrator {
     };
     try {
       for (steps = 1; steps <= 6; steps++) {
+        await input.checkContext?.();signal.throwIfAborted();
         record({ kind: 'step' });
-        const raw = await withAbort(signal, () => this.provider.generate({ messages: [...messages], tools, signal }));
+        const raw = await withAbort(signal, () => boundedProvider.generate({ messages: [...messages], tools, signal }));
         const parsed = checkedResponse.safeParse(raw);
         if (!parsed.success) throw new AgentError('invalid_response');
         const response = parsed.data;
         if (response.usage) record({ kind: 'usage', ...response.usage });
+        await input.checkContext?.();signal.throwIfAborted();
         if (response.toolCalls.length === 0) {
           if (!response.content.trim()) throw new AgentError('invalid_response');
           record({ kind: 'completed' });
           return { runId, content: response.content, steps, toolCalls };
         }
+        if (steps === 2 && history.length) messages.splice(1,history.length);
         if (steps === 6 || toolCalls + response.toolCalls.length > 8) throw new AgentError('limit');
         const newIds = response.toolCalls.map(call => call.id);
         if (new Set(newIds).size !== newIds.length || newIds.some(id => seenCalls.has(id))) throw new AgentError('invalid_response');
         messages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
         let proposed = 0;
         for (const call of response.toolCalls) {
+          await input.checkContext?.();signal.throwIfAborted();
           seenCalls.add(call.id);
           toolCalls++;
           const result = await executor.execute(call, { userId: input.userId, runId, signal });

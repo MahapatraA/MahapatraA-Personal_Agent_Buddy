@@ -24,19 +24,19 @@ export function createChatRouter(service: ChatService,reader:Pick<GoogleService,
   router.post('/result',authenticate,limit,async(req,res)=>{
     res.set('Cache-Control','no-store');
     const key=parse(freshKey,req.body);
-    const row=await getFreshContext(getDatabase(),userId(req),key.conversationId,key.runId);
+    const row=await getFreshContext(getDatabase(),userId(req),key.conversationId,key.runId,new Date(),req.user!.sessionId);
     if(!row)throw new HttpError(409,'Query result unavailable or no longer authorized.');
     res.json(publicFreshView(row,key.runId));
   });
   router.post('/result/email',authenticate,limit,async(req,res)=>{
     res.set('Cache-Control','no-store');
     const {conversationId,runId,index}=parse(freshKey.extend({index:z.number().int().min(0).max(9)}),req.body);
-    const owner=userId(req),row=await getFreshContext(getDatabase(),owner,conversationId,runId);
+    const owner=userId(req),row=await getFreshContext(getDatabase(),owner,conversationId,runId,new Date(),req.user!.sessionId);
     if(row?.context.kind!=='gmail'||!row.context.fresh)throw new HttpError(409,'Query result unavailable or no longer authorized.');
     const highlight=row.context.fresh.digest.highlights[index],id=highlight?.messageId;
     if(!id||highlight.category==='security')throw new HttpError(404,'No readable email at this position. Open Gmail for the original.');
     const mail=await reader.read(owner,id,AbortSignal.timeout(12000),row.context.bindingId);
-    const current=await getFreshContext(getDatabase(),owner,conversationId,runId);
+    const current=await getFreshContext(getDatabase(),owner,conversationId,runId,new Date(),req.user!.sessionId);
     if(!current||current.pref.revision!==row.pref.revision||current.context.bindingId!==row.context.bindingId)
       throw new HttpError(409,'Source authorization changed.');
     if(classifyDigestMessage(mail).category==='security'||classifyDigestMessage({...mail,snippet:mail.text.slice(0,500)}).category==='security')

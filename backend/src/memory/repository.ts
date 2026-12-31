@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { and, count, desc, eq } from 'drizzle-orm';
-import { getDatabase, type Database, type Transaction } from '../db/client';
+import { getDatabase, type Database, type Transaction, type DatabaseExecutor } from '../db/client';
 import { memories, users, type Memory } from '../db/schema';
 import { HttpError } from '../errors/http-error';
 import { memoryContext, rankMemory, type MemoryText } from './relevance';
@@ -8,13 +9,18 @@ export const MAX_MEMORIES = 100;
 const fields = { id: memories.id, title: memories.title, content: memories.content, createdAt: memories.createdAt, updatedAt: memories.updatedAt };
 function publicMemory({ id, title, content, createdAt, updatedAt }: Memory) { return { id, title, content, createdAt, updatedAt }; }
 const missing = () => new HttpError(404, 'Memory not found.');
+export async function recallMemory(db:DatabaseExecutor,userId:string,query:string){
+  const rows=await db.select(fields).from(memories).where(eq(memories.userId,userId)).orderBy(desc(memories.updatedAt),desc(memories.id)).limit(MAX_MEMORIES);
+  return memoryContext(query.trim()?rankMemory(rows,query):rows);
+}
+export const memoryFingerprint=(items:readonly MemoryText[])=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
 export class MemoryRepository {
   constructor(private readonly database: () => Database = getDatabase) {}
   async list(userId: string, query?: string) {
     const rows = await this.database().select(fields).from(memories).where(eq(memories.userId, userId)).orderBy(desc(memories.updatedAt), desc(memories.id)).limit(MAX_MEMORIES);
     return query?.trim() ? rankMemory(rows, query) : rows;
   }
-  async recall(userId: string, query: string) { return memoryContext(await this.list(userId, query)); }
+  async recall(userId: string, query: string) { return recallMemory(this.database(),userId,query); }
   async create(userId: string, input: MemoryText) {
     return this.database().transaction(tx => createMemoryInTransaction(tx, userId, input));
   }
@@ -24,13 +30,18 @@ export class MemoryRepository {
     return row;
   }
   async update(userId: string, id: string, input: MemoryText) {
-    const [row] = await this.database().update(memories).set({ ...input, updatedAt: new Date() }).where(and(eq(memories.userId, userId), eq(memories.id, id))).returning(fields);
-    if (!row) throw missing();
-    return row;
+    return this.database().transaction(async tx=>{
+      await tx.select({id:users.id}).from(users).where(eq(users.id,userId)).for('update');
+      const [row]=await tx.update(memories).set({...input,updatedAt:new Date()}).where(and(eq(memories.userId,userId),eq(memories.id,id))).returning(fields);
+      if(!row)throw missing();return row;
+    });
   }
   async remove(userId: string, id: string) {
-    const [row] = await this.database().delete(memories).where(and(eq(memories.userId, userId), eq(memories.id, id))).returning({ id: memories.id });
-    if (!row) throw missing();
+    await this.database().transaction(async tx=>{
+      await tx.select({id:users.id}).from(users).where(eq(users.id,userId)).for('update');
+      const [row]=await tx.delete(memories).where(and(eq(memories.userId,userId),eq(memories.id,id))).returning({id:memories.id});
+      if(!row)throw missing();
+    });
   }
   async clear(userId: string) {
     await this.database().transaction(async tx => {
