@@ -24,6 +24,17 @@ export function planBriefingReference(message:string,digest:GmailDigest,bindingI
   const sourceTitle=digest.highlights[index]?.subject.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,94)||(cue.kind==='interview'?'Interview':'Assessment');
   return planEmailCue(message,cue,bindingId,sourceTitle,zone,now,previous);
 }
+// Only accept an entirely consumed user request. A contextual action is a
+// proposal, not authority to copy arbitrary text or execute an approval.
+export function parseEmailActionRequest(message:string){
+  const q=message.trim().replace(/[.!?]+$/,'');
+  const relative=/^remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before (?:(?:that|this|the) (interview|assessment|meeting|event|appointment)|(it|that|this one))$/i.exec(q);
+  const calendar=/^(?:schedule|add|create|book) (?:(?:that|this|the) (interview|assessment)|(it|that|this one))(?: (?:in|on) my calendar)?(?: for (\d{1,3}) (minutes?|mins?|hours?|hrs?))?(?:(?:,? and|,? then|,)? remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before(?: (?:it|that|the event))?)?$/i.exec(q);
+  const minutes=(n:string|undefined,unit:string|undefined)=>n===undefined?undefined:Number(n)*(/^h/i.test(unit??'')?60:1);
+  if(relative)return {mode:'reminder' as const,kind:relative[3]?.toLowerCase(),minutes:minutes(relative[1],relative[2]),duration:undefined};
+  if(calendar)return {mode:'calendar' as const,kind:calendar[1]?.toLowerCase(),minutes:minutes(calendar[5],calendar[6]),duration:minutes(calendar[3],calendar[4])};
+  return null;
+}
 export function planEmailCue(message:string,cue:EventCue,bindingId:string,sourceTitle:string,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
   const title=cue.kind==='interview'?'Interview':'Assessment';
   const q=message.trim().replace(/[.!?]+$/,'');
@@ -55,10 +66,9 @@ export function planEmailCue(message:string,cue:EventCue,bindingId:string,source
       }
     }
   }else{
-    const reminder=/^remind me (\d{1,5}) (?:minutes?|mins?) before (?:that|this|the) (interview|assessment)$/i.exec(q);
-    const schedule=/^(?:schedule|add|create|book) (?:that|this|the) (interview|assessment)(?: (?:in|on) my calendar)?(?: for (\d{1,3}) minutes?)?(?: remind me (\d{1,5}) minutes? before)?$/i.exec(q);
-    if((reminder?.[2]??schedule?.[1])?.toLowerCase()!==cue.kind)return clarify('Use a specific Calendar proposal or relative interview reminder request for this email.');
-    draft={mode:reminder?'reminder':'calendar',cue,...(cue.duration?{duration:cue.duration}:{}),...(reminder?{minutes:Number(reminder[1])}:{}),...(schedule?.[2]?{duration:Number(schedule[2])}:{}),...(schedule?.[3]?{minutes:Number(schedule[3])}:{})};
+    const action=parseEmailActionRequest(q);
+    if(!action||action.kind&&action.kind!==cue.kind)return clarify('Use a specific Calendar proposal or relative interview reminder request for this email.');
+    draft={mode:action.mode,cue,duration:action.duration??cue.duration,minutes:action.minutes};
   }
   const selected=draft.corrected??cue;
   if(!selected.date||!selected.time)return collect(draft,'The saved email has no usable absolute date and time. Verify it and state YYYY-MM-DD at HH:MM in your device time zone.');
@@ -85,9 +95,9 @@ export function planEmailCue(message:string,cue:EventCue,bindingId:string,source
  * or description may become executable grammar. */
 export function planEventReference(message:string,event: {start:string;allDay:boolean;title?:string},zone:string,now:Date,binding?:string):RequestPlan{
   const q=message.trim().toLowerCase().replace(/[.!?]+$/,'');
-  const match=/^remind me (\d{1,5}) (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)$/.exec(q);
+  const match=/^remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before (?:(?:that|this|the) (?:meeting|event|appointment|interview)|it|that|this one)$/.exec(q);
   if(!match||event.allDay)return clarify('Choose a timed Calendar event and an explicit reminder offset.');
-  const minutes=Number(match[1]),start=Date.parse(event.start),at=new Date(start-minutes*60000);
+  const minutes=Number(match[1])*(/^h/i.test(match[2])?60:1),start=Date.parse(event.start),at=new Date(start-minutes*60000);
   if(!Number.isFinite(start)||minutes<1||minutes>10080||+at-+now<5000||+at-+now>30*86400000)return clarify('The selected event reminder is outside the supported future window.');
   // Pass a fixed title and absolute local wall time through the existing approval parser.
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(at).map(p=>[p.type,p.value]));

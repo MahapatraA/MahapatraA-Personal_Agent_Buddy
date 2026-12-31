@@ -94,3 +94,14 @@ describe('F1 bounded semantic fallback', () => {
     await expect(f.route('Have emails arrived today?', controller.signal)).rejects.toThrow();
   });
 });
+
+it('classifies explicit paraphrased proposals using only deterministically consumed user slots',async()=>{
+ const alarm=fixture('alarm_proposal');
+ expect(await alarm.route('Could you put an alarm for tomorrow at 8 AM')).toMatchObject({kind:'single',semanticProposal:true,command:{kind:'reminder',deviceAlarm:{when:'tomorrow at 8 am'}}});
+ const calendar=fixture('calendar_proposal');
+ const phrase='Can you pencil in a calendar event called Dentist tomorrow at 10 AM for 45 minutes remind me 15 minutes before';
+ expect(await calendar.route(phrase)).toMatchObject({kind:'single',semanticProposal:true,command:{kind:'calendar',eventRequest:expect.stringContaining('15 minutes before')}});
+ expect(await fixture('gmail_digest').route(phrase)).toMatchObject({kind:'clarify'});
+ expect(await fixture('chat').route(phrase)).toMatchObject({kind:'clarify'});
+ expect(await fixture('alarm_proposal').route('Have emails arrived today?')).toMatchObject({kind:'clarify'});
+});

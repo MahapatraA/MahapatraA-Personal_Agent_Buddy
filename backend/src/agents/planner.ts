@@ -8,7 +8,7 @@ import { commandText, naturalReadIntent, unsupportedReadIntent } from './natural
 type Command = LocalCommand | WebCommand;
 export type RequestPlan =
   | { kind: 'chat' }
-  | { kind: 'single'; command: Command }
+  | { kind: 'single'; command: Command; semanticProposal?: true }
   | { kind: 'batch'; commands: LocalCommand[] }
   | { kind: 'clarify'; content: string; emailDraft?:import('../briefings/reference').EmailActionDraft; emailReference?:import('../briefings/reference').BriefingReference;emailZone?:string;emailRevision?:string;ordinaryEmail?:import('./tool-context').OrdinaryEmailCue;ordinaryEvent?:{bindingId:string;start:string;allDay:boolean;request:string};readContext?:import('./tool-context').GmailResultContext|import('./tool-context').CalendarPageContext };
 

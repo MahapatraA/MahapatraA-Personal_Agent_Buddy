@@ -7,6 +7,7 @@ import { commandText, naturalReadIntent } from './natural-intent';
 import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
 import { orphanEventDateTime, orphanEventOffset, stepEventDraft, type EventDraft } from '../integrations/calendar/draft';
 import { recoverSemanticRead } from './semantic-intent';
+import { parseEmailActionRequest } from '../briefings/reference';
 import { freshnessCandidate, publicQuery } from '../integrations/web-search/command';
 
 export const CONTEXT_TURNS = 6;
@@ -206,23 +207,24 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     // Ordinary chat exact selected cue, independent of saved briefing metadata.
     // The repository supplies the authorized device zone and owner binding
     // before converting this evidence into a proposed action.
-    const relative=/^(remind me \d{1,5} (?:minutes?|mins?) before) (?:(?:that|this|the) (interview|assessment|meeting|event|appointment)|(it|that|this one))$/i.exec(text);
-    const simpleSchedule=/^(?:schedule|add|create|book) (?:(?:that|this|the) (interview|assessment)|(it|that|this one))(?: (?:in|on) my calendar)?$/i.exec(text);
-    if(relative&&calendarPage){
+    const action=parseEmailActionRequest(text);
+    if(action?.mode==='reminder'&&calendarPage&&(!action.kind||/^(?:meeting|event|appointment|interview)$/.test(action.kind))){
       const i=calendarPage.selected??(calendarPage.refs.length===1?0:-1);
       const event=calendarPage.times?.[i];
-      const request=relative[2]?text:relative[1]+' that meeting';
-      return event?{plan:{kind:'clarify',content:'Confirming the selected Calendar time.',ordinaryEvent:{...event,bindingId:calendarPage.bindingId,request}}}:{plan:clarify('Select the exact current Calendar event first. Nothing was scheduled.')};
+      return event?{plan:{kind:'clarify',content:'Confirming the selected Calendar time.',ordinaryEvent:{...event,bindingId:calendarPage.bindingId,request:text}}}:{plan:clarify('Select the exact current Calendar event first. Nothing was scheduled.')};
     }
-    if(relative||simpleSchedule){
-      const explicit=(relative?.[2]??simpleSchedule?.[1])?.toLowerCase();
+    if(action){
+      const explicit=action.kind;
       const candidates=(result?.selected!==undefined?[result.events[result.selected]??[]]:result?.events??[]).flat();
       const cues=explicit?candidates.filter(c=>c.kind===explicit):result?.selected!==undefined||result?.events.length===1?candidates:[];
-      if(result&&cues.length===1){
-        const kind=cues[0].kind, request=explicit?text:relative?relative[1]+' that '+kind:'Schedule that '+kind;
-        return {plan:{kind:'clarify',content:'Checking the selected email timing.',ordinaryEmail:{bindingId:result.bindingId,cue:cues[0],request}}};
+      // Keep the existing manual explicit-date draft for unzoned calendar
+      // requests that already specify a reminder suffix. A source zone, when
+      // present, must be honored (or explicitly clarified if ambiguous).
+      const manualLegacy=action.mode==='calendar'&&explicit&&action.minutes!==undefined&&action.duration===undefined&&cues.length===1&&!cues[0]!.zone;
+      if(!manualLegacy){
+        if(result&&cues.length===1)return {plan:{kind:'clarify',content:'Checking the selected email timing.',ordinaryEmail:{bindingId:result.bindingId,cue:cues[0],request:text}}};
+        return {plan:clarify(cues.length>1?'Several matching email cues were shown. Select a specific email first. Nothing was scheduled.':'Select an unambiguous interview, assessment or Calendar event in the latest result. Nothing was scheduled.')};
       }
-      return {plan:clarify('Select an unambiguous interview, assessment or Calendar event in the latest result. Nothing was scheduled.')};
     }
     const alarmReference = /^(?:remind me (?:about|to check)|set (?:an? )?alarm for) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
     if (alarmReference) {

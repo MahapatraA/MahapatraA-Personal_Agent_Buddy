@@ -10,6 +10,7 @@ const SOURCE_HEADER = 'Web sources (provider-returned links):';
 const claimSchema = z.strictObject({ points: z.array(z.strictObject({
   text: z.string().min(1).max(350), source: z.number().int().min(1).max(5), evidence: z.string().min(20).max(180)
 })).min(1).max(4) });
+const sentences=(excerpt:string)=>excerpt.split(/(?<=[.!?])\s+/u).map(t=>t.trim()).filter(t=>/[.!?]$/.test(t));
 const flat = (value: string) => !/[\r\n\p{Cc}\p{Cf}\[\]<>]/u.test(value) && !/(?:https?:\/\/|www\.|\b[a-z]+:\/\/)/i.test(value);
 const safeDisplay = (value: string) => value.replace(/[\[\]<>]/g, '').replace(/(?:https?:\/\/|www\.)\S+/gi, '[link omitted]').replace(/[*`]/g, '').replace(/(?:^|\s)#{1,6}\s+/g, ' ').trim();
 type Point = z.infer<typeof claimSchema>['points'][number];
@@ -22,7 +23,7 @@ export function validatePoints(raw: string, sources: readonly WebSource[]): Poin
     const points = result.data.points;
     // Every reference is server-issued and evidence must be an exact substring of that result.
     if (points.some(p => !p.text.trim() || !flat(p.text) || !flat(p.evidence) ||
-      !sources.find(s => s.id === p.source)?.excerpt.split(/(?<=[.!?])\s+/u).map(t=>t.trim()).includes(p.evidence) ||
+      !sentences(sources.find(s=>s.id===p.source)?.excerpt??'').includes(p.evidence) ||
       p.text !== p.evidence)) return null;
     return points;
   } catch { return null; }
@@ -35,9 +36,7 @@ const terms = (value: string) => new Set((value.toLowerCase().match(/[\p{L}\p{N}
 function relevantExcerpts(query: string, sources: WebSource[]) {
   const wanted = terms(query);
   const candidates = sources.flatMap(source => {
-    const sentences = source.excerpt.split(/(?<=[.!?])\s+|\s+(?=#{1,6} )/u)
-      .map(text => text.trim()).filter(text => text.length >= 20 && text.length <= 240);
-    const useful = sentences.length ? sentences : [source.excerpt.slice(0, 240)];
+    const useful=sentences(source.excerpt).filter(text=>text.length>=20&&text.length<=240&&flat(text));
     return useful.map(text => ({ source, text, score: [...terms(text)].filter(word => wanted.has(word)).length }));
   }).sort((a, b) => b.score - a.score);
   const seen = new Set<number>();
@@ -47,17 +46,36 @@ function relevantExcerpts(query: string, sources: WebSource[]) {
     return true;
   }).slice(0, 3);
 }
+// Deterministically expose nearby source statements even when the model
+// selects just one. We do not claim that different quotes cover the same
+// event, nor that they are reconciled facts. A narrow comparable signature
+// detects direct numerical/negation variants; everything else is uncertainty.
+const signature=(value:string)=>value.toLowerCase().replace(/\b(?:not|never|no)\b/g,'').replace(/\d+(?:[.,]\d+)?/g,'#').replace(/[^\p{L}#]+/gu,' ').replace(/ +/g,' ').trim();
+function otherEvidence(query:string,sources:WebSource[],points:Point[]){
+  const quoted=new Set(points.map(p=>p.evidence.toLowerCase()));
+  const selected=points.map(p=>({text:p.evidence,terms:terms(p.evidence)}));
+  const candidates=relevantExcerpts(query,sources).filter(x=>!quoted.has(x.text.toLowerCase())&&!points.some(p=>p.source===x.source.id));
+  return candidates.filter(x=>x.score>=1&&selected.some(p=>{
+    const overlap=[...terms(x.text)].filter(word=>p.terms.has(word)).length;
+    return overlap>=2||signature(p.text)===signature(x.text);
+  })).slice(0,2);
+}
+const differing=(items:{text:string;id:number}[])=>items.some((a,i)=>items.slice(i+1).some(b=>a.id!==b.id&&a.text.toLowerCase()!==b.text.toLowerCase()&&signature(a.text)===signature(b.text)));
 function render(query: string, sources: WebSource[], retrieved: Date, points: Point[] | null): string {
   const excerpts = points ? [] : relevantExcerpts(query, sources);
-  const usedIds = new Set(points ? points.map(p => p.source) : excerpts.map(item => item.source.id));
+  const others=points?otherEvidence(query,sources,points):[];
+  const chosen=points?.map(p=>({text:p.evidence,id:p.source}))??excerpts.map(x=>({text:x.text,id:x.source.id}));
+  const compared=[...chosen,...others.map(x=>({text:x.text,id:x.source.id}))];
+  const different=differing(compared);
+  const usedIds = new Set(compared.map(p=>p.id));
   const used = sources.filter(s => usedIds.has(s.id));
-  const lines = points
-    ? points.map(p => '- “' + safeDisplay(p.evidence) + '” [' + p.source + ']')
-    : excerpts.map(item => '- “' + safeDisplay(item.text) + '” [' + item.source.id + ']');
+  const lines=chosen.map(p=>'- “'+safeDisplay(p.text)+'” ['+p.id+']');
   return [
     points ? 'Relevant statements from retrieved sources (quoted, not independently verified):' : 'I found these sources, but could not produce a supported summary. Here are relevant excerpts:',
-    ...lines, '',
-    'Retrieved ' + retrieved.toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Results may be incomplete or outdated. Citation links and quoted evidence were checked against provider results; facts and page availability are not independently verified.',
+    ...(lines.length?lines:['No complete, usable short evidence sentence was available.']),
+    ...(others.length?['','Other relevant source statements (not reconciled):',...others.map(x=>'- “'+safeDisplay(x.text)+'” ['+x.source.id+']')]:[]),
+    ...(different?['The quoted statements differ on a potentially comparable claim. I cannot establish which is correct from these excerpts.']:[]),
+    '', 'Retrieved ' + retrieved.toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Results may be incomplete or outdated. Citation links and quoted evidence were checked against provider results; facts and page availability are not independently verified.',
     '', SOURCE_HEADER,
     ...used.flatMap(s => ['[' + s.id + '] ' + safeDisplay(s.title), s.url])
   ].join('\n');
@@ -117,8 +135,11 @@ export class WebSearchService {
     parent?.throwIfAborted();
     if (format === 'voice') {
       if (!points?.length) return 'I found public sources, but could not produce an evidence-checked answer. Try a more specific search.';
-      return ('Retrieved public sources say: ' + points.slice(0, 2).map(p => safeDisplay(p.text)).join('. ')).slice(0, 620) +
-        ' Results may be incomplete or outdated.';
+      const candidates=[...points.map(p=>({text:p.evidence,id:p.source})),...otherEvidence(query,sources,points).map(x=>({text:x.text,id:x.source.id}))];
+      const conflict=candidates.flatMap((a,i)=>candidates.slice(i+1).filter(b=>differing([a,b])).map(b=>[a,b])).at(0);
+      const spoken=conflict??candidates.slice(0,2);
+      return ('Retrieved public sources say: '+spoken.map(p=>safeDisplay(p.text)).join(' ')).slice(0,620)+
+        (conflict?' These source statements differ; I cannot establish which is correct.':'')+' Results may be incomplete or outdated.';
     }
     return render(query, sources, retrieved, points);
   }

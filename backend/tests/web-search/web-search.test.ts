@@ -166,3 +166,22 @@ describe('evidence-checked isolated summarization', () => {
     expect(f.generate).not.toHaveBeenCalled();
   });
 });
+
+it('exposes differing comparable evidence instead of silently selecting one source as true',async()=>{
+ const positive={...source,excerpt:'The Android launch is scheduled for June 1.'};
+ const negative={...source,id:2,title:'Another release report',url:'https://example.org/report',excerpt:'The Android launch is not scheduled for June 1.'};
+ const f=fixture(JSON.stringify({points:[{text:positive.excerpt,evidence:positive.excerpt,source:1}]}));
+ f.search.mockResolvedValue([positive,negative]);
+ const reply=await f.service.answer('Android launch June 1');
+ expect(reply).toContain(positive.excerpt);expect(reply).toContain(negative.excerpt);
+ expect(reply).toContain('cannot establish which is correct');expect(reply).toContain(negative.url);
+ expect(f.generate).toHaveBeenCalledTimes(1);
+ const spoken=await f.service.answer('Android launch June 1',undefined,undefined,'voice');
+ expect(spoken).toContain(negative.excerpt);expect(spoken).toContain('cannot establish which is correct');expect(spoken).not.toContain(negative.url);
+});
+it('does not present a clipped incomplete source sentence as exact evidence',async()=>{
+ const incomplete={...source,excerpt:'Android platform updates may be cancelled if'};
+ expect(validatePoints(JSON.stringify({points:[{text:incomplete.excerpt,evidence:incomplete.excerpt,source:1}]}),[incomplete])).toBeNull();
+ const f=fixture('not JSON');f.search.mockResolvedValue([incomplete]);
+ expect(await f.service.answer(query)).toContain('No complete, usable short evidence sentence');
+});

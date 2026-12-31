@@ -40,3 +40,10 @@ it('uses explicit source timezone from a split event clause and rejects unknown 
  const unknown=buildDigest({items:[{id:'x',subject:'Interview invitation',snippet:'Your interview is on 2031-01-03 at 09:00 IST.'}],complete:true},now,now);
  expect(planBriefingReference('Schedule that interview',unknown,'binding',0,'Asia/Kolkata',now)).toMatchObject({kind:'clarify',content:expect.stringContaining('original time zone')});
 });
+
+it('preserves combined scheduling slots, hour offsets and pronouns only on a selected cue',()=>{
+ const d=buildDigest({items:[{id:'x',subject:'Interview invitation',snippet:'Your interview starts on 2031-01-03 at 09:00 UTC.'}],complete:true},now,now);
+ expect(planBriefingReference('Schedule it in my Calendar for 1 hour and remind me 30 minutes before',d,'binding',0,'Asia/Kolkata',now)).toMatchObject({kind:'single',command:{kind:'calendar',eventRequest:'Schedule Interview 2031-01-03 at 14:30 for 60 minutes remind me 30 minutes before'}});
+ expect(planBriefingReference('Remind me 1 hour before it',d,'binding',0,'UTC',now)).toMatchObject({kind:'single',command:{kind:'reminder',deviceAlarm:{when:'2031-01-03 at 08:00'}}});
+ expect(planBriefingReference('Schedule it for 45 minutes and send an email',d,'binding',0,'UTC',now)).toMatchObject({kind:'clarify'});
+});

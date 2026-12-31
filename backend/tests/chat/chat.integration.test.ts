@@ -13,7 +13,7 @@ import { ChatService } from '../../src/services/chat.service';
 import { WebSearchService } from '../../src/integrations/web-search/service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { agentRuns, agentToolContexts, users, conversations,googleConnections,calendarConnections,briefingPreferences } from '../../src/db/schema';
+import { agentRuns, agentToolContexts, approvals, users, conversations,googleConnections,calendarConnections,briefingPreferences } from '../../src/db/schema';
 
 const ids: string[] = [];
 const final = { content: 'reply', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } };
@@ -416,6 +416,33 @@ describe('M5 chat and conversations', () => {
     expect(propose).toHaveBeenCalledOnce();
   });
 
+  it('allows fully validated semantic alarm proposals only with current consent and never creates the alarm itself',async()=>{
+    const classified={content:'{"intent":"alarm_proposal"}',toolCalls:[]};
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue(classified);
+    const {app}=mockApp(generate),a=await account(app),id=await conversation(app,a.auth),grant=randomUUID();
+    const send=(body:object)=>request(app).post('/api/chat').set('Authorization',a.auth).send(body);
+    const phrase='Could you put an alarm for tomorrow at 8 AM';
+    const denied=await send({...payload(id,phrase),deviceTimezone:'UTC'});
+    expect(denied.body.message.content).toContain('Enable action proposals');
+    expect(await getDatabase().select().from(approvals).where(eq(approvals.userId,a.userId))).toHaveLength(0);
+    const data={...payload(id,phrase),deviceTimezone:'UTC',allowActions:true,consentGrants:{actions:grant}};
+    const proposed=await send(data);
+    expect(proposed.status).toBe(200);
+    expect(proposed.body.message.content).toContain('No alarm was scheduled yet');
+    expect((await send(data)).body.replayed).toBe(true);
+    const pending=await getDatabase().select().from(approvals).where(eq(approvals.userId,a.userId));
+    expect(pending).toHaveLength(1);expect(pending[0]).toMatchObject({kind:'schedule_reminder',status:'pending'});
+    let release!:(value:typeof classified)=>void;
+    generate.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+    const next=send({...data,requestId:randomUUID(),message:'I need an alarm tomorrow at 9 AM'}).then(r=>r);
+    try{
+      await vi.waitFor(()=>expect(generate).toHaveBeenCalledTimes(3),{timeout:5000});
+      await request(app).post('/api/chat/consent/revoke').set('Authorization',a.auth).send({scope:'actions',grant}).expect(204);
+    }finally{release?.(classified);}
+    expect((await next).status).toBe(409);
+    expect(await getDatabase().select().from(approvals).where(eq(approvals.userId,a.userId))).toHaveLength(1);
+  });
+
   it('F5 resolves spoken relative dates with fresh consent and proposes the exact event only', async () => {
     const generate = vi.fn<AIProvider['generate']>().mockResolvedValue(final);
     const calendar = { status: vi.fn().mockResolvedValue({ configured: true, connected: true, writeAccess: true }), list: vi.fn() };
@@ -583,6 +610,10 @@ describe('M5 chat and conversations', () => {
     expect((await send('45 minutes')).body.message.content).toContain('How many minutes before');
     expect((await send('15 minutes before')).body.message.content).toContain('Review the exact proposal');
     expect(propose).toHaveBeenCalledTimes(2);
+    await send('Show my interview emails yesterday');
+    const combined=await send('Schedule it for 1 hour and remind me 30 minutes before');
+    expect(combined.body.message.content).toContain('Review the exact proposal');
+    expect(propose).toHaveBeenLastCalledWith(a.userId,combined.body.run.id,'calendar-event','calendar_create',expect.objectContaining({reminderMinutes:30}),undefined,{gmail:bindingId});
     expect(generate).not.toHaveBeenCalled();
   });
 

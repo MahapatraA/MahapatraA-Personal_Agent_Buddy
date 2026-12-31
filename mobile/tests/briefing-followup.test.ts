@@ -103,3 +103,13 @@ it('returns a draft continuation flag only for the exact reference and echoes th
  const unrelated=fixture();unrelated.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
  expect(await briefingFollowup(item,'Hello',true,unrelated,true)).not.toHaveProperty('emailDraftPending');
 });
+
+it('retains user-authored contextual action slots and restores pending flag in action-only mode', async()=>{
+ const {contextualActionIntent}=await import('../src/briefing-followup');
+ expect(contextualActionIntent('Schedule it for 1 hour and remind me 30 minutes before')).toMatchObject({mode:'calendar'});
+ expect(contextualActionIntent('Remind me 1 hour before it')).toMatchObject({mode:'reminder'});
+ expect(contextualActionIntent('Schedule it for 45 minutes and send an email')).toBeNull();
+ const f=fixture(),ref={day:'2031-01-02',slot:'08:00',index:0,kind:'email' as const};
+ f.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Schedule that interview',false,f,true,false,ref)).toMatchObject({emailDraftPending:true});
+});

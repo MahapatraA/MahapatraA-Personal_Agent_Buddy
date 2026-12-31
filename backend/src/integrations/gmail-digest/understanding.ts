@@ -10,8 +10,8 @@ export const actionLabels: Record<ActionKind, string> = {
 const rules: [ActionKind, RegExp][] = [
   ['reply', /\b(?:please (?:reply|respond)|kindly (?:reply|respond)|(?:reply|respond) (?:by|before|within)|response (?:required|requested)|let us know)\b/i],
   ['confirm', /\b(?:please confirm|confirm (?:your|attendance|availability|by|before)|rsvp)\b/i],
-  ['assessment', /\b(?:assessment invitation|online assessment|coding assessment|coding challenge|assessment (?:due|deadline|scheduled)|complete (?:the|your|this) (?:assessment|test))\b/i],
-  ['interview', /\b(?:interview invitation|invited (?:you )?to (?:an? |the )?interview|interview (?:is |will be |has been )?(?:scheduled|held|at|on)|interview (?:details|confirmation|appointment)|(?:technical|phone|video) interview)\b/i],
+  ['assessment', /\b(?:assessment invitation|online assessment|coding assessment|coding challenge|assessment (?:due|deadline|scheduled|starts? (?:on|at)|begins? (?:on|at))|complete (?:the|your|this) (?:assessment|test))\b/i],
+  ['interview', /\b(?:interview invitation|invited (?:you )?to (?:an? |the )?interview|interview (?:is |will be |has been )?(?:scheduled|held|at|on)|interview (?:details|confirmation|appointment|starts? (?:on|at)|begins? (?:on|at)|takes place (?:on|at))|(?:technical|phone|video) interview)\b/i],
   ['submit', /\b(?:please (?:submit|complete|fill out|provide)|submit (?:by|before)|complete by)\b/i],
   ['payment', /\b(?:payment (?:due|required)|please pay|pay (?:by|before)|invoice due)\b/i],
   ['review', /\b(?:action required|please (?:review|check|sign|read)|signature required)\b/i],

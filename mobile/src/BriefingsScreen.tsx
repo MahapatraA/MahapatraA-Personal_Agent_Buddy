@@ -15,7 +15,7 @@ import { missedCallDevice, telephony, dialerPreview } from './native-telephony';
 import { assistantNative } from './native-assistant';
 import { preferenceOrigin } from './session';
 import { applyQueryResult,queryIntent,isQueryPage,bareOrdinalIndex,latestOrdinal,type QueryKind,type QuerySources } from './briefing-query-context';
-import { briefingFollowup } from './briefing-followup';
+import { briefingFollowup, contextualActionIntent } from './briefing-followup';
 import { briefingNarration, spokenGmailIndices, briefingEmailPresentation, briefingTopic, isBriefingStop } from './briefing-voice';
 import { briefingAlarm, noAlarm, matchAlarmBriefing, type AlarmInvitation } from './briefing-alarm';
 import { type Approval, type BuddyApi, type Briefing, type BriefingSettings, type ChatInput } from './api';
@@ -303,7 +303,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     // local target; generated command text is fixed grammar, not model prose.
     const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
     const slotReply=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+|(?:actually |change it to |make it |at )(?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:actually |change it to |make it |at )(?:0?[1-9]|1[0-2]) ?(?:am|pm)|cancel|never mind|forget it)$/i.test(text.trim().replace(/[.!?]+$/,''));
-    if(aiForTurn&&!queryKind&&!slotReply&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
+    if(aiForTurn&&!queryKind&&!slotReply&&!contextualActionIntent(text)&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
       const email=querySources.current.email??undefined,event=querySources.current.event??undefined;
       const queryContext=aiId.current&&(email||event)?{conversationId:aiId.current,email,event}:undefined;
       const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current,queryContext);
@@ -364,19 +364,20 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     }
     let reference: ChatInput['briefingReference']=slotReply&&actionModeForTurn?pendingDraftReference.current:undefined;
     if(!slotReply||!actionModeForTurn)pendingDraftReference.current=undefined;
-    if (/^remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)[?.!]?$/i.test(text.trim()) && selected.current?.kind==='event') {
+    const contextualAction=contextualActionIntent(text);
+    if(contextualAction?.mode==='reminder'&&selected.current?.kind==='event'&&contextualAction.kind!=='assessment'){
       if(!actionModeForTurn)return 'Enable action proposals to request a Calendar event reminder.';
       reference=freshReference('event',selected.current.index);if(!reference)return 'Repeat the Calendar query first. Nothing was scheduled.';
     }
-    if(!reference&&/^(?:remind me \d{1,5} minutes? before|schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?[?.!]?$/i.test(text.trim())){
+    if(!reference&&contextualAction&&(!contextualAction.kind||/^(?:interview|assessment)$/.test(contextualAction.kind))){
       if(!actionModeForTurn)return 'Enable action proposals to request an interview action.';
-      const kind=/assessment/i.test(text)?'assessment':'interview';
-      const matches=item.gmailDigest?.highlights.map((h,index)=>({h,index})).filter(({h})=>h.actions?.some(a=>a.kind===kind))??[];
-      const choice=selected.current?.kind==='email'?matches.find(m=>m.index===selected.current?.index):matches.length===1?matches[0]:undefined;
+      const kind=contextualAction.kind;
+      const matches=item.gmailDigest?.highlights.map((h,index)=>({h,index})).filter(({h})=>h.actions?.some(a=>kind?a.kind===kind:/^(?:interview|assessment)$/.test(a.kind)))??[];
+      const choice=selected.current?.kind==='email'?matches.find(m=>m.index===selected.current?.index):kind&&matches.length===1?matches[0]:undefined;
       if(!choice)return 'Select the exact interview or assessment email first.';
       reference=freshReference('email',choice.index);if(!reference)return 'Repeat the email query first. Nothing was scheduled.';
     }
-    if(!reference&&/^remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment)/i.test(text.trim()))return 'Select the exact Calendar event first. Nothing was scheduled.';
+    if(!reference&&contextualAction)return 'Select the exact Calendar event or email first. Nothing was scheduled.';
     // A lost response must not create a second action. Retry the same UUID
     // only within the same explicit session, utterance, selection and consent.
     const retryKey=JSON.stringify([stamp,text,reference??null,pageRunId??savedGmailPage??null,actionModeForTurn,aiForTurn,memoryForTurn,deviceTimezone()]);

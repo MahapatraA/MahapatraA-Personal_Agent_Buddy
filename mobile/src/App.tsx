@@ -15,6 +15,7 @@ import JobMonitoringScreen from './JobMonitoringScreen';
 import JobDiscoveryScreen from './JobDiscoveryScreen';
 import { deviceTimezone } from './schedule-display';
 import { eventAlarm } from './event-alarm';
+import { ChatLocalReads } from './chat-local-read';
 import { reviewRecurringAlarm } from './recurring-alarm-review';
 import { parseAlarmMutation, recurringEntries, resolveAlarmMutationTarget, describeRecurring,type AlarmMutation } from './recurring-alarm-conversation';
 import CalendarScreen from './CalendarScreen';
@@ -337,12 +338,12 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) { wake.stop('Wake word disarmed.'); charging.stop('Charging mode ended.'); }
       // The permission dialog may briefly make iOS inactive; do not start until foreground.
       if (state === 'background' || (state !== 'active' && voice.snapshot().phase !== 'permission')) {
-        voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice('');
+        voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); localReads.current.clearSelection();
         if (conversation.snapshot().phase !== 'inactive') conversation.end();
         else void voice.cancel();
       }
     });
-    return () => { focused.current = false; recentAlarm.current=null;setAlarmNotice(''); voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
+    return () => { focused.current = false; recentAlarm.current=null;localReads.current.clearSelection();setAlarmNotice(''); voiceGeneration.current++; voiceLaunch.current++; directWakeConversation.current = false; setVoiceLaunchNotice(''); wake.stop(); charging.stop(); unsubscribeCharging(); unsubscribeChargingNative(); unsubscribeWake(); blur?.remove(); keyboardShow.remove(); keyboardHide.remove(); keyboardTop.current = null; measureEpoch.current++; setOverlap(0); setKeyboardOpen(false); setPanel(null); if (conversation.snapshot().phase !== 'inactive') conversation.end(); else void voice.cancel(); unsubscribeConversation(); unsubscribe(); appState.remove(); };
   }, [id, measure, conversation, wake, charging]));
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -372,6 +373,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
   // A direct wake entry is minted by native code only after an opted-in
   // notification acceptance and system unlock. Never retry on later focus.
   const wakeVoiceUsed = useRef<string | null>(null);
+  const localReads=useRef(new ChatLocalReads());
   useEffect(() => {
     const until = route.params.wakeVoiceUntil;
     if (typeof until !== 'number' || !Number.isFinite(until) || wakeVoiceUsed.current === id) return;
@@ -455,6 +457,32 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       }
       // An unrelated turn must not retain a selection or pending mutation.
       recentAlarm.current=null;setAlarmNotice('');
+    }
+    if(!pending){
+      const generation=voiceGeneration.current,origin=preferenceOrigin();
+      const current=()=>focused.current&&isCurrentOwner()&&routeScope.current===id&&AppState.currentState==='active'&&preferenceOrigin()===origin&&generation===voiceGeneration.current;
+      lock.current=true;
+      try{
+        const answer=await localReads.current.answer(messageDraft,{
+          current,now:Date.now,read:async kind=>{
+            if(kind==='alarm'){
+              const status=await eventAlarm.status(owner);
+              return {available:status.supported,partial:status.items.length>=32,
+                rows:status.items.filter(a=>a.scheduled!==false&&!a.ringing).map(a=>({id:a.id,at:a.at,label:a.label??'Device alarm'})),
+                ...(!status.exact||!status.notifications?{notice:'Android alarm or notification permission is unavailable; delivery is not guaranteed.'}:{})};
+            }
+            const history=await api.backgroundHistory();
+            return {available:true,partial:history.items.length>=50,rows:history.items.filter(j=>j.kind==='reminder'&&(j.status==='queued'||j.status==='running')).map(j=>({id:j.id,at:Date.parse(j.scheduledAt),label:'Buddy reminder'}))};
+          }
+        });
+        if(answer.handled){
+          if(!current()||!answer.text)return null;
+          setAlarmNotice(answer.text);setDraft('');setError('');
+          if(spoken&&!spoken.conversation&&mayReadVoiceReply({authorizedGeneration:spoken.generation,currentGeneration:voiceGeneration.current,focused:focused.current,foreground:AppState.currentState==='active',completed:true,replayed:false,voiceIdle:voice.snapshot().phase==='idle'}))void voice.speak(answer.text);
+          return answer.text;
+        }
+      }finally{lock.current=false;}
+      if(!current())return null;
     }
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.

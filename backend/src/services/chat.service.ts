@@ -134,9 +134,11 @@ export class ChatService {
         }, 'text', modelFactory);
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else if (command) {
+        await assertChatConsent(db,input.userId,input.consent);
+        input.signal?.throwIfAborted();
         // Local tool responses are persisted in a marked run and excluded from all later LLM context.
         toolCalls++; // One backend command dispatch, regardless of adapter availability.
-        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: plan === originalPlan && (input.allowActions ?? false), freshRevision,onContext: context => { toolContext = context; }, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
+        const content = await this.commands.execute(command, input.userId, input.signal, { id: runId, allowActions: (plan === originalPlan || plan.kind==='single'&&plan.semanticProposal===true) && (input.allowActions ?? false), freshRevision,onContext: context => { toolContext = context; }, ...(input.deviceTimezone ? { deviceTimezone: input.deviceTimezone } : {}) });
         finish = input.signal?.aborted ? { status: 'cancelled', errorCode: 'cancelled' } : { status: 'completed', content };
       } else {
         const approvals = new ApprovalRepository(() => db);
