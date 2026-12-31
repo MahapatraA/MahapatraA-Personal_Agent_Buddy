@@ -102,6 +102,8 @@ describe('M5 chat and conversations', () => {
     expect((await send('Next page')).body.message.content).toContain('1. Meeting 10');
     expect((await send('Read the first event')).body.message.content).toContain('Meeting 10');
     expect((await send('Read it')).body.message.content).toContain('Meeting 10');
+    expect((await send('Read the Atlas email')).body.message.content).toContain('Atlas');
+    expect((await send('Read the first event')).body.message.content).toContain('Meeting 10');
     expect(generate).not.toHaveBeenCalled();
     return;
     }

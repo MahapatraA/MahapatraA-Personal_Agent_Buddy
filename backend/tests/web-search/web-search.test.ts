@@ -201,3 +201,14 @@ it('reports opposing decisions, with exact linked evidence and refuses unrelated
  }
  expect(f.search).toHaveBeenCalledTimes(2);
 });
+
+it('keeps opposing evidence from a lower-ranked source even with reordered wording',async()=>{
+ const a={...source,excerpt:'The board approved the Delhi transit plan.'};
+ const b={...source,id:5,url:'https://example.org/decision',excerpt:'The Delhi transit plan was rejected by the board.'};
+ const f=fixture(JSON.stringify({points:[{text:a.excerpt,evidence:a.excerpt,source:1}]}));
+ f.search.mockResolvedValue([a,...[2,3,4].map(id=>({...source,id,excerpt:'The Delhi transit plan is under discussion in area '+id+'.'})),b]);
+ const reply=await f.service.answer('Delhi transit plan');
+ expect(reply).toContain(b.excerpt);
+ expect(reply).toContain(b.url);
+ expect(reply).toContain('cannot establish which is correct');
+});

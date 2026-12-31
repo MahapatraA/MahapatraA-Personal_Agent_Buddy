@@ -79,7 +79,7 @@ export function planEmailCue(message:string,cue:TimingCue,bindingId:string|undef
       const dayMatch=dayOnly.exec(q);
       if(!change&&!dayMatch)return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
       const prior=draft.corrected??cue;
-      const source=change?.[3]??(dayMatch?draft.sourceZone??prior.zone:undefined)??zone;
+      const source=change?.[3]??draft.sourceZone??prior.zone??zone;
       const tz=/^(?:GMT|UTC)$/i.test(source)?'UTC':source;
       const day=change?.[1]??dayMatch?.[1];
       let date=prior.date;

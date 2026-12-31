@@ -47,6 +47,8 @@ export function proposalStep(text:string,fields?:ProposalFields):RequestPlan|nul
     return {kind:'single',semanticProposal:true,command:{kind:'reminder',request:text,deviceAlarm:{title,when,dayEnteredAt,recurrenceDays}}};
   }
   const prior=fields&&'event' in fields?fields.event:undefined;
+  if(prior)text=text.replace(/^(?:change the duration to|make it last) /i,'for ')
+    .replace(/^(?:actually,? )?(?:give me a heads up|alert me|notify me) /i,'remind me ');
   const slot=prior?.requireDuration&&!prior.duration&&/^\d{1,3} (minutes?|hours?|mins?|hrs?)$/i.test(text)?'for '+text:text;
   const step=stepEventDraft(slot,prior,now,true);
   if(!step)return null;
@@ -57,7 +59,8 @@ export function proposalStep(text:string,fields?:ProposalFields):RequestPlan|nul
 function explicitProposal(text:string):Candidate['proposal']{
   const alarm=/^(?:i (?:need|want|would like)|i'd like|put|set up|give me|make me|could i get) (?:an? )?(alarm|reminder)(?: for)? (.+)$/i.exec(text);
   const nudge=/^(?:nudge|alert|ping|notify) me (.+)$/i.exec(text);
-  const event=/^(?:pencil in|put|set up|block out|make time for|i (?:need|want)(?: to create)?) (?:an? )?(?:calendar event |meeting (?:called |for )?|appointment (?:called |for )?|(?=interview\b|assessment\b))(.+)$/i.exec(text);
+  const event=/^(?:pencil in|put|set up|block out|carve out|make time for|i (?:need|want)(?: to create)?) (?:an? )?(?:calendar event |meeting (?:called |for )?|appointment (?:called |for )?|(?=interview\b|assessment\b))(.+)$/i.exec(text)
+    ?? /^(?:pencil in|carve out time for|block out time for|make time for) (?!that |this |it\b)(.+)$/i.exec(text);
   if(!alarm&&!event&&!nudge)return;
   const detail=alarm?.[2]??nudge?.[1];
   const canonical=detail?'Set an alarm '+detail.replace(/^to /i,''):'Schedule a calendar event called '+event![1].replace(/^called /i,'');
@@ -70,7 +73,11 @@ function explicitProposal(text:string):Candidate['proposal']{
 // or unrelated ordinary chat to a second provider call. Require a grounded tool cue.
 function candidate(message: string): Candidate | null {
   if (message.length > 350 || /[\p{Cc}\p{Cf}]/u.test(message)) return null;
-  const text = commandText(message);
+  const text = commandText(message)
+    .replace(/^(?:mind |would you mind |i was hoping you could |i'd like you to |be sure to )/i,'')
+    .replace(/^(?:giving me|running me through) /i,'give me ')
+    .replace(/^(?:pencilling|penciling) in /i,'pencil in ')
+    .replace(/^(?:nudging|pinging) me /i,'nudge me ');
   if(/\b(?:do not|don't|never|hypothetical|should i|if i|pretend|without|not)\b|["`“”]/i.test(text))return null;
   const proposal=explicitProposal(text);
   if(proposal)return {domain:'proposal',text,proposal};
@@ -86,7 +93,10 @@ function candidate(message: string): Candidate | null {
   // Educational queries, hypothetical and quoted commands remain ordinary chat.
   if (/^(?:what (?:is|are) (?:an? |the )?(?:gmail|email|calendar|agenda|briefing|notifications?|reminders?)\b|how (?:do|does|can|to)\b|explain\b|define\b|tell me about\b|suppose\b|imagine\b)/i.test(text) ||
       /["`“”]|\b(?:do not|don't|never|should i|if i|hypothetical)\b/i.test(text)) return null;
-  if (!/^(?:run me through|walk me through|bring me up to speed|fill me in|let's see|what|which|who|when|where|how|are|is|am|any|anything|have|has|did|do|does|can|could|would|will|i\b|let me|give|tell|show|read|check|peek|look|list|pull|fetch|summari[sz]e|summeri[sz]e|recap|brief|catch|play|get|see|schedule|book|arrange|create|add|set|remind|send|delete|forward|cancel|enable|disable)\b/i.test(text)) return null;
+  // An explicit personal source also grounds less familiar request verbs.
+  // The classifier still cannot provide a filter, action or tool parameter.
+  if (!/\b(?:my|our) (?:unread |recent |latest |daily |push )?(?:gmail|inbox|mailbox|correspondence|emails?|calendar|agenda|itinerary|briefing|notifications?)\b/i.test(text)&&
+      !/^(?:run me through|walk me through|bring me up to speed|fill me in|let's see|what|which|who|when|where|how|are|is|am|any|anything|have|has|did|do|does|can|could|would|will|i\b|let me|give|tell|show|read|check|peek|look|list|pull|fetch|summari[sz]e|summeri[sz]e|recap|brief|catch|play|get|see|schedule|book|arrange|create|add|set|remind|send|delete|forward|cancel|enable|disable)\b/i.test(text)) return null;
   return { domain: domains[0], text };
 }
 
@@ -153,7 +163,7 @@ export async function resolveSemanticIntent(plan: RequestPlan, message: string, 
   if (plan.kind !== 'chat' && !genericRead) return plan;
   const c = candidate(message);
   if (!c) return plan;
-  if (blocked(c.text)) return genericRead ? plan : fallback();
+  if (blocked(c.proposal?c.text.replace(/ and remind me (\d+ (?:minutes?|hours?) before)$/i,' remind me $1'):c.text)) return genericRead ? plan : fallback();
   if (genericRead) {
     const expected: Partial<Record<Domain, Intent>> = { gmail: 'gmail_digest', calendar: 'calendar_read', briefing: 'briefing_read', notifications: 'notifications_status' };
     const intent = expected[c.domain];

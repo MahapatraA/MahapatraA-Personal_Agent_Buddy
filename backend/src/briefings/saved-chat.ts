@@ -7,7 +7,7 @@ type Focus='email'|'event'|'reminder';
 // A pointer, never a second cache of messages or attendee information.
 export type SavedChat={
   kind:'saved-briefing'; fresh?:never;day:string;slot:string;revision:string;generated:number;gmail?:string;calendar?:string;
-  focus?:Focus;selected?:number;offset?:number;
+  focus?:Focus;selected?:number;offset?:number;pages?:Partial<Record<Focus,number>>;
   pending?:{draft:EmailActionDraft;grant:string;zone:string};
 };
 export async function currentSnapshot(tx:Transaction,user:string,view:SavedChat){
@@ -37,8 +37,10 @@ export async function savedFollowup(tx:Transaction,user:string,view:SavedChat,te
   const action=parseEmailActionRequest(actionText);
   if(!action&&!slot&&!next&&!list&&!pronoun&&!single&&ordinal===undefined&&(!named||! /^(?:read|show|repeat|open|when is|what about|tell me|the )/.test(q)))return null;
   if(!slot&&!action&&!list&&!single&&!next&&!pronoun&&ordinal===undefined&&named&&/^(?:my |new |latest |unread |recent |all |next |today|tomorrow)/.test(selector))return null;
-  const focus=list?kind(list[1]):single?kind(single[1]):named?kind(named[2]):view.focus;
-  const base={...view,pending:undefined,selected:undefined,focus,offset:focus===view.focus?view.offset??0:0};
+  const focus=action||slot?view.focus:list?kind(list[1]):single?kind(single[1]):named?kind(named[2]):view.focus;
+  const pages={...view.pages};
+  if(view.focus)pages[view.focus]=view.offset??0;
+  const base={...view,pages,pending:undefined,selected:undefined,focus,offset:focus?pages[focus]??0:0};
   if(!focus)return clarify('Which saved email, event or reminder? Specify the source and number.',base);
   const row=await currentSnapshot(tx,user,base);
   if(!row)return clarify('This saved source changed or is no longer authorized. Request a new briefing.');
@@ -51,8 +53,10 @@ export async function savedFollowup(tx:Transaction,user:string,view:SavedChat,te
     return page.length?clarify(page.map((item,i)=>(i+1)+'. '+item).join('\n')+(items.length>offset+10?'\nSay next page.':''),{...base,offset}):
       clarify('No more saved '+focus+'s in this briefing. Request a fresh query for other results.',base);
   }
-  const matches=items.map((value,i)=>({value,i})).filter(x=>x.value.toLowerCase().split(' — ')[0].includes(selector));
-  const index=ordinal!==undefined?base.offset+ordinal:named?(matches.length===1?matches[0].i:undefined):
+  const words:string[]=selector.match(/[\p{L}\p{N}]+/gu)??[];
+  const matches=items.map((value,i)=>({title:new Set(value.toLowerCase().split(' — ')[0].match(/[\p{L}\p{N}]+/gu)??[]),i}))
+    .filter(x=>words.length&&words.every(w=>x.title.has(w)));
+  const index=ordinal!==undefined?base.offset+ordinal:named&&!single&&!action?(matches.length===1?matches[0].i:undefined):
     (focus===view.focus?view.selected:undefined)??(items.length===1?0:undefined);
   if(index===undefined||!items[index])return clarify('No unique saved '+focus+'. Choose a number from the list.',base);
   const selected={...base,selected:index};

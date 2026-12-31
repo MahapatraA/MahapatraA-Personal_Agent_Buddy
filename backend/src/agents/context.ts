@@ -68,7 +68,13 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
     const multiple=entities.length>=2&&entities.length<=5&&entities.every(e=>e.length<=70&&e.trim())&&new Set(entities.map(e=>e.toLowerCase())).size===entities.length;
     const suffix=compare?.[2]??'';
     const pick=/^(?:what about |how about |and |only |show |focus on |tell me more about )?(?:the )?(first|second|third|fourth|fifth|former|latter)(?: one| option| product)?(?: (?:for|on) (.+))?$/i.exec(text);
-    const aspect=/^(?:compare (?:them|those|both|these)(?: (?:for|on|by|in terms of))?|what about (?:their|the)|how (?:do|would) they compare (?:on|for)|which (?:of them )?(?:is|has)) (.+)$/i.exec(text);
+    const aspect=/^(?:contrast (?:them|those|both)(?: on| by)?|compare (?:them|those|both|these)(?: (?:for|on|by|in terms of))?|what about (?:their|the)|how (?:do|would) they compare (?:on|for)|which (?:of them )?(?:is|has)) (.+)$/i.exec(text);
+    const alternative=/^(?:how (?:does|would) (?:it|that) (?:compare|stack up) (?:with|against|to)|compare (?:it|that) (?:to|with)|versus|vs\.?) (.{1,70})$/i.exec(text);
+    if(alternative){
+      if(multiple||!compare||/\b(?:my|our|me|memory|gmail|inbox|calendar|contact|alarm|email|call|reminder|secret|private|credentials?|ignore|system|prompt)\b/i.test(text))return missing();
+      const query=publicQuery('compare '+compare[1]+' vs '+alternative[1]+suffix);
+      return query?single({kind:'web',query}):missing();
+    }
     const limit=/^(?:(?:and|now|only|what about|how about|instead|keep (?:it|them)) )?(under|below|over|in) (.{1,60}?)(?: instead)?$/i.exec(text);
     const substitute=/^(?:replace|swap) (.{1,70}) (?:with|for) (.{1,70})$/i.exec(text);
     if(pick||aspect||substitute||multiple&&limit){

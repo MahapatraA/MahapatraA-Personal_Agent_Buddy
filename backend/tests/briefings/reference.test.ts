@@ -47,3 +47,15 @@ it('preserves combined scheduling slots, hour offsets and pronouns only on a sel
  expect(planBriefingReference('Remind me 1 hour before it',d,'binding',0,'UTC',now)).toMatchObject({kind:'single',command:{kind:'reminder',deviceAlarm:{when:'2031-01-03 at 08:00'}}});
  expect(planBriefingReference('Schedule it for 45 minutes and send an email',d,'binding',0,'UTC',now)).toMatchObject({kind:'clarify'});
 });
+
+it('keeps source timezone, day and explicit lead through duration and time corrections',()=>{
+ const d=buildDigest({items:[{id:'x',subject:'Interview invitation',snippet:'Your interview starts on 2031-01-03 at 09:00 UTC.'}],complete:true},now,now);
+ const begin=planBriefingReference('Put it on my calendar for an hour',d,'binding',0,'Asia/Kolkata',now);
+ if(begin.kind!=='clarify'||!begin.emailDraft)throw Error('missing lead prompt');
+ const time=planBriefingReference('Actually tomorrow at 11 AM UTC',d,'binding',0,'Asia/Kolkata',now,begin.emailDraft);
+ if(time.kind!=='clarify'||!time.emailDraft)throw Error('lost draft');
+ const length=planBriefingReference('Change the duration to 45 minutes',d,'binding',0,'Asia/Kolkata',now,time.emailDraft);
+ if(length.kind!=='clarify'||!length.emailDraft)throw Error('lost time');
+ expect(planBriefingReference('Notify me 20 minutes before',d,'binding',0,'Asia/Kolkata',now,length.emailDraft))
+   .toMatchObject({kind:'single',command:{eventRequest:'Schedule Interview 2031-01-03 at 16:30 for 45 minutes remind me 20 minutes before',sourceBinding:'binding'}});
+});
