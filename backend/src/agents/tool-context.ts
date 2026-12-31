@@ -30,6 +30,7 @@ export type GmailResultContext = {
   totals?: Pick<GmailDigest, 'scanned' | 'counts' | 'actionCount' | 'matched'>;
   // Only typed events evidenced in the displayed digest; no raw email text.
   events: EventCue[][];
+  senders?: (string|null)[];
   // Only for explicit unified briefing reads; bounded and expires with this run.
   fresh?: { revision: string; digest: Pick<GmailDigest, 'from'|'to'|'scanned'|'complete'|'counts'|'highlights'|'actionCount'> };
 };
@@ -55,6 +56,7 @@ export function gmailResultContext(digest: GmailDigest, window: InboxWindow, foc
     ...(totals ? { totals } : {}),
     window: { ...query, from: from.toISOString(), to: to.toISOString() },
     ...(focus ? { focus } : {}), ...(digest.next ? { next: digest.next } : {}),
+    senders:digest.highlights.map(item=>item.sender??null),
     events: digest.highlights.map(item => item.actions?.flatMap(action =>
       action.kind === 'interview' || action.kind === 'assessment' ? [cue(action.kind, action.timing)] : []) ?? []) };
 }

@@ -15,15 +15,15 @@ export function validFilters(filters: GmailFilters): boolean {
     (filters.subject === undefined || subjectPhrase(filters.subject));
 }
 
+export function senderAddress(header:string):string|undefined {
+  const angle=/^(?:"[^"\r\n]*"|[^<>,;\r\n"]*)\s*<([^<>]+)>$/.exec(header.trim());
+  const address=(angle?.[1]??header).trim();
+  return exactSender(address)?address.toLowerCase():undefined;
+}
+
 export function matchesHeaders(mail: { from: string; subject: string }, filters: GmailFilters) {
   if (!validFilters(filters)) return false;
-  // Reject malformed/multiple address headers, including display-name matches.
-  if (filters.sender) {
-    const header = mail.from.trim();
-    const angle = /^(?:"[^"\r\n]*"|[^<>,;\r\n"]*)\s*<([^<>]+)>$/.exec(header);
-    const address = (angle?.[1] ?? header).trim();
-    if (!exactSender(address) || address.toLowerCase() !== filters.sender.toLowerCase()) return false;
-  }
+  if (filters.sender && senderAddress(mail.from)!==filters.sender.toLowerCase()) return false;
   if (filters.subject && !mail.subject.toLowerCase().includes(filters.subject.toLowerCase())) return false;
   return true;
 }

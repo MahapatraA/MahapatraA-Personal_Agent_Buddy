@@ -7,7 +7,7 @@ import { type InboxWindow, type InboxCursor } from '../integrations/gmail-digest
 import { classifyDigestMessage, focusMatches } from '../integrations/gmail-digest/digest';
 import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
 import { historyWindow, parseHistorySuffix } from '../integrations/gmail-digest/history';
-import { matchesHeaders, type GmailFocus } from '../integrations/gmail-digest/filters';
+import { matchesHeaders, senderAddress, type GmailFocus } from '../integrations/gmail-digest/filters';
 import { type PrivateKind } from './private-authorization';
 import { cleanCommand } from './locked-tools';
 
@@ -20,14 +20,14 @@ export interface PrivateSources {
 export const privateSources = (): PrivateSources => ({
   gmail: new GoogleService(), calendar: new CalendarService(), reminders: new BriefingRepository(), memory: new MemoryRepository()
 });
-type Entry = { id: string; label: string; detail: string };
+type Entry = { id: string; label: string; detail: string; sender?:string };
 type SourceState = { kind: PrivateKind; entries: Entry[]; binding?: string; selected?: number; cursor?: InboxCursor; window?: InboxWindow; eventRange?: { from: Date; to: Date }; eventPage?: string; eventNext?: string; offset?: number; scopeLabel?: string; focus?: GmailFocus };
 export interface PrivateReadContext { source?: SourceState; sources?: Partial<Record<PrivateKind, SourceState>> }
 export type PrivateReadReply = { reply: string; local?: { kind: 'alarm' | 'call'; selector: 'list' | 'selected' | 'next' | 'number' | 'page' | 'match'; index?: number; reference?: string; from?: number; to?: number; scope?: string } };
 const clean = (s: string, max = 400) => s.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, max);
 const label = (kind: PrivateKind) => ({ email: 'Gmail', event: 'Calendar', reminder: 'Buddy reminders', memory: 'saved memories', alarm: 'device alarms', call: 'missed calls' })[kind];
 const names: [PrivateKind, RegExp][] = [
-  ['email', /\b(?:e-?mails?|gmail|inbox|unread messages?)\b/i],
+  ['email', /\b(?:e-?mails?|emailed|mailed|gmail|inbox|unread messages?)\b/i],
   ['event', /\b(?:calendar|meetings?|appointments?|events?|schedule|next interview)\b/i],
   ['reminder', /\b(?:reminders?)\b/i], ['memory', /\b(?:memories|saved memory|memory)\b/i],
   ['alarm', /\b(?:alarms?)\b/i], ['call', /\b(?:missed calls?|who called me|callers?|call history)\b/i]
@@ -157,27 +157,36 @@ export class PrivateReadService {
         // Reuse the full validated filter grammar; never silently drop an
         // unsupported date/sender/operator. A relative week is explicit rolling.
         const normalized = text.replace(/\blast week$/, 'last 7 days');
-        const parsed = filteredGmailIntent(normalized);
+        let parsed = filteredGmailIntent(normalized);
+        let referenceWindow:InboxWindow|undefined;
+        if(/^(?:show|find|list|read)(?: me)? (?:all )?(?:unread )?emails? from (?:this|that|the same) sender$/i.test(text)) {
+          const candidates=source?.binding===binding?(source.selected!==undefined?[source.entries[source.selected]?.sender]:source.entries.map(e=>e.sender)):[];
+          const unique=[...new Set(candidates)];
+          if(unique.length!==1||!unique[0])return safeReply('Specify the exact sender email address. No email was accessed.');
+          referenceWindow=source?.window;
+          if(!referenceWindow)return safeReply('List the sender in a fresh Gmail query first.');
+          parsed={kind:'gmail',scope:/\bunread\b/.test(text)?'unread':'recent',filters:{...referenceWindow.filters,sender:unique[0]}};
+        }
         const explicitFilter = unsupportedFilter || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject|yesterday|last|past|tomorrow|this week|next week)\b/.test(text);
         if (!paging && explicitFilter && !parsed) return safeReply('Specify a valid past date range or an exact sender email address. No broader private query was sent.');
         const historical = parsed?.history ? historyWindow(parsed.history, now, zone) : undefined;
         if (parsed?.history && !historical) return safeReply('Choose a valid past date range. No email was accessed.');
         const unread = parsed ? ['unread','unreadToday'].includes(parsed.scope ?? '') : /\bunread\b/.test(text);
         const today = parsed ? ['today','unreadToday'].includes(parsed.scope ?? '') : /\btoday\b/.test(text);
-        const to = historical?.to ?? (parsed?.period === 'yesterday' ? localDayStart(zone,now) : now);
-        const from = historical?.from ?? (parsed?.period === 'yesterday' ? localDayStart(zone,new Date(+to-1)) :
+        const to = referenceWindow?.to ?? historical?.to ?? (parsed?.period === 'yesterday' ? localDayStart(zone,now) : now);
+        const from = referenceWindow?.from ?? historical?.from ?? (parsed?.period === 'yesterday' ? localDayStart(zone,new Date(+to-1)) :
           today ? localDayStart(zone,now) : parsed?.period === 'week' ? new Date(+now-7*86400000) : new Date(0));
-        const bounded = !!historical || !!parsed?.period || today;
-        const scopeLabel = paging ? source!.scopeLabel : [historical?.label ?? (parsed?.period==='yesterday' ? 'yesterday' : parsed?.period==='week' ? 'last 7 days' : today ? 'today' : 'inbox'), parsed?.filters?.sender ? 'from '+parsed.filters.sender : '', parsed?.filters?.subject ? 'subject '+parsed.filters.subject : ''].filter(Boolean).join(', ');
+        const bounded = !!referenceWindow&&!referenceWindow.latest||!!historical || !!parsed?.period || today;
+        const scopeLabel = paging ? source!.scopeLabel : [referenceWindow?'original query window':historical?.label ?? (parsed?.period==='yesterday' ? 'yesterday' : parsed?.period==='week' ? 'last 7 days' : today ? 'today' : 'inbox'), parsed?.filters?.sender ? 'from '+parsed.filters.sender : '', parsed?.filters?.subject ? 'subject '+parsed.filters.subject : ''].filter(Boolean).join(', ');
         const window: InboxWindow = paging ? {...source!.window!, cursor: source!.cursor, expectedBinding: binding} : {
-          from,to,limit:5,unreadOnly:unread, ...(parsed?.filters ? {filters:parsed.filters} : {}),
+          from,to,limit:5,unreadOnly:unread,includeSender:true, ...(parsed?.filters ? {filters:parsed.filters} : {}),
           ...(unread ? {oldestUnread:true,historical:true} : bounded ? {historical:true} : {latest:true}), expectedBinding:binding
         };
-        const focus = paging ? source!.focus : parsed?.focus;
+        const focus = paging||referenceWindow ? source!.focus : parsed?.focus;
         await check();
         const scan = await this.sources.gmail.scanInbox(owner, window, signal, async () => { await check(); return true; });
         result = { kind, binding, window: {...window,cursor:undefined}, cursor: scan.next, scopeLabel, focus, entries: scan.items.slice(0,5).flatMap(m => {
-          const d = classifyDigestMessage(m); return focus && !focusMatches(d,focus) ? [] : [{id:m.id,label:clean(d.subject,90),detail:clean(d.excerpt,180)}];
+          const d = classifyDigestMessage(m); return focus && !focusMatches(d,focus) ? [] : [{id:m.id,label:clean(d.subject,90),detail:clean((parsed?.includeSender&&m.from?'From '+m.from+'. ':'')+d.excerpt,180),sender:d.category==='security'?undefined:senderAddress(m.from??'')}];
         }) };
         incomplete = !scan.complete;
         if (await this.sources.gmail.currentBinding(owner) !== binding) return safeReply('Gmail authorization changed. Ask again.');

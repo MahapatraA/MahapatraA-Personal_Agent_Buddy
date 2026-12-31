@@ -8,9 +8,9 @@ export class GmailDigestService {
   async summarize(userId: string, window: InboxWindow & { focus?: GmailFocus }, signal?: AbortSignal, beforePage?: () => Promise<boolean>): Promise<GmailDigest> {
     signal?.throwIfAborted();
     if (Math.floor(window.from.getTime() / 1000) === Math.floor(window.to.getTime() / 1000))
-      return buildDigest({ items: [], complete: true }, window.from, window.to, window.focus, window.aggregate);
+      return buildDigest({ items: [], complete: true }, window.from, window.to, window.focus, window.aggregate, !!(window.presentationLimit||window.includeSender),!!window.includeSender);
     const scan = await this.gmail.scanInbox(userId, window, signal, beforePage);
     signal?.throwIfAborted();
-    return buildDigest(scan, window.from, window.to, window.focus, window.aggregate);
+    return buildDigest(scan, window.from, window.to, window.focus, window.aggregate, !!(window.presentationLimit||window.includeSender),!!window.includeSender);
   }
 }

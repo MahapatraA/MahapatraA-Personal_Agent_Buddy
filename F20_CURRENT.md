@@ -20,16 +20,16 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F4.4 | Contextual reminder and Calendar proposals | PARTIAL | PARTIAL |
 | F4.5 | Callback references and explicit handoff | FULFILLED | FULFILLED |
 | F4.6 | Semantic action identity across legacy/current approvals | PARTIAL | FULFILLED |
-| F5.1 | Oldest unread ordering in the requested scope | PARTIAL | PARTIAL |
-| F5.2 | Small configurable batches, efficient deterministic filtering | PARTIAL | PARTIAL |
+| F5.1 | Oldest unread ordering in the requested scope | PARTIAL | FULFILLED |
+| F5.2 | Small configurable batches, efficient deterministic filtering | PARTIAL | FULFILLED |
 | F5.3 | Durable owner/mailbox checkpoints, concurrency and deduplication | FULFILLED | FULFILLED |
 | F5.4 | Historical reconciliation and invalid cursor recovery | FULFILLED | FULFILLED |
 | F5.5 | Previously summarized vs new unread | PARTIAL | PARTIAL |
-| F5.6 | Sender, subject and natural date ranges | PARTIAL | PARTIAL |
+| F5.6 | Sender, subject and natural date ranges | PARTIAL | FULFILLED |
 | F5.7 | Historical pagination, continuation and truthful limits | PARTIAL | PARTIAL |
-| F5.8 | Interview, assessment, priority, deadline and action evidence | PARTIAL | PARTIAL |
+| F5.8 | Interview, assessment, priority, deadline and action evidence | PARTIAL | FULFILLED |
 | F5.9 | Revocation, retries, partial data and provider errors | FULFILLED | FULFILLED |
-| F6.1 | Secondary Gmail restriction and identity matching | PARTIAL | PARTIAL |
+| F6.1 | Secondary Gmail restriction and identity matching | PARTIAL | FULFILLED |
 | F6.2 | OAuth state, PKCE, scope, credential storage and revocation | FULFILLED | FULFILLED |
 | F6.3 | Read-only access, no automatic read flags, explicit model consent | FULFILLED | FULFILLED |
 | F7.1 | Flexible event dates, speech, time, duration and reminders | PARTIAL | PARTIAL |
@@ -111,8 +111,8 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F2 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F4 | 4 | 2 | 0 | 0 | 0 | 0 | 6 |
-| F5 | 3 | 6 | 0 | 0 | 0 | 0 | 9 |
-| F6 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
+| F5 | 7 | 2 | 0 | 0 | 0 | 0 | 9 |
+| F6 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F7 | 3 | 1 | 0 | 0 | 0 | 0 | 4 |
 | F8 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F9 | 5 | 7 | 0 | 0 | 0 | 0 | 12 |
@@ -126,6 +126,6 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F17 | 5 | 0 | 0 | 0 | 1 | 0 | 6 |
 | F18 | 8 | 1 | 0 | 0 | 1 | 0 | 10 |
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
-| Total | 56 | 29 | 1 | 0 | 11 | 1 | 98 |
+| Total | 61 | 24 | 1 | 0 | 11 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 30. P1 changes are supported by preceding implementation evidence and local production-controller tests; final native and exact-head workflow verification remains required in PR #99. See RELEASE_ACCEPTANCE.md.
+Software/evidence gaps (PARTIAL + MISSING): 25. P1 exact-head PR #99 verified and merged (see PROGRESS.md). P2 scoped source and regression evidence recorded in RELEASE_ACCEPTANCE.md; exact-head PR CI still required. F5.5/F5.7 remain partial; no automatic P3. Owner accepted the declared-secondary/provider identity boundary for F6.1, with no change to immutable wording.

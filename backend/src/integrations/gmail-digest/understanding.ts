@@ -33,7 +33,13 @@ export function extractActions(subject: string, excerpt: string): EmailAction[] 
     if (kind === 'interview' && /\binterview (?:is |has been )?(?:cancelled|canceled|withdrawn)\b/i.test(combined)) continue;
     const part = [...parts].reverse().find(p => rule.test(p) && !/\b(?:no (?:action|reply|response|payment) (?:is )?(?:required|needed)|(?:do not|don't|need not) (?:reply|respond|pay|submit)|(?:cancelled|canceled|withdrawn|already (?:completed|paid|submitted)))\b/i.test(p));
     if (!part) continue;
-    const evidence = part.slice(0, 180);
+    // An adjacent clause explicitly introducing the same event may carry
+    // the literal date. Do not attach arbitrary unrelated dates or guess a year.
+    const index=parts.lastIndexOf(part);
+    const next=parts[index+1];
+    const related=next&&/^(?:it|the interview|the assessment|the test|the deadline|date|time|this event|this assessment) (?:is |will be |takes place |falls |has been scheduled )/i.test(next)&&
+      (kind==='interview'||kind==='assessment'||kind==='deadline')?part+' '+next:part;
+    const evidence = related.slice(0, 180);
     // Only quote a timing expression that is also present in bounded evidence.
     const dates=[...evidence.matchAll(new RegExp(timing.source,'gi'))].map(m=>m[0]);
     const stated = dates.length===1?dates[0]:undefined;

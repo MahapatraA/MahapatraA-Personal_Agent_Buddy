@@ -16,7 +16,7 @@ import { assistantNative } from './native-assistant';
 import { preferenceOrigin } from './session';
 import { applyQueryResult,queryIntent,isQueryPage,bareOrdinalIndex,latestOrdinal,type QueryKind,type QuerySources } from './briefing-query-context';
 import { briefingFollowup } from './briefing-followup';
-import { briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
+import { briefingNarration, spokenGmailIndices, briefingTopic, isBriefingStop } from './briefing-voice';
 import { briefingAlarm, noAlarm, matchAlarmBriefing, type AlarmInvitation } from './briefing-alarm';
 import { type Approval, type BuddyApi, type Briefing, type BriefingSettings, type ChatInput } from './api';
 
@@ -169,8 +169,14 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     if (talkingRef.current !== item) { pendingTurn.current=undefined; aiRef.current = false; aiId.current = undefined; actionRef.current = false; memoryRef.current = false; setMemoryEnabled(false); setActionMode(false); setProposal(null); resumeAfterReview.current = false; setAiEnabled(false); setAnswer(''); }
     talkingRef.current = item;
     setInvitation(null); setTalking(item); setQuestion('');
-    if (interactive) { systemSpeech.current = false; conversation.start(false, briefingNarration(item)); }
-    else void voice.speak(briefingNarration(item), 'briefing');
+    const stamp=generation.current;
+    const acknowledge=(outcome:import('./voice').VoiceOutcome)=>{
+      if(!foreground()||stamp!==generation.current||talkingRef.current!==item)return;
+      const indices=spokenGmailIndices(item,outcome);
+      if(indices.length)void api.acknowledgeGmailHighlights(snapshotKey(item),indices).catch(()=>{ /* keep pending if receipt is unavailable */ });
+    };
+    if (interactive) { systemSpeech.current = false; conversation.start(false, briefingNarration(item),acknowledge); }
+    else void voice.speak(briefingNarration(item), 'briefing',acknowledge);
   };
   const askVoice = () => { if (talkingRef.current && foreground()) { systemSpeech.current = false; conversation.start(); } };
   const askWithSystemSpeech = () => {
@@ -649,6 +655,12 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
           </View>)}
         </View>)}
         {item.gmailDigest.scanned > item.gmailDigest.highlights.length && <Text>Showing {item.gmailDigest.highlights.length} highlights.</Text>}
+        {item.incrementalReview && item.gmailDigest.highlights.some(h=>h.category!=='security') && <Button title="Acknowledge displayed email highlights" onPress={()=>void action(async()=>{
+          if(!foreground())return;
+          const indices=item.gmailDigest!.highlights.flatMap((h,i)=>h.category==='security'?[]:[i]);
+          await api.acknowledgeGmailHighlights(snapshotKey(item),indices);
+          if(foreground())setError('Highlights acknowledged in Buddy. Gmail unread status is unchanged.');
+        })}/>}
         <Text>Local keyword estimates. Check original emails before acting.</Text>
       </View> : !item.emails.length ? <Text>No matching emails.</Text> : item.emails.map(mail => <View key={mail.id}>
         <Text style={styles.subject}>{mail.subject || '(No subject)'}</Text><Text>{mail.from}</Text><Text>{mail.date}</Text>

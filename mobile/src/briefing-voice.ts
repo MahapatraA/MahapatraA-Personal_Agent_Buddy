@@ -14,7 +14,14 @@ export function isBriefingStop(text: string) {
   return /^(?:(?:hey )?buddy[, :]+)?(?:stop|end|finish)(?: (?:the |my )?(?:briefing|voice briefing|conversation))?[.!?]?$/i.test(text.trim());
 }
 const clean = (text: string, max = 180) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0,max);
-export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {
+/** Only whole successfully played initial narration may acknowledge these
+ * exact highlights. Written-only and redacted entries remain pending. */
+export function spokenGmailIndices(item:Briefing,outcome:{cancelled:boolean;error:string;truncated?:boolean}):number[]{
+  if(outcome.cancelled||outcome.error||outcome.truncated||item.sourceStatus!=='available'||!item.incrementalReview||rawBriefingNarration(item).length>3900)return [];
+  return (item.gmailDigest?.highlights??[]).slice(0,5).flatMap((h,i)=>h.category==='security'?[]:[i]);
+}
+export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {return rawBriefingNarration(item,topic).slice(0,3900);}
+function rawBriefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {
   const sections: string[] = [];
   if (topic === 'all') {
     sections.push('Here is your briefing.');
@@ -54,7 +61,7 @@ export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'a
     } else if (item.jobsStatus === 'unavailable') sections.push('Saved jobs were unavailable.');
     else if (topic === 'jobs') sections.push('Saved jobs were not selected.');
   }
-  return sections.join(' ').slice(0,3900);
+  return sections.join(' ');
 }
 
 /** Read-only questions against the already accepted snapshot. Never infer that

@@ -29,5 +29,7 @@ export const gmailBriefingCheckpoints = pgTable('gmail_briefing_checkpoints', {
 export const gmailBriefingReviewed = pgTable('gmail_briefing_reviewed', {
   userId: uuid('user_id').notNull().references(() => googleConnections.userId, { onDelete: 'cascade' }),
   bindingId: uuid('binding_id').notNull(),
-  messageId: text('message_id').notNull()
+  messageId: text('message_id').notNull(),
+  presentedAt: timestamp('presented_at', {withTimezone:true}),
+  lastOfferedAt: timestamp('last_offered_at', {withTimezone:true}).notNull().defaultNow()
 }, t => [primaryKey({ columns: [t.userId, t.bindingId, t.messageId] })]);

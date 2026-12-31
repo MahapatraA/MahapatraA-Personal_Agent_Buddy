@@ -1,7 +1,7 @@
 import { localDate } from '../../briefings/schedule';
 
 export const MAX_HISTORY_DAYS = 36525; // bounded to a century; actual start cannot precede the Unix epoch
-export type GmailHistory = { days: number } | { start: string; end?: string };
+export type GmailHistory = { days: number } | { start: string; end?: string } | { period: 'lastMonth' };
 const isoDate = (date: string) => date >= '1970-01-01' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
   Number.isFinite(Date.parse(date + 'T00:00:00Z')) && new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) === date;
 const dayMs = 86400000;
@@ -22,6 +22,8 @@ export function parseHistorySuffix(raw: string): { rest: string; history: GmailH
     if (!isoDate(start) || (end && (!isoDate(end) || end < start))) return null;
     return { rest: normalized.slice(0, range.index), history: { start, ...(end ? { end } : {}) } };
   }
+  const month = / (?:(?:from|in|over) )?(?:the )?last month$/i.exec(raw);
+  if(month)return {rest:raw.slice(0,month.index),history:{period:'lastMonth'}};
   const rolling = / (?:(?:from|in|over) )?(?:the )?(?:last|past) (\d{1,5}|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty) (days?|weeks?)$/i.exec(raw);
   const words:Record<string,number>={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,fourteen:14,thirty:30};
   const days=rolling?(words[rolling[1].toLowerCase()]??Number(rolling[1]))*(/^week/i.test(rolling[2])?7:1):0;
@@ -41,6 +43,11 @@ function boundary(day: string, zone: string) {
   return new Date(hi);
 }
 export function historyWindow(history: GmailHistory, now: Date, zone: string) {
+  if ('period' in history) {
+    const current = new Date(localDate(zone,now).slice(0,7)+'-01T00:00:00Z');
+    const previous = new Date(current);previous.setUTCMonth(previous.getUTCMonth()-1);
+    return {from:boundary(previous.toISOString().slice(0,10),zone),to:boundary(current.toISOString().slice(0,10),zone),label:'last calendar month ('+zone+')'};
+  }
   if ('days' in history) {
     if (!Number.isInteger(history.days) || history.days < 1 || history.days > MAX_HISTORY_DAYS || +now - history.days * dayMs < 0) return null;
     return { from: new Date(+now - history.days * dayMs), to: now, label: 'last ' + history.days + ' days' };

@@ -66,7 +66,7 @@ export class VoiceConversation {
   private current(generation: number) {
     return generation === this.generation && this.state.phase !== 'inactive' && this.port.foreground();
   }
-  start(system = false, initialNarration?: string) {
+  start(system = false, initialNarration?: string, initialComplete?: (outcome:VoiceOutcome)=>void) {
     if (this.state.phase !== 'inactive' || !this.port.foreground() || !this.port.ready() || this.port.voice.snapshot().phase !== 'idle') return false;
     const generation = ++this.generation;
     this.system = system; this.emptyRetries = 0; this.firstCapture = true;
@@ -74,7 +74,7 @@ export class VoiceConversation {
     this.expiry = setTimeout(() => { if (this.generation === generation) this.end('Voice session time limit reached. Start again when ready.'); }, MAX_VOICE_SESSION_MS);
     if (initialNarration?.trim()) {
       this.update({ phase: 'speaking' });
-      void this.port.voice.speak(initialNarration, 'conversation', outcome => this.finishedSpeaking(generation, outcome))
+      void this.port.voice.speak(initialNarration, 'conversation', outcome => {if(this.current(generation))initialComplete?.(outcome);this.finishedSpeaking(generation,outcome);})
         .catch(() => { if (this.generation === generation) this.end('Could not read the briefing.'); });
     } else this.listen(generation);
     return true;

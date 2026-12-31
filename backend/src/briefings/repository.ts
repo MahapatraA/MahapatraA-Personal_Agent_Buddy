@@ -1,6 +1,6 @@
 import type { GmailDigest } from '../integrations/gmail-digest/digest';
 import { randomUUID } from 'node:crypto';
-import { and, count, desc, eq, gt, lte, or, inArray, asc, like, notLike, isNotNull } from 'drizzle-orm';
+import { and, count, desc, eq, gt, lte, or, inArray, asc, like, notLike, isNotNull, isNull } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
 import { agentRuns, approvals, backgroundJobs, gmailBriefingCheckpoints, gmailBriefingReviewed, briefingPreferences, dailyBriefings, discoveredJobs, googleConnections, calendarConnections, users, type BriefingEmail, type BriefingJob } from '../db/schema';
 import type { CalendarEvent } from '../integrations/calendar/client';
@@ -134,6 +134,7 @@ export class BriefingRepository {
       if (incremental) {
         const {batch} = incremental;
         if (batch.ids.length) await tx.insert(gmailBriefingReviewed).values(batch.ids.map(messageId=>({userId,bindingId:batch.bindingId,messageId}))).onConflictDoNothing();
+        if(batch.offeredIds?.length)await tx.update(gmailBriefingReviewed).set({lastOfferedAt:now}).where(and(eq(gmailBriefingReviewed.userId,userId),eq(gmailBriefingReviewed.bindingId,batch.bindingId),inArray(gmailBriefingReviewed.messageId,batch.offeredIds)));
         const values = {userId,bindingId:batch.bindingId,cursor:batch.cursor,revision:randomUUID()};
         await tx.insert(gmailBriefingCheckpoints).values(values).onConflictDoUpdate({target:gmailBriefingCheckpoints.userId,set:values});
       }
@@ -147,6 +148,30 @@ export class BriefingRepository {
     const [checkpoint] = await this.database().select().from(gmailBriefingCheckpoints).where(and(eq(gmailBriefingCheckpoints.userId,userId),eq(gmailBriefingCheckpoints.bindingId,bindingId)));
     return { bindingId, checkpoint };
   }
+  async presentedCount(userId:string,bindingId:string,ids:string[]) {
+    if(!ids.length)return 0;
+    const [row]=await this.database().select({n:count()}).from(gmailBriefingReviewed).where(and(eq(gmailBriefingReviewed.userId,userId),eq(gmailBriefingReviewed.bindingId,bindingId),inArray(gmailBriefingReviewed.messageId,ids),isNotNull(gmailBriefingReviewed.presentedAt)));
+    return row.n;
+  }
+  async unpresentedUnread(userId:string,bindingId:string,limit:number) {
+    return (await this.database().select({id:gmailBriefingReviewed.messageId}).from(gmailBriefingReviewed)
+      .where(and(eq(gmailBriefingReviewed.userId,userId),eq(gmailBriefingReviewed.bindingId,bindingId),isNull(gmailBriefingReviewed.presentedAt)))
+      .orderBy(asc(gmailBriefingReviewed.lastOfferedAt),asc(gmailBriefingReviewed.messageId)).limit(limit)).map(r=>r.id);
+  }
+  async acknowledgeGmailHighlights(userId:string,key:{day:string;slot:string},indices:number[],now=new Date()) {
+    return this.database().transaction(async tx=>{
+      await tx.select({id:users.id}).from(users).where(eq(users.id,userId)).for('update');
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
+      const [snapshot]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,key.day),eq(dailyBriefings.slot,key.slot)));
+      if(!pref?.enabled||!pref.includeGmail||!pref.incrementalGmailBatch||!pref.includeGmailDigest||!connection?.bindingId||snapshot?.gmailBindingId!==connection.bindingId||!snapshot.incrementalReview)
+        throw new HttpError(409,'Gmail presentation authorization changed.');
+      const ids=indices.map(index=>snapshot.gmailDigest?.highlights[index]?.messageId);
+      if(ids.some(id=>!id))throw new HttpError(400,'Invalid or hidden Gmail highlight.');
+      await tx.update(gmailBriefingReviewed).set({presentedAt:now}).where(and(eq(gmailBriefingReviewed.userId,userId),eq(gmailBriefingReviewed.bindingId,connection.bindingId),isNull(gmailBriefingReviewed.presentedAt),inArray(gmailBriefingReviewed.messageId,ids as string[])));
+      return {acknowledged:true};
+    });
+  }
   async knownUnread(userId: string, bindingId: string, ids: string[]) {
     if (!ids.length) return new Set<string>();
     const rows = await this.database().select({ messageId: gmailBriefingReviewed.messageId }).from(gmailBriefingReviewed)
@@ -159,7 +184,7 @@ export class BriefingRepository {
       .orderBy(asc(backgroundJobs.scheduledAt)).limit(25);
     return rows.map(row=>({id:row.id,at:row.at.toISOString()}));
   }
-  async store(job: BackgroundJob, setting: { day: string; slot?: string; revision: string }, data: { sourceStatus: 'available' | 'unavailable' | 'not_requested'; emails: BriefingEmail[]; truncated: boolean; gmailDigest?: GmailDigest; gmailBindingId?: string; calendarStatus?: 'available' | 'unavailable' | 'not_requested'; events?: CalendarEvent[]; calendarTruncated?: boolean; jobsStatus?: 'available' | 'unavailable' | 'not_requested'; jobs?: BriefingJob[]; jobsTruncated?: boolean; incrementalReview?: { previouslyReviewed: number; newReviewed: number; newlyReceived?:number; sweepComplete: boolean }; reminders?: {id:string;at:string}[]; reminderStatus?: 'available'|'unavailable'|'not_requested' }, now: Date, incremental?: { batch: IncrementalBatch; previousRevision?: string }) {
+  async store(job: BackgroundJob, setting: { day: string; slot?: string; revision: string }, data: { sourceStatus: 'available' | 'unavailable' | 'not_requested'; emails: BriefingEmail[]; truncated: boolean; gmailDigest?: GmailDigest; gmailBindingId?: string; calendarStatus?: 'available' | 'unavailable' | 'not_requested'; events?: CalendarEvent[]; calendarTruncated?: boolean; jobsStatus?: 'available' | 'unavailable' | 'not_requested'; jobs?: BriefingJob[]; jobsTruncated?: boolean; incrementalReview?: { previouslyReviewed: number; newReviewed: number; newlyReceived?:number; previouslyPresented?:number;pendingReoffered?:number; sweepComplete: boolean }; reminders?: {id:string;at:string}[]; reminderStatus?: 'available'|'unavailable'|'not_requested' }, now: Date, incremental?: { batch: IncrementalBatch; previousRevision?: string }) {
     return this.database().transaction(async tx => {
       if (!job.userId) return false;
       const [pref] = await tx.select().from(briefingPreferences).where(and(eq(briefingPreferences.userId, job.userId), eq(briefingPreferences.enabled, true), eq(briefingPreferences.revision, setting.revision))).for('update');
@@ -182,6 +207,7 @@ export class BriefingRepository {
       if (result && incremental) {
         const { batch } = incremental;
         if (batch.ids.length) await tx.insert(gmailBriefingReviewed).values(batch.ids.map(messageId=>({userId:job.userId!,bindingId:batch.bindingId,messageId}))).onConflictDoNothing();
+        if(batch.offeredIds?.length)await tx.update(gmailBriefingReviewed).set({lastOfferedAt:now}).where(and(eq(gmailBriefingReviewed.userId,job.userId!),eq(gmailBriefingReviewed.bindingId,batch.bindingId),inArray(gmailBriefingReviewed.messageId,batch.offeredIds)));
         const values = { userId:job.userId, bindingId:batch.bindingId, cursor:batch.cursor, revision:randomUUID() };
         await tx.insert(gmailBriefingCheckpoints).values(values).onConflictDoUpdate({ target: gmailBriefingCheckpoints.userId, set: values });
       }

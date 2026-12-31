@@ -71,14 +71,15 @@ export class BriefingService {
         if (settings.incrementalGmailBatch && settings.includeGmailDigest) {
           if (!this.gmail.incrementalUnread) throw Error('Incremental Gmail unavailable');
           const state = await this.repository.incrementalState(userId);
+          const pending=await this.repository.unpresentedUnread(userId,state.bindingId,Math.min(5,Math.max(1,settings.incrementalGmailBatch-1)));
           const batch = await this.gmail.incrementalUnread(userId, at, settings.incrementalGmailBatch, state.bindingId, state.checkpoint?.cursor,
-            ids => this.repository.knownUnread(userId, state.bindingId, ids), AbortSignal.timeout(30_000), guard);
+            ids => this.repository.knownUnread(userId, state.bindingId, ids), AbortSignal.timeout(30_000), guard,pending);
           const digest = buildDigest({items: batch.items, complete: batch.complete}, new Date(0), at);
           data.gmailDigest = digest;
           data.gmailBindingId = batch.bindingId;
           data.sourceStatus = 'available';
-          data.truncated = !batch.complete;
-          data.incrementalReview = { previouslyReviewed: batch.previouslyReviewed, newReviewed: batch.ids.length, ...(batch.newlyReceived!==undefined?{newlyReceived:batch.newlyReceived}:{}), sweepComplete: batch.complete };
+          data.truncated = !batch.complete || batch.items.length > digest.highlights.length;
+          data.incrementalReview = { previouslyPresented:await this.repository.presentedCount(userId,state.bindingId,batch.knownIds??[]), pendingReoffered:batch.pendingCount??0, previouslyReviewed: batch.previouslyReviewed, newReviewed: batch.ids.length, ...(batch.newlyReceived!==undefined?{newlyReceived:batch.newlyReceived}:{}), sweepComplete: batch.complete };
           incremental = {batch, previousRevision: state.checkpoint?.revision};
         } else if (settings.includeGmailDigest) {
           const summary = await this.digest.summarize(userId, { from: new Date(at.getTime() - 86400000), to: at, ...(settings.includeExtendedGmailDigest ? { aggregate: true as const } : {}) },

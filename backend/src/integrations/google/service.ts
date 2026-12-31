@@ -9,7 +9,7 @@ import { agentRuns, agentToolContexts, conversations, emailAnalysisRequests, gma
 import { HttpError } from '../../errors/http-error';
 import { decrypt, encrypt, googleConfig, hash, requireGoogleConfig, secret, type GoogleConfig } from './config';
 import { GoogleClient } from './client';
-import { GoogleGrantRevoked } from './oauth-client';
+import { GoogleGrantRevoked, GoogleRequestError } from './oauth-client';
 
 const expiry = () => new Date(Date.now() + 10 * 60 * 1000);
 const invalid = () => new HttpError(400, 'Invalid or expired Google connection attempt. Start again.');
@@ -152,11 +152,11 @@ export class GoogleService {
       // continuation deduplicates within this search without sharing a ledger.
       inboxQuery(window);
       if(!window.unreadOnly)throw new HttpError(400,'Oldest unread search requires unread scope.');
-      const from=Math.floor(+window.from/1000),to=Math.floor(+window.to/1000),limit=window.limit??10;
+      const from=Math.floor(+window.from/1000),to=Math.floor(+window.to/1000),limit=Math.min(window.limit??10,window.presentationLimit??25);
       const preceding=window.cursor?.oldest;
       if(preceding&&(preceding.start<from||preceding.start>=to||preceding.end!==to))throw new HttpError(409,'Invalid unread continuation.');
       const reviewed=new Set(window.cursor?.reviewedHashes??[]);
-      if(reviewed.size>500||[...reviewed].some(h=>!/^\w{64}$/.test(h)))throw new HttpError(409,'Unread continuation limit reached. Start another explicit range.');
+      if(reviewed.size>64000||[...reviewed].some(h=>!/^\w{64}$/.test(h)))throw new HttpError(409,'Unread continuation limit reached. Start another explicit range.');
       const digestId=(id:string)=>createHash('sha256').update(bindingId+':'+id).digest('hex');
       const guard=async()=>{signal.throwIfAborted();if(!await authorized())throw new HttpError(409,'Gmail authorization changed.');};
       const batch=await oldestUnreadBatch({
@@ -176,17 +176,18 @@ export class GoogleService {
         }
       },new Date(to*1000),limit,preceding??{start:from,end:to});
       await guard();
-      for(const id of batch.ids)reviewed.add(digestId(id));
-      const next=!batch.complete&&reviewed.size<=500?{pageToken:null,skip:0,oldest:batch.cursor,reviewedHashes:[...reviewed]}:undefined;
-      return {items:batch.items.filter(m=>matchesHeaders(m,window.filters??{})&&(m.internalDate===undefined||m.internalDate>=+window.from&&m.internalDate<+window.to)).map(({id,subject,snippet})=>({id,subject,snippet})),complete:batch.complete,bindingId,...(next?{next}:{})};
+      if(batch.cursor.start>(preceding?.start??from))reviewed.clear();
+      if(batch.cursor.start===(preceding?.start??from)||batch.cursor.upper!==undefined||batch.cursor.pageToken||batch.cursor.crowdedPages?.length)for(const id of batch.ids)reviewed.add(digestId(id));
+      const next=!batch.complete&&reviewed.size<=64000?{pageToken:null,skip:0,oldest:batch.cursor,reviewedHashes:[...reviewed]}:undefined;
+      return {items:batch.items.filter(m=>matchesHeaders(m,window.filters??{})&&(m.internalDate===undefined||m.internalDate>=+window.from&&m.internalDate<+window.to)).map(({id,subject,snippet,from})=>({id,subject,snippet,...(window.includeSender||window.presentationLimit?{from}:{})})),complete:batch.complete,bindingId,...(next?{next}:{})};
     }
-    const result = await scanInboxPages((query, cursor, requestSignal, pageSize) => client.search(token, query, cursor, requestSignal, pageSize), window, signal, authorized);
+    const result = await scanInboxPages((query, cursor, requestSignal, pageSize) => client.search(token, query, cursor, requestSignal, pageSize), window, signal, authorized, id=>createHash('sha256').update(bindingId+':'+id).digest('hex'));
     parent?.throwIfAborted();
     if (!await authorized()) throw new HttpError(409, 'Gmail authorization changed during the request.');
     return { ...result, bindingId };
   }
   async incrementalUnread(userId: string, now: Date, limit: number, binding: string, checkpoint: IncrementalCursor | undefined,
-    known: (ids: string[]) => Promise<Set<string>>, parent: AbortSignal, beforePage: () => Promise<boolean>) {
+    known: (ids: string[]) => Promise<Set<string>>, parent: AbortSignal, beforePage: () => Promise<boolean>, pendingIds: string[] = []) {
     const signal = AbortSignal.any([parent, AbortSignal.timeout(25_000)]);
     if (!await beforePage()) throw new HttpError(409,'Gmail authorization changed.');
     signal.throwIfAborted();
@@ -195,7 +196,8 @@ export class GoogleService {
       signal.throwIfAborted();
       if (!await beforePage() || await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed.');
     };
-    const batch = await oldestUnreadBatch({
+    const backlogOnly=limit===1&&!!pendingIds.length&&checkpoint?.backlogNext===true;
+    const batch = backlogOnly ? {items:[],ids:[],previouslyReviewed:0,complete:false,cursor:{...checkpoint!,backlogNext:false}} : await oldestUnreadBatch({
       list: async (from, to, count, pageToken) => {
         await guard();
         const query = 'in:inbox is:unread ' + (from ? 'after:' + (from - 1) + ' ' : '') + 'before:' + to;
@@ -210,9 +212,22 @@ export class GoogleService {
         }
         return items.sort((a,b) => (a.internalDate??(Date.parse(a.date)||0)) - (b.internalDate??(Date.parse(b.date)||0)));
       }
-    }, now, limit, checkpoint);
+    }, now, Math.max(1,limit-Math.min(pendingIds.length,Math.max(0,limit-1))), checkpoint);
+    // Previously scanned does not mean presented. Revalidate a bounded slice
+    // of the durable backlog under this same OAuth binding, without fetching bodies.
+    const offeredIds=pendingIds.slice(0,backlogOnly?1:Math.max(0,limit-1));
+    const pending=[];
+    for (const id of offeredIds) {
+      await guard();
+      try {
+        const mail=await client.read(token,id,signal,true);
+        if(mail.id===id&&mail.labelIds?.includes('UNREAD')&&mail.labelIds.includes('INBOX'))pending.push(mail);
+      } catch(e) {
+        if(!(e instanceof GoogleRequestError)||e.providerStatus!==404)throw e;
+      }
+    }
     await guard();
-    return { ...batch, bindingId };
+    return { ...batch, cursor:{...batch.cursor,...(limit===1?{backlogNext:!backlogOnly}:{})}, items:[...pending,...batch.items], offeredIds, pendingCount:pending.length, bindingId };
   }
   private async assertBinding(userId: string, bindingId: string) {
     if (await this.currentBinding(userId) !== bindingId) throw new HttpError(409, 'Gmail authorization changed during the request.');

@@ -118,6 +118,26 @@ describe('briefing persistence', () => {
     expect(await repo.knownUnread(user,bindingId,['id-a'])).toEqual(new Set());
     expect((await repo.incrementalState(user)).checkpoint).toBeUndefined();
   });
+  it('keeps scanned but omitted mail pending and acknowledges only displayed highlights under current consent',async()=>{
+    const owner=await account(),other=await account();
+    await repo.configure(owner,{...config,includeGmailDigest:true,incrementalGmailBatch:5},before);
+    const revision=(await repo.freshSettings(owner))!.revision;
+    const {bindingId}=await repo.incrementalState(owner);
+    const key={day:'2031-01-02',slot:'manual-'+randomUUID()};
+    const digest={from:before.toISOString(),to:due.toISOString(),scanned:2,complete:true,counts:{career:1,action:0,security:0,finance:0,updates:0,other:1},
+      highlights:[{category:'career' as const,subject:'Interview',excerpt:'',actionCue:true,messageId:'shown'}]};
+    const batch={bindingId,items:[],ids:['shown','omitted'],previouslyReviewed:0,complete:true,cursor:{start:100,end:100}};
+    await repo.storeManual(owner,{...key,revision},{sourceStatus:'available',emails:[],truncated:true,gmailBindingId:bindingId,gmailDigest:digest,incrementalReview:{previouslyReviewed:0,newReviewed:2,sweepComplete:true}},due,{batch});
+    expect(await repo.unpresentedUnread(owner,bindingId,5)).toEqual(['omitted','shown']);
+    expect(await repo.unpresentedUnread(other,bindingId,5)).toEqual([]);
+    await expect(repo.acknowledgeGmailHighlights(other,key,[0])).rejects.toThrow();
+    await expect(repo.acknowledgeGmailHighlights(owner,key,[1])).rejects.toThrow();
+    await Promise.all([repo.acknowledgeGmailHighlights(owner,key,[0]),repo.acknowledgeGmailHighlights(owner,key,[0])]);
+    expect(await repo.presentedCount(owner,bindingId,['shown','omitted'])).toBe(1);
+    expect(await repo.unpresentedUnread(owner,bindingId,5)).toEqual(['omitted']);
+    await repo.clear(owner);
+    await expect(repo.acknowledgeGmailHighlights(owner,key,[0])).rejects.toThrow();
+  });
   it('schedules once under concurrent dispatchers, saves once, and isolates and deletes history', async () => {
     const user = await account(), other = await account();
     expect((await repo.configure(user, config, before)).nextRunAt).toEqual(due);

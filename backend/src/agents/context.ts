@@ -151,6 +151,12 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
       return { plan: result?.next ? single({ kind: 'gmail', continuation: result }) :
         clarify('No resumable Gmail search in the latest result. Start a new inbox search. No email was accessed.') };
     }
+    if (/^(?:show|find|list|read)(?: me)? (?:all )?(?:unread )?emails? from (?:this|that|the same) sender$/i.test(text)) {
+      const senders=result?.senders??[];
+      const unique=[...new Set(senders)];
+      if(!result||unique.length!==1||!unique[0])return {plan:clarify('Specify the exact sender email address, or first show a result from only that sender. No email was accessed.')};
+      return {plan:single({kind:'gmail',scope:/\bunread\b/i.test(text)?'unread':'recent',filters:{...result.window.filters,sender:unique[0]}, focus:result.focus, referenceWindow:result.window, expectedBinding:result.bindingId})};
+    }
     const alarmReference = /^(?:remind me (?:about|to check)|set (?:an? )?alarm for) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
     if (alarmReference) {
       const kind = alarmReference[2].toLowerCase() === 'interview' ? 'interview' : 'assessment';

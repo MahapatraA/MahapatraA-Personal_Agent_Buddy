@@ -37,7 +37,7 @@ describe('explicit local commands', () => {
   it('uses a bounded all-date inbox query only for an explicit count', async () => {
     const f = fixture();
     const reply = await f.router.execute(classifyCommand('Buddy, summarise my last 5 emails')!, userId);
-    expect(f.digest.summarize).toHaveBeenCalledWith(userId, { from: new Date(0), to: now, unreadOnly: false, limit: 5, latest: true }, expect.any(AbortSignal));
+    expect(f.digest.summarize).toHaveBeenCalledWith(userId, { from: new Date(0), to: now, unreadOnly: false, presentationLimit:10, limit: 5, latest: true }, expect.any(AbortSignal));
     expect(reply).toContain('Up to 5 messages in Gmail result order');
   });
   it('shows only career-related highlights and discloses bounded keyword estimates', async () => {
@@ -84,12 +84,12 @@ describe('explicit local commands', () => {
     expect(command).toEqual({ kind: 'gmail', scope: 'today' });
     const result = await f.router.execute(command!, userId);
     expect(f.digest.summarize).toHaveBeenCalledWith(userId, {
-      from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: false, aggregate: true
+      from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: false, presentationLimit:10, aggregate: true
     }, expect.any(AbortSignal));
     expect(result).toContain('Today (Asia/Kolkata)');
     expect(result).toContain('Interview invitation');
     await f.router.execute({ kind: 'gmail', scope: 'unreadToday' }, userId);
-    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true, oldestUnread:true,limit:10 }, expect.any(AbortSignal));
+    expect(f.digest.summarize).toHaveBeenLastCalledWith(userId, { from: new Date('2030-12-31T18:30:00Z'), to: now, unreadOnly: true, presentationLimit:10, oldestUnread:true,limit:10 }, expect.any(AbortSignal));
     f.digest.summarize.mockClear();
     await f.router.execute({ kind: 'gmail' }, userId);
     expect(f.digest.summarize).not.toHaveBeenCalled();

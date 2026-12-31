@@ -30,7 +30,7 @@ The 98 exact recovered rows are now persisted in [F20_BASELINE.md](F20_BASELINE.
 | F19 | 1 | 4 | 1 | 0 | 1 |
 | Total | 50 | 37 | 1 | 9 | 1 |
 
-PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages. See F20_CURRENT.md for the current 56/29/1/0/11/1 split (30 software/evidence gaps); P1 PR #99 remains open pending exact-head verification. This baseline table is immutable.
+PLATFORM_BLOCKED: 0 entire criteria. Total 98; 38 feasible software/evidence gaps. Counts are not product completion percentages. See F20_CURRENT.md for the current register; P1 PR #99 was verified and merged. This baseline table is immutable.
 
 ## Fixed sequence
 Phase IDs below are local execution labels, not new feature IDs. R1–R14 refer to F20 findings, not earlier PR milestone labels. Exact criterion mapping must be recovered from section 03 and findings section 05 before implementation. Cross-phase criteria remain partial until all obligations are met. PR numbers are assigned by GitHub, not fixed.
@@ -48,3 +48,6 @@ Phase IDs below are local execution labels, not new feature IDs. R1–R14 refer 
 | P9 | V1 freeze and release preparation | Owner approval, security/release hygiene and honest known limitations |
 
 No automatic resequencing. Estimates are not deadlines. Preserve accepted platform limitations: unrestricted background mic, unauthenticated locked private data, ineligible call control/history, guaranteed exact alarm/notification/background delivery under OS constraints. Supported alternatives remain in scope. No device testing or release work before the preceding gates unless owner explicitly changes sequence.
+
+### P2 checkpoint (2026-12-31)
+P2 exact-head workflow verification pending; 61 FULFILLED, 24 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 11 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED (25 software/evidence gaps). Owner approved explicit declaration + Google-verified identity for F6.1, not broader scopes. F5.5/F5.7 precise remaining limitations in RELEASE_ACCEPTANCE.md. Continue P2 until closed or explicitly accepted; do not auto-start P3.
