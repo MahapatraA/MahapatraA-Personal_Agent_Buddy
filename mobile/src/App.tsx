@@ -409,6 +409,36 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
     if (lock.current || (pending ? !pendingAuthorized() || !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
+    // Resolve any latest device-read reference before the recurring edit or
+    // contact parsers. They use different inventories; an ordinal must not
+    // accidentally target the second item in a different list.
+    if(!pending){
+      const generation=voiceGeneration.current,origin=preferenceOrigin();
+      const current=()=>focused.current&&isCurrentOwner()&&routeScope.current===id&&AppState.currentState==='active'&&preferenceOrigin()===origin&&generation===voiceGeneration.current;
+      lock.current=true;
+      try{
+        const answer=await localReads.current.answer(messageDraft,{
+          current,now:Date.now,read:async kind=>{
+            if(kind==='alarm'){
+              const status=await eventAlarm.status(owner);
+              return {available:status.supported,partial:status.items.length>=32,
+                rows:status.items.filter(a=>a.scheduled!==false&&!a.ringing).map(a=>({id:a.id,at:a.at,label:a.label??'Device alarm'})),
+                ...(!status.exact||!status.notifications?{notice:'Android alarm or notification permission is unavailable; delivery is not guaranteed.'}:{})};
+            }
+            const history=await api.backgroundHistory();
+            return {available:true,partial:history.items.length>=50,rows:history.items.filter(j=>j.kind==='reminder'&&(j.status==='queued'||j.status==='running')).map(j=>({id:j.id,at:Date.parse(j.scheduledAt),label:'Buddy reminder'}))};
+          }
+        });
+        if(answer.handled){
+          recentAlarm.current=null;recentContact.current=null;
+          if(!current()||!answer.text)return null;
+          setAlarmNotice(answer.text);setDraft('');setError('');
+          if(spoken&&!spoken.conversation&&mayReadVoiceReply({authorizedGeneration:spoken.generation,currentGeneration:voiceGeneration.current,focused:focused.current,foreground:AppState.currentState==='active',completed:true,replayed:false,voiceIdle:voice.snapshot().phase==='idle'}))void voice.speak(answer.text);
+          return answer.text;
+        }
+      }finally{lock.current=false;}
+      if(!current())return null;
+    }
     // Private, device-local inventory never goes to the LLM. Only an
     // explicit user-authored command can propose an exact alarm edit.
     if(!pending){
@@ -457,32 +487,6 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       }
       // An unrelated turn must not retain a selection or pending mutation.
       recentAlarm.current=null;setAlarmNotice('');
-    }
-    if(!pending){
-      const generation=voiceGeneration.current,origin=preferenceOrigin();
-      const current=()=>focused.current&&isCurrentOwner()&&routeScope.current===id&&AppState.currentState==='active'&&preferenceOrigin()===origin&&generation===voiceGeneration.current;
-      lock.current=true;
-      try{
-        const answer=await localReads.current.answer(messageDraft,{
-          current,now:Date.now,read:async kind=>{
-            if(kind==='alarm'){
-              const status=await eventAlarm.status(owner);
-              return {available:status.supported,partial:status.items.length>=32,
-                rows:status.items.filter(a=>a.scheduled!==false&&!a.ringing).map(a=>({id:a.id,at:a.at,label:a.label??'Device alarm'})),
-                ...(!status.exact||!status.notifications?{notice:'Android alarm or notification permission is unavailable; delivery is not guaranteed.'}:{})};
-            }
-            const history=await api.backgroundHistory();
-            return {available:true,partial:history.items.length>=50,rows:history.items.filter(j=>j.kind==='reminder'&&(j.status==='queued'||j.status==='running')).map(j=>({id:j.id,at:Date.parse(j.scheduledAt),label:'Buddy reminder'}))};
-          }
-        });
-        if(answer.handled){
-          if(!current()||!answer.text)return null;
-          setAlarmNotice(answer.text);setDraft('');setError('');
-          if(spoken&&!spoken.conversation&&mayReadVoiceReply({authorizedGeneration:spoken.generation,currentGeneration:voiceGeneration.current,focused:focused.current,foreground:AppState.currentState==='active',completed:true,replayed:false,voiceIdle:voice.snapshot().phase==='idle'}))void voice.speak(answer.text);
-          return answer.text;
-        }
-      }finally{lock.current=false;}
-      if(!current())return null;
     }
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.

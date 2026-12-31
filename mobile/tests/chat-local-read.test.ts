@@ -23,6 +23,8 @@ describe('ordinary private local context',()=>{
   f.read.mockResolvedValueOnce({available:true,partial:false,rows:[{...rows[1],at:9999}]});
   expect((await f.send('Read second alarm')).text).toContain('changed');
   expect((await f.send('Schedule it')).handled).toBe(true);
+  expect((await f.send('Cancel the second alarm')).handled).toBe(true);
+  expect((await f.send('Change it to 7 AM')).handled).toBe(true);
   f.session.clearSelection();
   expect((await f.send('The first one')).text).toContain('expired');
   expect((await f.send('Show my emails')).handled).toBe(false);
