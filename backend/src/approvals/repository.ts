@@ -67,8 +67,8 @@ export class ApprovalRepository {
       if (!run?.allowActions || run.status !== 'running' || run.leaseExpiresAt <= now) throw conflict();
       if(run.sessionId)await assertChatConsent(tx,userId,{sessionId:run.sessionId,actions:run.actionsGrant??undefined,memory:run.memoryGrant??undefined});
       if(source?.gmail||source?.calendar){
-        const [pref]=run.briefingReferenceHash?await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId)):[undefined];
-        if(run.briefingReferenceHash&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!source.revision&&!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar||source.revision&&source.revision!==pref.revision))throw conflict();
+        const [pref]=run.briefingReferenceHash||source.revision?await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId)):[undefined];
+        if((run.briefingReferenceHash||source.revision)&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!source.revision&&!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar||source.revision&&source.revision!==pref.revision))throw conflict();
         if(source.gmail){
           const [connection]=await tx.select({binding:googleConnections.bindingId}).from(googleConnections).where(eq(googleConnections.userId,userId));
           if(connection?.binding!==source.gmail)throw conflict();

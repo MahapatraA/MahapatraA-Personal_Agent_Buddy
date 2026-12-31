@@ -316,3 +316,18 @@ it('requires explicit recurring capability and exact single-use confirmation',as
   expect((await f.ask('Confirm alarm')).standaloneAlarm).toBeUndefined();
   expect((await f.ask('Cancel my morning alarm')).requiresUnlock).toBe(true);
 });
+
+it('keeps paraphrased locked proposals scoped and never imports a private selection into the public lease',async()=>{
+ const f=fixture(true,true,true);
+ expect((await f.ask('Pencil in a meeting called Design tomorrow at 10 AM')).reply).toContain('How long');
+ expect((await f.ask('for half an hour')).reply).toMatch(/remind/i);
+ expect((await f.ask('alert me 15 minutes before')).confirmationRequired).toBe(true);
+ expect(f.createVoice).not.toHaveBeenCalled();
+ expect((await f.ask('Put that interview on my calendar')).requiresUnlock).toBe(true);
+ expect((await f.ask('confirm event')).reply).toContain('No active');
+ expect(f.createVoice).not.toHaveBeenCalled();
+ expect(f.generate).not.toHaveBeenCalled();
+ expect(f.webAnswer).not.toHaveBeenCalled();
+ const denied=fixture(false,false,false);
+ expect((await denied.ask('Nudge me to stretch tomorrow at 8 AM')).requiresUnlock).toBe(true);
+});

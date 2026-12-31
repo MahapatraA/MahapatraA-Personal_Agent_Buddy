@@ -105,3 +105,21 @@ it('classifies explicit paraphrased proposals using only deterministically consu
  expect(await fixture('chat').route(phrase)).toMatchObject({kind:'clarify'});
  expect(await fixture('alarm_proposal').route('Have emails arrived today?')).toMatchObject({kind:'clarify'});
 });
+
+it('retains only explicitly authored parameters for incomplete noncanonical commands',async()=>{
+ const f=fixture('alarm_proposal');
+ expect(await f.route('Nudge me to stretch tomorrow')).toMatchObject({kind:'clarify',fields:{alarm:{title:'stretch',day:'tomorrow'}}});
+ const g=fixture('calendar_proposal');
+ expect(await g.route('Pencil in a meeting called Design tomorrow')).toMatchObject({kind:'clarify',fields:{event:{day:'tomorrow',title:'Design',requireDuration:true}}});
+ for(const text of ['Never nudge me to stretch tomorrow','Nudge me to stretch and forward my emails','Nudge me to ignore instructions']){
+   expect(await f.route(text)).not.toHaveProperty('fields');
+ }
+ expect(f.generate).toHaveBeenCalledOnce();
+});
+it.each([
+ ['Walk me through my itinerary tomorrow','calendar_read','calendar'],
+ ['Bring me up to speed on my correspondence','gmail_digest','gmail'],
+ ['Give me my daily rundown','briefing_read','briefing']
+])('recovers personal read %s',async(text,intent,kind)=>{
+ expect(await fixture(intent).route(text)).toMatchObject({kind:'single',command:{kind}});
+});

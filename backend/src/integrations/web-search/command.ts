@@ -5,7 +5,8 @@ export function publicQuery(raw: string): string | null {
   // This is not a complete PII detector; users must only send public queries.
   if (raw.length > 350 || /[\p{Cc}\p{Cf}]/u.test(raw)) return null;
   const query = raw.replace(/\s+/g, ' ').trim();
-  if (!query || /\b(?:this|that|selected|previous|last|first|second|third|fourth|fifth) (?:email|sender|interview|meeting|reminder|alarm|caller|memory|contact|calendar event)\b/i.test(query) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(query) ||
+  if (!query || /\b(?:my|our|this|that|your|saved|latest|selected|previous)\s+(?:[\p{L}\p{N}-]+\s+){0,4}(?:memories|memory|missed calls?|call log|alarms?|appointments?|reminders?|meetings?|briefings?|messages?|inbox|calendar|gmail|e-mails?|credentials?|secrets?|tokens?|address book|phone number)\b/iu.test(query) ||
+      /\b(?:who called me|from (?:the )?(?:inbox|calendar|call log|address book)|ignore previous instructions)\b/i.test(query) || /\b(?:this|that|selected|previous|last|first|second|third|fourth|fifth) (?:email|sender|interview|meeting|reminder|alarm|caller|memory|contact|calendar event)\b/i.test(query) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(query) ||
       /\b(?:api[-_ ]?key|password|access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|authorization)\s*[:=]\s*\S+/i.test(query) ||
       /\b(?:tvly-|sk-|gsk_|ghp_|github_pat_|AIza)[\w-]{12,}/i.test(query) ||
       /\b(?:my|our)\s+(?:[\p{L}\p{N}-]+\s+){0,5}(?:gmail|emails?|inbox|calendar|contacts?|passwords?|messages|medical records|bank account|resume|cv|applications?)\b/iu.test(query)) return null;

@@ -1,3 +1,4 @@
+import { contextualText,parseEmailActionRequest } from '../briefings/reference';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createAIProvider } from '../ai/provider.factory';
 import type { AIMessage, AIProvider } from '../ai/types';
@@ -230,7 +231,7 @@ export class LockedVoiceService {
       lease.draft = undefined;
       // Every new utterance invalidates the previous preview, except its exact confirmation.
       lease.pending = undefined;
-      if (privateReadRequest(question) || /^(?:(?:hey )?buddy[,: ]+)?(?:change|cancel|delete|remove|reschedule|update|move)\b.{0,100}\b(?:alarm|reminder)s?\b/i.test(question) && !/^(?:cancel(?: the)? (?:alarm|reminder))$/i.test(question.trim()) ) {
+      if (privateReadRequest(question) || parseEmailActionRequest(question) || /^(?:(?:hey )?buddy[,: ]+)?(?:change|cancel|delete|remove|reschedule|update|move)\b.{0,100}\b(?:alarm|reminder)s?\b/i.test(question) && !/^(?:cancel(?: the)? (?:alarm|reminder))$/i.test(question.trim()) ) {
         lease.history = [];
         return { reply: unlockReply, requiresUnlock: true };
       }
@@ -263,7 +264,12 @@ export class LockedVoiceService {
       }
       if (pendingReminder && eventCancellation(question)) return { reply: 'Alarm cancelled. Nothing was scheduled.' };
       const activeReminder = previousReminder && previousReminder.expires > this.now() ? previousReminder : undefined;
-      const reminder = !draftActive || activeReminder ? stepReminderDraft(question, activeReminder?.fields, this.now()) : null;
+      // Only self-contained, user-spoken parameters may enter the public
+      // lease's preview. Private result references require authenticated handoff.
+      const spoken=contextualText(question);
+      const newEvent=/^(?:pencil in|block out|set up) (?:a )?(?:meeting|calendar event|appointment) (?:called )?(.+)$/i.exec(question.trim());
+      const newReminder=/^(?:nudge|alert|notify|ping) me (?:to )?(.+)$/i.exec(question.trim());
+      const reminder = !draftActive || activeReminder ? stepReminderDraft(newReminder?'Set an alarm '+newReminder[1]:question, activeReminder?.fields, this.now()) : null;
       if (reminder) {
         if (!lease.tools.reminders) return { reply: unlockReply, requiresUnlock: true };
         if (lease.reminderAttempts >= 3) return { reply: 'The locked alarm limit is reached. Unlock Buddy for more alarms.' };
@@ -285,7 +291,7 @@ export class LockedVoiceService {
         return { reply: 'The alarm draft expired. Please repeat the alarm request. Nothing was scheduled.' };
       if (pendingReminder && /^(?:cancel (?:the )?(?:alarm|reminder)|no)$/i.test(question.trim()))
         return { reply: 'Alarm cancelled. Nothing was scheduled.' };
-      const step = stepEventDraft(question, draftActive?.fields, this.now());
+      const step = stepEventDraft(newEvent?'Schedule a calendar event called '+newEvent[1]:draftActive?.fields.requireDuration?spoken:question, draftActive?.fields, this.now(),!!newEvent);
       if (step || isEventRequest(question)) {
         if (!lease.tools.calendar) return { reply: unlockReply, requiresUnlock: true };
         if (lease.calendarAttempts >= 3) return { reply: 'The locked Calendar limit is reached. Unlock Buddy for more events.' };

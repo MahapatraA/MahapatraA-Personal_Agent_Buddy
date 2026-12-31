@@ -1,3 +1,6 @@
+import { savedFollowup,currentSnapshot } from '../briefings/saved-chat';
+import { emailSlot } from '../briefings/reference';
+import { proposalStep } from '../agents/semantic-intent';
 import { memoryFingerprint,recallMemory } from '../memory/repository';
 import {assertChatConsent,type ChatConsent} from '../services/chat-consent';
 import {createHash} from 'node:crypto';
@@ -106,6 +109,10 @@ export async function beginRun(db: Database, userId: string, id: string, request
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
       if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || (existing.requestIdentity ? existing.requestIdentity !== requestIdentity : !referenceHash || existing.briefingReferenceHash !== referenceHash || (useMemory || allowActions) && (!existing.sessionId || existing.sessionId!==consent?.sessionId || existing.actionsGrant!==(consent?.actions??null) || existing.memoryGrant!==(consent?.memory??null)))) throw conflict('Request ID already used with different input.');
       if (existing.status === 'running') throw conflict('This request is already in progress.');
+      if(existing.localCommand==='agent'||existing.localCommand==='briefing'){
+        const [prior]=await tx.select().from(agentToolContexts).where(eq(agentToolContexts.runId,existing.id));
+        if(prior?.context.kind==='saved-briefing'&&(prior.expiresAt<=now||!await currentSnapshot(tx,userId,prior.context)))throw conflict('Saved briefing changed. Repeat your query.');
+      }
       return { replayed: true, run: existing, message: items.find(m => m.role === 'assistant') ?? null };
     }
     await assertIdle(tx, id);
@@ -126,18 +133,30 @@ export async function beginRun(db: Database, userId: string, id: string, request
     // Resolve under the same owner/conversation lock as the sequence and replay
     // checks. Read only user-authored turns and server metadata, not assistant data.
     const context = contextual ? await tx.select({ content: messages.content,
-      localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
+      session:agentRuns.sessionId,localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
       createdAt: messages.createdAt, toolCalls: agentRuns.toolCalls, toolContext: agentToolContexts.context })
       .from(messages).innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
       .leftJoin(agentToolContexts, and(eq(agentToolContexts.runId, agentRuns.id), gt(agentToolContexts.expiresAt, now)))
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
+    const boundary=context.findIndex(turn=>turn.session!==(consent?.sessionId??null));
+    if(boundary>=0)context.splice(boundary);
     let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
     const latest=context.at(-1);
     const pending=latest?.status==='completed'&&latest.toolContext?.kind==='email-draft'?latest.toolContext:undefined;
     let previousDraft:import('../briefings/reference').EmailActionDraft|undefined;
     let invalidDraft=false;
-    const slotReply= /^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+|(?:actually |change it to |make it |at )(?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:actually |change it to |make it |at )(?:0?[1-9]|1[0-2]) ?(?:am|pm)|cancel|never mind|forget it)$/i.test(content.trim().replace(/[.!?]+$/,''));
+    const slotReply=emailSlot(content);
+    const previous=latest?.status==='completed'?latest.toolContext:null;
+    if(!briefingUnified&&!briefingActionOnly&&!briefingReference){
+      if(previous?.kind==='saved-briefing')
+        resolved=await savedFollowup(tx,userId,previous,content,now,deviceTimezone,allowActions?consent?.actions:undefined)??resolved;
+      if(previous?.kind==='proposal-fields'&&!/^(?:search|show|read|schedule|set |find|list|check|reset|clear)\b/i.test(content)){
+        const answer=proposalStep(content,previous.fields);
+        if(answer)resolved=allowActions&&consent?.sessionId===previous.sessionId&&consent.actions===previous.actionsGrant&&(deviceTimezone??'UTC')===previous.zone?
+          answer:{kind:'clarify',content:'Proposal expired or consent changed. Repeat the request. Nothing was scheduled.'};
+      }
+    }
     // An on-device selection/read is not necessarily a chat turn. Require the
     // client to echo its still-current exact reference on each slot reply.
     // Do not silently restore a draft from an older locally replaced selection.
@@ -260,7 +279,7 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     if (run.leaseExpiresAt <= now) {
       finish = { status: 'failed', errorCode: 'run_expired' };
     }
-    if(toolContext?.fresh&&!await freshAuthorized(tx,userId,toolContext)){
+    if(toolContext?.fresh&&!await freshAuthorized(tx,userId,toolContext)||toolContext?.kind==='saved-briefing'&&!await currentSnapshot(tx,userId,toolContext)){
       toolContext=undefined;
       if(finish.status==='completed')finish={status:'completed',content:'Source authorization changed during the query. Repeat it after authorizing the source.'};
     }
@@ -271,7 +290,7 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     }
     const [updated] = await tx.update(agentRuns).set({ ...metrics, ...(semanticMarker && (!run.localCommand || run.localCommand === 'agent') ? { localCommand: semanticMarker } : {}), status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
-    const resultContext=finish.status==='completed'&&toolContext&&(updated.localCommand===toolContext.kind||updated.localCommand==='agent'&&(toolContext.kind==='gmail'||toolContext.kind==='calendar-page')||toolContext.kind==='calendar-page'&&updated.localCommand==='calendar'||toolContext.kind==='email-draft'&&updated.localCommand==='agent')?toolContext:
+    const resultContext=finish.status==='completed'&&toolContext&&(toolContext.kind==='saved-briefing'&&['agent','briefing'].includes(updated.localCommand??'')||toolContext.kind==='proposal-fields'&&updated.localCommand==='agent'||updated.localCommand===toolContext.kind||updated.localCommand==='agent'&&(toolContext.kind==='gmail'||toolContext.kind==='calendar-page')||toolContext.kind==='calendar-page'&&updated.localCommand==='calendar'||toolContext.kind==='email-draft'&&updated.localCommand==='agent')?toolContext:
       freshQuery?{kind:'fresh-unavailable' as const,source:freshQuery==='email'?'gmail' as const:'calendar' as const}:undefined;
     if(resultContext)await tx.insert(agentToolContexts).values({runId,context:resultContext,expiresAt:new Date(+now+CONTEXT_TTL_MS)});
     if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })

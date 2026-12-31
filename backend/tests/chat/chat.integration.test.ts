@@ -13,7 +13,7 @@ import { ChatService } from '../../src/services/chat.service';
 import { WebSearchService } from '../../src/integrations/web-search/service';
 import { AIProviderError, type AIProvider } from '../../src/ai/types';
 import { closeDatabase, getDatabase } from '../../src/db/client';
-import { agentRuns, agentToolContexts, approvals, users, conversations,googleConnections,calendarConnections,briefingPreferences } from '../../src/db/schema';
+import { dailyBriefings, agentRuns, agentToolContexts, approvals, users, conversations,googleConnections,calendarConnections,briefingPreferences } from '../../src/db/schema';
 
 const ids: string[] = [];
 const final = { content: 'reply', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } };
@@ -36,6 +36,80 @@ const payload = (conversationId: string, message = 'Hello') => ({ conversationId
 describe('M5 chat and conversations', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
+
+  it('keeps a semantic alarm draft under one session and grant, applies a correction, and only proposes once',async()=>{
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue({content:'{"intent":"alarm_proposal"}',toolCalls:[]});
+    const {app}=mockApp(generate),a=await account(app),id=await conversation(app,a.auth),grant=randomUUID();
+    const send=(message:string,actions=grant,requestId=randomUUID())=>request(app).post('/api/chat').set('Authorization',a.auth)
+      .send({...payload(id,message),requestId,allowActions:true,consentGrants:{actions},deviceTimezone:'UTC'}).expect(200);
+    await send('Nudge me to stretch tomorrow');
+    expect((await send('Actually day after tomorrow')).body.message.content).toContain('stretch');
+    const key=randomUUID();
+    expect((await send('At 8 AM',grant,key)).body.message.content).toContain('No alarm was scheduled yet');
+    expect((await send('At 8 AM',grant,key)).body.replayed).toBe(true);
+    await send('Nudge me to relax tomorrow');
+    expect((await send('At 9 AM',randomUUID())).body.message.content).toContain('consent changed');
+    const pending=await getDatabase().select().from(approvals).where(eq(approvals.userId,a.userId));
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({status:'pending',payload:{deviceAlarm:{title:'stretch'},scheduledAt:new Date(Date.now()+172800000).toISOString().slice(0,10)+'T08:00:00.000Z'}});
+    expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses only user-authored public entities and constraints for the next provider query',async()=>{
+    const search=vi.fn().mockResolvedValue([{id:1,title:'Private-looking result',url:'https://example.org/phones',excerpt:'Pixel and iPhone specifications vary by model.'}]);
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue({content:'{"points":[]}',toolCalls:[]});
+    const factory=()=>({generate}),web=new WebSearchService(factory,{configuration:()=>({key:'synthetic'}),search});
+    const app=createApp(new ChatService(factory,new CommandRouter(),web)),a=await account(app),id=await conversation(app,a.auth);
+    const send=(text:string)=>request(app).post('/api/chat').set('Authorization',a.auth).send(payload(id,text)).expect(200);
+    await send('Search the web for compare Pixel and iPhone in India');
+    await send('Compare them on battery life');
+    await send('In France instead');
+    await send('Compare them on my saved memories');
+    expect(search.mock.calls.map(c=>c[0])).toEqual(['compare Pixel and iPhone in India','compare Pixel and iPhone in India on battery life','compare Pixel and iPhone on battery life In France']);
+  });
+
+  it('resolves saved briefing sources, pages, ambiguous names, corrected email proposals and revoked bindings through chat',async()=>{
+    const db=getDatabase(),bindingId=randomUUID(),connectionId=randomUUID(),revision=randomUUID(),grant=randomUUID();
+    const date=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const propose=vi.fn<(...args:unknown[])=>Promise<string>>().mockResolvedValue('proposal-id');
+    const router=new CommandRouter({gmail:{status:vi.fn(),currentBinding:async()=>bindingId},calendar:{status:vi.fn().mockResolvedValue({configured:true,connected:true,writeAccess:true}),list:vi.fn(),currentConnection:async()=>connectionId},approvals:{propose}});
+    const app=createApp(new ChatService(()=>({generate}),router)),a=await account(app),id=await conversation(app,a.auth);
+    const b=await account(app);
+    await db.insert(googleConnections).values({userId:a.userId,email:'secondary@example.test',refreshToken:'test-only',bindingId,connectedAt:new Date(Date.now()-60000)});
+    await db.insert(calendarConnections).values({userId:a.userId,refreshToken:'test-only',connectionId,writeAccess:true,connectedAt:new Date(Date.now()-60000)});
+    await db.insert(briefingPreferences).values({userId:a.userId,time:'08:00',timezone:'UTC',enabled:true,push:false,includeGmail:true,includeGmailDigest:true,includeCalendar:true,includeExtendedCalendar:true,includeReminders:true,revision});
+    const start=date+'T14:00:00.000Z',end=date+'T15:00:00.000Z';
+    const now=new Date();
+    await db.insert(dailyBriefings).values({userId:a.userId,localDate:now.toISOString().slice(0,10),slot:'08:00',generatedAt:now,sourceStatus:'available',emails:[],truncated:false,
+      gmailBindingId:bindingId,gmailDigest:{from:new Date(+now-3600000).toISOString(),to:now.toISOString(),scanned:2,complete:true,counts:{career:2,security:0,action:0,finance:0,updates:0,other:0},
+        highlights:['Acme','Atlas'].map(name=>({subject:name+' interview',category:'career',actionCue:true,excerpt:'Confidential invitation',actions:[{kind:'interview',evidence:'Interview',timing:'on '+date+' at 14:00 UTC'}]}))},
+      calendarStatus:'available',events:Array.from({length:11},(_,i)=>({id:'id'+i,title:'Meeting '+i,start,end,allDay:false})),reminderStatus:'available',reminders:[{id:'rem',at:start}]});
+    const send=(text:string,key=randomUUID())=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,text),requestId:key,allowActions:true,consentGrants:{actions:grant},deviceTimezone:'UTC'});
+    await request(app).post('/api/chat').set('Authorization',b.auth).send(payload(id,'Show my briefing')).expect(404);
+    expect((await send('Show my latest briefing')).body.message.content).toContain('Acme');
+    expect((await send('Read the first reminder')).body.message.content).toContain(start);
+    expect((await send('Show events')).body.message.content).toContain('next page');
+    expect((await send('Next page')).body.message.content).toContain('1. Meeting 10');
+    expect((await send('Read the first event')).body.message.content).toContain('Meeting 10');
+    expect((await send('Read the interview email')).body.message.content).toContain('No unique');
+    const readId=randomUUID();
+    expect((await send('The second one',readId)).body.message.content).toContain('Atlas');
+    expect((await send('Read it')).body.message.content).toContain('Atlas');
+    expect((await send('Could you put that interview on my calendar?')).body.message.content).toContain('How long');
+    expect((await send('Actually tomorrow at 10 AM UTC for half an hour')).body.message.content).toContain('How many minutes');
+    const key=randomUUID();
+    expect((await send('Alert me 15 minutes before',key)).body.message.content).toContain('Review the exact proposal');
+    expect((await send('Alert me 15 minutes before',key)).body.replayed).toBe(true);
+    expect(propose).toHaveBeenCalledOnce();
+    expect(propose.mock.calls[0][4]).toMatchObject({title:'Atlas interview',start:date+'T10:00:00.000Z',end:date+'T10:30:00.000Z',reminderMinutes:15});
+    expect(propose.mock.calls[0][6]).toMatchObject({gmail:bindingId,revision});
+    await send('Read my latest briefing');
+    await db.delete(googleConnections).where(eq(googleConnections.userId,a.userId));
+    expect((await send('Read the second email')).body.message.content).toContain('no longer authorized');
+    await send('The second one',readId).expect(409);
+    expect(generate).not.toHaveBeenCalled();
+  });
 
   it('binds ordinary request replay to timezone, preserves equivalent retry and rejects unknown legacy identity',async()=>{
     let release!:(value:typeof final)=>void;

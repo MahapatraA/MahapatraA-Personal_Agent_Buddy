@@ -184,3 +184,17 @@ it('reuses only a valid public query for a temporal follow-up',()=>{
  expect(planWithContext('When will it rain?',[publicTurn],now)).toMatchObject({kind:'single',command:{kind:'web',query:expect.stringContaining('weather in Kolkata today')}});
  expect(planWithContext('What about tomorrow?',[publicTurn,turn('Show my emails','gmail')],now)).not.toMatchObject({kind:'single',command:{kind:'web'}});
 });
+
+it('carries a bounded comparison over multiple public turns, replaces constraints and rejects private refinements',()=>{
+ const rows=[turn('Search the web for compare Pixel 9 and iPhone 16 in India under 80000','web',{toolCalls:1})];
+ const ask=(q:string)=>planWithContext(q,rows,now);
+ const refine=(q:string,query:string)=>{
+   expect(ask(q)).toMatchObject({kind:'single',command:{kind:'web',query}});
+   rows.push(turn(q,'web',{toolCalls:1}));
+ };
+ refine('Compare them on battery life','compare Pixel 9 and iPhone 16 in India under 80000 on battery life');
+ refine('Under 60000 instead','compare Pixel 9 and iPhone 16 in India on battery life Under 60000');
+ expect(ask('What about the third one?').kind).toBe('clarify');
+ expect(ask('Compare them on my saved memories').kind).toBe('clarify');
+ refine('What about the second one?','iPhone 16 in India on battery life Under 60000');
+});

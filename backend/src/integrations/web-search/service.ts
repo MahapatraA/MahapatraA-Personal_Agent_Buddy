@@ -50,7 +50,13 @@ function relevantExcerpts(query: string, sources: WebSource[]) {
 // selects just one. We do not claim that different quotes cover the same
 // event, nor that they are reconciled facts. A narrow comparable signature
 // detects direct numerical/negation variants; everything else is uncertainty.
-const signature=(value:string)=>value.toLowerCase().replace(/\b(?:not|never|no)\b/g,'').replace(/\d+(?:[.,]\d+)?/g,'#').replace(/[^\p{L}#]+/gu,' ').replace(/ +/g,' ').trim();
+const signature=(value:string)=>value.toLowerCase()
+  .replace(/\b(?:approved|rejected|denied)\b/g,'decision')
+  .replace(/\b(?:open|closed|shut)\b/g,'opening')
+  .replace(/\b(?:available|unavailable)\b/g,'availability')
+  .replace(/\b(?:supports|opposes)\b/g,'position')
+  .replace(/\b(?:confirmed|cancelled|canceled|postponed)\b/g,'confirmation')
+  .replace(/\b(?:not|never|no)\b/g,'').replace(/\d+(?:[.,]\d+)?/g,'#').replace(/[^\p{L}#]+/gu,' ').replace(/ +/g,' ').trim();
 function otherEvidence(query:string,sources:WebSource[],points:Point[]){
   const quoted=new Set(points.map(p=>p.evidence.toLowerCase()));
   const selected=points.map(p=>({text:p.evidence,terms:terms(p.evidence)}));
@@ -62,7 +68,9 @@ function otherEvidence(query:string,sources:WebSource[],points:Point[]){
 }
 const differing=(items:{text:string;id:number}[])=>items.some((a,i)=>items.slice(i+1).some(b=>a.id!==b.id&&a.text.toLowerCase()!==b.text.toLowerCase()&&signature(a.text)===signature(b.text)));
 function render(query: string, sources: WebSource[], retrieved: Date, points: Point[] | null): string {
-  const excerpts = points ? [] : relevantExcerpts(query, sources);
+  const ranked=points?[]:relevantExcerpts(query,sources);
+  const excerpts=ranked.filter(x=>x.score>0);
+  const unrelated=ranked.filter(x=>!x.score);
   const others=points?otherEvidence(query,sources,points):[];
   const chosen=points?.map(p=>({text:p.evidence,id:p.source}))??excerpts.map(x=>({text:x.text,id:x.source.id}));
   const compared=[...chosen,...others.map(x=>({text:x.text,id:x.source.id}))];
@@ -73,6 +81,7 @@ function render(query: string, sources: WebSource[], retrieved: Date, points: Po
   return [
     points ? 'Relevant statements from retrieved sources (quoted, not independently verified):' : 'I found these sources, but could not produce a supported summary. Here are relevant excerpts:',
     ...(lines.length?lines:['No complete, usable short evidence sentence was available.']),
+    ...(unrelated.length&&excerpts.length?['Other retrieved excerpts without a matching query term (not evidence for the answer):',...unrelated.map(x=>safeDisplay(x.text))]:[]),
     ...(others.length?['','Other relevant source statements (not reconciled):',...others.map(x=>'- “'+safeDisplay(x.text)+'” ['+x.source.id+']')]:[]),
     ...(different?['The quoted statements differ on a potentially comparable claim. I cannot establish which is correct from these excerpts.']:[]),
     '', 'Retrieved ' + retrieved.toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Results may be incomplete or outdated. Citation links and quoted evidence were checked against provider results; facts and page availability are not independently verified.',
@@ -129,6 +138,8 @@ export class WebSearchService {
           Number.isSafeInteger(response.usage.outputTokens) && response.usage.outputTokens >= 0) emit({ kind: 'usage', usage: response.usage });
         if (response.toolCalls.length) break;
         points = validatePoints(response.content, sources);
+        const wanted=terms(query);
+        if(points&&wanted.size&&points.some(p=>![...terms(p.text)].some(word=>wanted.has(word))))points=null;
         if (/^\s*\{\s*"points"\s*:\s*\[\s*\]\s*\}\s*$/.test(response.content)) break;
       }
     } catch { /* An unavailable model must not turn search excerpts into invented facts. */ }

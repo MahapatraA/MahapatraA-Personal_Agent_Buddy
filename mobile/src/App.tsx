@@ -1,3 +1,4 @@
+import { chatCalls } from './briefing-local';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
 import { DefaultTheme, NavigationContainer, createNavigationContainerRef, useFocusEffect } from '@react-navigation/native';
@@ -419,6 +420,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       try{
         const answer=await localReads.current.answer(messageDraft,{
           current,now:Date.now,read:async kind=>{
+            if(kind==='call')return chatCalls(owner,origin,current);
             if(kind==='alarm'){
               const status=await eventAlarm.status(owner);
               return {available:status.supported,partial:status.items.length>=32,

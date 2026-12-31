@@ -34,7 +34,7 @@ export async function getFreshContext(db:DatabaseExecutor,userId:string,conversa
     .innerJoin(messages,and(eq(messages.runId,agentRuns.id),eq(messages.role,'user')))
     .where(and(eq(agentRuns.id,runId),eq(conversations.id,conversationId),eq(conversations.userId,userId),
       eq(agentRuns.status,'completed'),isNotNull(agentRuns.briefingReferenceHash),gt(agentToolContexts.expiresAt,now)));
-  if(!row||row.context.kind==='fresh-unavailable'||row.context.kind==='email-draft'||row.context.kind==='calendar-page')return null;
+  if(!row||!row.context.fresh)return null;
   // A newer result for the same source supersedes the older list, even if
   // the newer page is empty. Use the exact conversation sequence: PostgreSQL
   // timestamp microseconds cannot be compared safely with JS Date milliseconds.

@@ -113,6 +113,12 @@ export class ChatService {
         }
       }
       const command = plan.kind === 'single' ? plan.command : null;
+      if(plan.kind==='clarify'&&plan.saved)toolContext=plan.saved;
+      if(plan.kind==='clarify'&&plan.fields){
+        if(input.allowActions&&input.consent?.actions)
+          toolContext={kind:'proposal-fields',fields:plan.fields,sessionId:input.consent.sessionId,actionsGrant:input.consent.actions,zone:input.deviceTimezone??'UTC'};
+        else plan={kind:'clarify',content:'Enable Actions and repeat the request. Nothing was scheduled.'};
+      }
       if(plan.kind==='clarify'&&plan.readContext&&!input.briefingUnified&&!input.briefingActionOnly)toolContext=plan.readContext;
       if(plan.kind==='clarify'&&plan.emailDraft&&plan.ordinaryEmail&&input.consent?.actions&&input.allowActions&&!input.briefingUnified&&!input.briefingActionOnly)
         toolContext={kind:'email-draft',draft:plan.emailDraft,ordinary:plan.ordinaryEmail,sessionId:input.consent.sessionId,actionsGrant:input.consent.actions,zone:plan.emailZone??input.deviceTimezone??'UTC'};

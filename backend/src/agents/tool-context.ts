@@ -75,7 +75,8 @@ export type EmailDraftContext={kind:'email-draft';draft:import('../briefings/ref
   {reference:import('../briefings/reference').BriefingReference;revision:string;ordinary?:never}|{ordinary:OrdinaryEmailCue;reference?:never;revision?:never});
 export type ReadHandle={id:string|null;words:string[]};
 export type CalendarPageContext={kind:'calendar-page';bindingId:string;refs:ReadHandle[];times?:{start:string;allDay:boolean}[];selected?:number;window:{from:string;to:string;label:string;page?:string;next?:string|null};fresh?:never};
-export type ToolResultContext=GmailResultContext|CalendarResultContext|CalendarPageContext|UnavailableQueryContext|EmailDraftContext;
+export type ProposalContext={kind:'proposal-fields';fields:import('./semantic-intent').ProposalFields;sessionId:string;actionsGrant:string;zone:string;fresh?:never};
+export type ToolResultContext=ProposalContext|import('../briefings/saved-chat').SavedChat|GmailResultContext|CalendarResultContext|CalendarPageContext|UnavailableQueryContext|EmailDraftContext;
 const nameWords=(value:string)=>[...new Set(value.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[])].filter(w=>w.length>1&&!['the','email','event','meeting','appointment'].includes(w)).slice(0,24);
 const hashWords=(binding:string,value:string)=>nameWords(value).map(w=>createHash('sha256').update(binding+':'+w).digest('hex'));
 export function readHandle(binding:string,id:string|null,name:string):ReadHandle{return {id,words:hashWords(binding,name)};}

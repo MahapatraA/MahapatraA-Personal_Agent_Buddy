@@ -106,7 +106,7 @@ type Dependencies = {
   jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
   monitoring: Pick<MonitoringRepository, 'settings'>;
   jobsEnabled: () => boolean;
-  briefings: Pick<BriefingRepository, 'list' | 'settings'> & Partial<Pick<BriefingRepository,'freshSettings'>>;
+  briefings: Pick<BriefingRepository, 'list' | 'settings'> & Partial<Pick<BriefingRepository,'freshSettings'|'sessionSnapshot'>>;
   digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
   connection: (userId: string) => Promise<string | null>;
@@ -365,9 +365,21 @@ export class CommandRouter {
               'Ranked by local role/location relevance. Listings were observed through configured boards; publication dates and continued availability are not verified. A new-to-history match may be an older posting. Open Discover jobs to save matches. No applications or notifications were sent.'].join('\n');
           }
           case 'briefing': {
-            const latest = command.fresh && run?.id ? await new BriefingService().fresh(userId,run.id) : (await briefings.list(userId))[0];
+            let latest = command.fresh && run?.id ? await new BriefingService().fresh(userId,run.id) : (await briefings.list(userId))[0];
             if (!latest) return 'No saved daily briefing yet. Open Daily briefing in Tools to configure or review scheduling.';
+            if(briefings.sessionSnapshot){
+              const key={day:latest.localDate,slot:latest.slot};
+              const row=await briefings.sessionSnapshot(userId,key);
+              if(!row||+row.snapshot.generatedAt!==+latest.generatedAt)return 'That briefing is no longer authorized. Request a fresh briefing.';
+              const {access,snapshot}=row;
+              run?.onContext?.({kind:'saved-briefing',...key,generated:+snapshot.generatedAt,revision:row.revision,gmail:access.gmail?row.binding??undefined:undefined,calendar:access.calendar?row.calendarBinding:undefined});
+              latest={...snapshot,
+                ...(!access.gmail?{sourceStatus:'unavailable' as const,gmailDigest:null,emails:[]}:{}),
+                ...(!access.calendar?{calendarStatus:'unavailable' as const,events:[],calendarTruncated:false}:{}),
+                ...(!access.reminders?{reminders:[]}:{}),...(!access.jobs?{jobsStatus:'unavailable' as const,jobs:[]}:{} )};
+            }
             return [
+              ...(latest.reminders??[]).map(r=>'Buddy reminder — '+r.at),
               (command.fresh ? 'Fresh briefing: ' : 'Latest saved briefing: ') + latest.localDate + (latest.slot && latest.slot !== 'legacy' ? ' at ' + latest.slot : '') + '.',
               latest.gmailDigest ? formatDigest(latest.gmailDigest) : 'Gmail status: ' + latest.sourceStatus + '.',
               ...(!latest.gmailDigest && latest.sourceStatus === 'available' ? [

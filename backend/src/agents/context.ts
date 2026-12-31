@@ -56,6 +56,40 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
     return query ? single({ kind: 'web', query }) : missing();
   }
   if(prior?.kind==='web'&&prior.query){
+    // Only prior public *user* text can supply entities, never a provider
+    // excerpt, a private tool result or an assistant-generated answer.
+    const compare=/^(?:compare |comparison of )?(.+?)(?= (?:in|under|below|on|for|with|by|over) |$)(.*)$/i.exec(prior.query);
+    const entities=compare?.[1].split(/,\s*(?:and )?| (?:vs\.?|versus|and) /i)??[];
+    const multiple=entities.length>=2&&entities.length<=5&&entities.every(e=>e.length<=70&&e.trim())&&new Set(entities.map(e=>e.toLowerCase())).size===entities.length;
+    const suffix=compare?.[2]??'';
+    const pick=/^(?:what about |how about |and |only |show |focus on |tell me more about )?(?:the )?(first|second|third|fourth|fifth|former|latter)(?: one| option| product)?(?: (?:for|on) (.+))?$/i.exec(text);
+    const aspect=/^(?:compare (?:them|those|both|these)(?: (?:for|on|by|in terms of))?|what about (?:their|the)|how (?:do|would) they compare (?:on|for)|which (?:of them )?(?:is|has)) (.+)$/i.exec(text);
+    const limit=/^(?:(?:and|now|only|what about|how about|instead|keep (?:it|them)) )?(under|below|over|in) (.{1,60}?)(?: instead)?$/i.exec(text);
+    const substitute=/^(?:replace|swap) (.{1,70}) (?:with|for) (.{1,70})$/i.exec(text);
+    if(pick||aspect||substitute||multiple&&limit){
+      if(!multiple||/\b(?:my|our|me|email|inbox|gmail|calendar|contact|private|memory|password|token|alarm|call|ignore|prompt|send|book|schedule|delete|remind)\b/i.test(text))return missing();
+      let refined=prior.query;
+      if(pick){
+        const which=pick[1].toLowerCase();
+        const idx=which==='former'||which==='latter'?(entities.length===2?Number(which==='latter'):-1):['first','second','third','fourth','fifth'].indexOf(which);
+        if(!entities[idx])return missing();
+        refined=entities[idx]+suffix+(pick[2]?' on '+pick[2]:'');
+      }else if(substitute){
+        const idx=entities.findIndex(e=>e.toLowerCase()===substitute[1].toLowerCase());
+        if(idx<0||entities.some(e=>e.toLowerCase()===substitute[2].toLowerCase()))return missing();
+        entities[idx]=substitute[2];
+        refined='compare '+entities.join(' vs ')+suffix;
+      }else if(aspect){
+        refined=prior.query.replace(/ on [^;]+$/i,'')+' on '+aspect[1];
+      }else if(limit){
+        const place=limit[1].toLowerCase()==='in';
+        const pattern=place?/ in .+?(?= (?:under|below|over|on|for|with|by) |$)/gi:/ (?:under|below|over) .+?(?= (?:in|on|for|with|by) |$)/gi;
+        if((suffix.match(pattern)??[]).length>1)return missing();
+        refined=prior.query.replace(pattern,'')+' '+limit[1]+' '+limit[2];
+      }
+      const query=publicQuery(refined);
+      return query?single({kind:'web',query}):missing();
+    }
     const time=/^(?:(?:what|how) about|and|now) (today|tomorrow|yesterday|this (?:week|month|year)|next (?:week|month|year)|last (?:week|month|year))$/i.exec(text);
     const location=/^(?:(?:what|how) about|and|now|instead) in ([\p{L} .'-]{2,70})$/iu.exec(text);
     if(time||location){

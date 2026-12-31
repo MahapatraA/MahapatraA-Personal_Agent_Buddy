@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { eventAlarm } from './event-alarm';
 import { missedCallDevice } from './native-telephony';
-import { emptyCalls, summarizeMissedCalls, type MissedCallSummary } from './missed-calls';
+import { missedCallPage, emptyCalls, summarizeMissedCalls, type MissedCallSummary } from './missed-calls';
 
 import type { LocalBriefingSources } from './briefing-local-types';
 const options = {keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
@@ -59,4 +59,20 @@ export async function collectLocalBriefing(owner:string,origin:string,includeRem
   };
   const [callSummary,alarmSummary]=await Promise.all([calls(),alarms()]);
   return {calls:callSummary,...alarmSummary};
+}
+
+// Unlocked local read. Never consume the scheduled briefing's seen IDs.
+export async function chatCalls(owner:string,origin:string,current:()=>boolean,now=Date.now()){
+  const denied={available:false,partial:false,rows:[]};
+  const allowed=async()=>current()&&await localCallsEnabled(owner,origin)&&await missedCallDevice.granted()&&current();
+  if(!await allowed())return denied;
+  const from=now-86400000;
+  const result=await missedCallDevice.read(from,now);
+  if(result.status!=='available'||!await allowed())return denied;
+  const page=missedCallPage.parse(result.page);
+  const {summary}=summarizeMissedCalls(page,new Set(),from,now);
+  const unknown=page.items.filter(item=>!item.number);
+  return {available:true,partial:summary.truncated,notice:'Missed calls in the last 24 hours.',
+    rows:summary.groups.map(g=>({id:g.number??'unknown:'+unknown.splice(unknown.findIndex(item=>item.at===g.lastAt),1)[0]?.id,
+      at:g.lastAt,label:g.name,number:g.number,count:g.count}))};
 }

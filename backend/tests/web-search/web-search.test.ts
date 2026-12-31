@@ -185,3 +185,19 @@ it('does not present a clipped incomplete source sentence as exact evidence',asy
  const f=fixture('not JSON');f.search.mockResolvedValue([incomplete]);
  expect(await f.service.answer(query)).toContain('No complete, usable short evidence sentence');
 });
+
+it('reports opposing decisions, with exact linked evidence and refuses unrelated voice answers',async()=>{
+ const a={...source,excerpt:'The Delhi proposal was approved yesterday.'};
+ const b={...source,id:2,url:'https://example.org/review',excerpt:'The Delhi proposal was rejected yesterday.'};
+ const f=fixture(JSON.stringify({points:[{text:a.excerpt,evidence:a.excerpt,source:1}]}));
+ f.search.mockResolvedValue([a,b]);
+ const answer=await f.service.answer('Delhi proposal');
+ for(const phrase of [a.excerpt,b.excerpt,a.url,b.url,'cannot establish which is correct'])expect(answer).toContain(phrase);
+ const unrelated=await f.service.answer('Cricket rankings',undefined,undefined,'voice');
+ expect(unrelated).not.toContain('Delhi');
+ for(const q of ['my saved memories','our device reminders','my missed calls','this phone number']){
+   expect(publicQuery(q)).toBeNull();
+   await f.service.answer(q);
+ }
+ expect(f.search).toHaveBeenCalledTimes(2);
+});

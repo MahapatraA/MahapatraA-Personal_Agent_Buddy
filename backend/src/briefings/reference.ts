@@ -1,3 +1,4 @@
+import {calendarDayPattern,resolveCalendarDay} from '../integrations/calendar/date-time';
 import { z } from 'zod';
 import { resolveWallTime } from '../integrations/calendar/event';
 import { resolveReminderTime } from '../agents/reminder-draft';
@@ -26,9 +27,27 @@ export function planBriefingReference(message:string,digest:GmailDigest,bindingI
 }
 // Only accept an entirely consumed user request. A contextual action is a
 // proposal, not authority to copy arbitrary text or execute an approval.
+export const contextualText=(raw:string)=>raw.trim().replace(/[.!?]+$/,'')
+  .replace(/^(?:please |(?:can|could|would) you (?:please )?)/i,'')
+  .replace(/^(?:put|pencil in|slot in) /i,'schedule ')
+  .replace(/\bhalf an hour\b/gi,'30 minutes').replace(/\b(?:one|an?) hour\b/gi,'1 hour')
+  .replace(/\b(?:ahead of|prior to) /i,'before ')
+  .replace(/\b(?:give me a heads up|alert me|notify me|ping me) /i,'remind me ')
+  .replace(/\b(?:change (?:the )?duration to|make it last) /i,'duration ')
+  .replace(/ (?:to|into|onto) my calendar/i,' on my calendar');
+const correctedTime=new RegExp(String.raw`^(?:(?:actually,?|change it to|make it|move it to|on) )?(?:(`+calendarDayPattern+String.raw`) )?(?:at )?((?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:0?[1-9]|1[0-2]) ?(?:am|pm))(?: (UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2}))?(?: for (\d{1,3}) (minutes?|mins?|hours?|hrs?))?(?:,? (?:and )?remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before)?$`,'i');
+const dayOnly=new RegExp('^(?:actually |on )?('+calendarDayPattern+')$','i');
+export function emailSlot(raw:string){
+  const q=contextualText(raw);
+  return correctedTime.test(q)||dayOnly.test(q)||
+    /^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? |make it )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|cancel|never mind|forget it)$/i.test(q);
+}
+const timedRequest=/^((?:schedule|add|create|book) (?:(?:that|this|the) (interview|assessment)|it|that|this one)(?: (?:in|on) my calendar)?) (.+)$/i;
 export function parseEmailActionRequest(message:string){
-  const q=message.trim().replace(/[.!?]+$/,'');
+  const q=contextualText(message);
   const relative=/^remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before (?:(?:that|this|the) (interview|assessment|meeting|event|appointment)|(it|that|this one))$/i.exec(q);
+  const timing=timedRequest.exec(q);
+  if(timing&&correctedTime.test(timing[3]))return {mode:'calendar' as const,kind:timing[2]?.toLowerCase(),correction:timing[3],minutes:undefined,duration:undefined};
   const calendar=/^(?:schedule|add|create|book) (?:(?:that|this|the) (interview|assessment)|(it|that|this one))(?: (?:in|on) my calendar)?(?: for (\d{1,3}) (minutes?|mins?|hours?|hrs?))?(?:(?:,? and|,? then|,)? remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before(?: (?:it|that|the event))?)?$/i.exec(q);
   const minutes=(n:string|undefined,unit:string|undefined)=>n===undefined?undefined:Number(n)*(/^h/i.test(unit??'')?60:1);
   if(relative)return {mode:'reminder' as const,kind:relative[3]?.toLowerCase(),minutes:minutes(relative[1],relative[2]),duration:undefined};
@@ -37,38 +56,49 @@ export function parseEmailActionRequest(message:string){
 }
 export function planEmailCue(message:string,cue:EventCue,bindingId:string,sourceTitle:string,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
   const title=cue.kind==='interview'?'Interview':'Assessment';
-  const q=message.trim().replace(/[.!?]+$/,'');
+  const q=contextualText(message);
   let draft:EmailActionDraft;
   if(previous){
     if(previous.cue.kind!==cue.kind||previous.cue.date!==cue.date||previous.cue.time!==cue.time||previous.cue.zone!==cue.zone||previous.cue.duration!==cue.duration)return clarify('The original evidence changed. Select the email again.');
     draft={...previous,cue};
     if(/^(?:cancel|never mind|stop|forget it)$/i.test(q))return clarify('Interview action draft cancelled.');
     const timezone=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2}))$/i.exec(q);
-    const duration=/^(?:for |duration(?: is)? )?(\d{1,3}) (minutes?|mins?|hours?|hrs?)(?: long| duration)?$/i.exec(q);
+    const duration=/^(?:for |make it |duration(?: is)? )?(\d{1,3}) (minutes?|mins?|hours?|hrs?)(?: long| duration)?$/i.exec(q);
     const offset=/^(?:remind me )?(\d{1,5}) (minutes?|mins?|hours?|hrs?) before$/i.exec(q);
     if(timezone){
       const candidate=timezone[1]??zone;
       draft.sourceZone=/^(?:UTC|GMT)$/i.test(candidate)?'UTC':candidate;
-      if(!cueInstant(draft.corrected??cue,draft.sourceZone))return collect(previous,'Specify the original time zone as UTC, an explicit offset, or an IANA zone such as Asia/Kolkata.');
+      if((draft.corrected??cue).date&&(draft.corrected??cue).time&&!cueInstant(draft.corrected??cue,draft.sourceZone))return collect(previous,'Specify the original time zone as UTC, an explicit offset, or an IANA zone such as Asia/Kolkata.');
     }else if(offset)draft.minutes=Number(offset[1])*(/^h/i.test(offset[2])?60:1);
-    else if(duration&&draft.mode==='calendar'&&draft.duration===undefined)draft.duration=Number(duration[1])*(/^h/i.test(duration[2])?60:1);
+    else if(duration&&draft.mode==='calendar'&&(draft.duration===undefined||/^(?:for |duration|make it )/i.test(q)))draft.duration=Number(duration[1])*(/^h/i.test(duration[2])?60:1);
 
     else{
-      const correction=/^(?:(?:actually|change it to|make it) )?(\d{4}-\d{2}-\d{2}) at ((?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:0?[1-9]|1[0-2]) ?(?:am|pm))$/i.exec(q);
-      // Keep the original provenance; explicit corrected local wall time is
-      // represented by a separate override, not a changed source assertion.
-      if(correction){draft.corrected={kind:cue.kind,date:correction[1],time:correction[2],zone};draft.sourceZone=zone;}
-      else {
-        const clock=/^(?:actually |change it to |make it |at )((?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:0?[1-9]|1[0-2]) ?(?:am|pm))$/i.exec(q);
-        const current=cueInstant(draft.corrected??cue,draft.sourceZone);
-        if(clock&&current){draft.corrected={kind:cue.kind,date:wall(current,zone).split(' at ')[0],time:clock[1],zone};draft.sourceZone=zone;}
-        else return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
+      const change=correctedTime.exec(q);
+      const dayMatch=dayOnly.exec(q);
+      if(!change&&!dayMatch)return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
+      const prior=draft.corrected??cue;
+      const source=change?.[3]??draft.sourceZone??prior.zone??zone;
+      const tz=/^(?:GMT|UTC)$/i.test(source)?'UTC':source;
+      const day=change?.[1]??dayMatch?.[1];
+      let date=prior.date;
+      if(day){
+        try{
+          const offset=/^([+-])(\d\d):?(\d\d)$/.exec(tz);
+          const clock=offset?new Date(+now+(offset[1]==='-'?-1:1)*(Number(offset[2])*60+Number(offset[3]))*60000):now;
+          date=resolveCalendarDay(day,clock,offset?'UTC':tz)??undefined;
+        }catch{return collect(previous,'Provide a valid time zone.');}
+        if(!date)return collect(previous,'Specify a valid date.');
       }
+      draft.corrected={kind:cue.kind,date,time:change?.[2]??prior.time,zone:tz};
+      draft.sourceZone=tz;
+      if(change?.[4]&&draft.mode==='calendar')draft.duration=Number(change[4])*(/^h/i.test(change[5])?60:1);
+      if(change?.[6])draft.minutes=Number(change[6])*(/^h/i.test(change[7])?60:1);
     }
   }else{
     const action=parseEmailActionRequest(q);
     if(!action||action.kind&&action.kind!==cue.kind)return clarify('Use a specific Calendar proposal or relative interview reminder request for this email.');
     draft={mode:action.mode,cue,duration:action.duration??cue.duration,minutes:action.minutes};
+    if(action.correction)return planEmailCue(action.correction,cue,bindingId,sourceTitle,zone,now,draft);
   }
   const selected=draft.corrected??cue;
   if(!selected.date||!selected.time)return collect(draft,'The saved email has no usable absolute date and time. Verify it and state YYYY-MM-DD at HH:MM in your device time zone.');
@@ -94,7 +124,7 @@ export function planEmailCue(message:string,cue:EventCue,bindingId:string,source
 /** Use only the timestamp of the exact saved timed Calendar event. No title
  * or description may become executable grammar. */
 export function planEventReference(message:string,event: {start:string;allDay:boolean;title?:string},zone:string,now:Date,binding?:string):RequestPlan{
-  const q=message.trim().toLowerCase().replace(/[.!?]+$/,'');
+  const q=contextualText(message).toLowerCase();
   const match=/^remind me (\d{1,5}) (minutes?|mins?|hours?|hrs?) before (?:(?:that|this|the) (?:meeting|event|appointment|interview)|it|that|this one)$/.exec(q);
   if(!match||event.allDay)return clarify('Choose a timed Calendar event and an explicit reminder offset.');
   const minutes=Number(match[1])*(/^h/i.test(match[2])?60:1),start=Date.parse(event.start),at=new Date(start-minutes*60000);

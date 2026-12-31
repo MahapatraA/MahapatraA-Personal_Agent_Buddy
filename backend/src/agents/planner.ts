@@ -10,7 +10,7 @@ export type RequestPlan =
   | { kind: 'chat' }
   | { kind: 'single'; command: Command; semanticProposal?: true }
   | { kind: 'batch'; commands: LocalCommand[] }
-  | { kind: 'clarify'; content: string; emailDraft?:import('../briefings/reference').EmailActionDraft; emailReference?:import('../briefings/reference').BriefingReference;emailZone?:string;emailRevision?:string;ordinaryEmail?:import('./tool-context').OrdinaryEmailCue;ordinaryEvent?:{bindingId:string;start:string;allDay:boolean;request:string};readContext?:import('./tool-context').GmailResultContext|import('./tool-context').CalendarPageContext };
+  | { kind: 'clarify'; content: string; fields?:import('./semantic-intent').ProposalFields; saved?:import('../briefings/saved-chat').SavedChat; emailDraft?:import('../briefings/reference').EmailActionDraft; emailReference?:import('../briefings/reference').BriefingReference;emailZone?:string;emailRevision?:string;ordinaryEmail?:import('./tool-context').OrdinaryEmailCue;ordinaryEvent?:{bindingId:string;start:string;allDay:boolean;request:string};readContext?:import('./tool-context').GmailResultContext|import('./tool-context').CalendarPageContext };
 
 const separate = 'Please make those requests separately. Buddy can combine up to three independent read-only tools, but public web searches, phone calls and action proposals must be requested separately. Nothing was run.';
 const prefix = /^(?:hey[ ,]+)?buddy[,: ]+/i;

@@ -40,3 +40,19 @@ describe('ordinary private local context',()=>{
   expect((await f.send('Read it')).text).toContain('Morning');
  });
 });
+
+it('keeps missed-call references local, disambiguates names and expires revoked and changed rows',async()=>{
+ const f=fixture();
+ const calls=Array.from({length:12},(_,i)=>({id:String(i),number:'+1234'+i,label:i<2?'Alex':'Caller '+i,at:900-i,count:2}));
+ f.read.mockResolvedValue({available:true,rows:calls,partial:false});
+ expect((await f.send('Who called me?')).text).toContain('2 missed');
+ expect(f.read).toHaveBeenCalledWith('call');
+ expect((await f.send('Read the Alex caller')).text).toContain('No unique');
+ expect((await f.send('Read second caller')).text).toContain('+12341');
+ expect((await f.send('Call that person back')).handled).toBe(true);
+ expect((await f.send('Next page')).text).toContain('1. Caller 10');
+ expect((await f.send('Read first call')).text).toContain('Caller 10');
+ f.read.mockResolvedValue({available:false,rows:[],partial:false});
+ expect((await f.send('Read it')).text).toContain('changed');
+ expect((await f.send('Read it')).text).toContain('expired');
+});

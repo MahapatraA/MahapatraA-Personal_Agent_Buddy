@@ -113,3 +113,16 @@ it('retains user-authored contextual action slots and restores pending flag in a
  f.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
  expect(await briefingFollowup(item,'Schedule that interview',false,f,true,false,ref)).toMatchObject({emailDraftPending:true});
 });
+
+it('preserves voice timing corrections and the exact email reference without copying the snapshot',async()=>{
+ const {contextualActionIntent,emailSlot}=await import('../src/briefing-followup');
+ const ref={kind:'email' as const,index:0,day:item.localDate,slot:'08:00'};
+ const f=fixture();
+ expect(contextualActionIntent('Could you put that interview on my calendar?')).toMatchObject({mode:'calendar',kind:'interview'});
+ const text='Actually tomorrow at 10 AM UTC for half an hour and alert me 15 minutes before';
+ expect(emailSlot(text)).toBe(true);
+ expect(emailSlot('read another email')).toBe(false);
+ await briefingFollowup(item,text,true,f,true,false,ref);
+ expect(f.chat).toHaveBeenCalledWith(expect.objectContaining({message:text,allowActions:true,briefingReference:ref}));
+ expect(JSON.stringify(f.chat.mock.calls)).not.toContain('Private subject');
+});
