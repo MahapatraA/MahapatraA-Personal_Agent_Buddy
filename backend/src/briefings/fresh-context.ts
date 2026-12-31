@@ -27,12 +27,12 @@ export async function freshAuthorized(db:DatabaseExecutor,userId:string,context:
   }
   return pref;
 }
-export async function getFreshContext(db:DatabaseExecutor,userId:string,conversationId:string,runId:string,now=new Date()){
+export async function getFreshContext(db:DatabaseExecutor,userId:string,conversationId:string,runId:string,now=new Date(),sessionId?:string){
   const [row]=await db.select({context:agentToolContexts.context,expiresAt:agentToolContexts.expiresAt,sequence:messages.sequence})
     .from(agentToolContexts).innerJoin(agentRuns,eq(agentRuns.id,agentToolContexts.runId))
     .innerJoin(conversations,eq(conversations.id,agentRuns.conversationId))
     .innerJoin(messages,and(eq(messages.runId,agentRuns.id),eq(messages.role,'user')))
-    .where(and(eq(agentRuns.id,runId),eq(conversations.id,conversationId),eq(conversations.userId,userId),
+    .where(and(eq(agentRuns.id,runId),sessionId?eq(agentRuns.sessionId,sessionId):undefined,eq(conversations.id,conversationId),eq(conversations.userId,userId),
       eq(agentRuns.status,'completed'),isNotNull(agentRuns.briefingReferenceHash),gt(agentToolContexts.expiresAt,now)));
   if(!row||!row.context.fresh)return null;
   // A newer result for the same source supersedes the older list, even if

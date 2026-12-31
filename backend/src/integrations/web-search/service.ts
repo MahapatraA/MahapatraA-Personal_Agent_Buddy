@@ -32,7 +32,8 @@ export function validatePoints(raw: string, sources: readonly WebSource[]): Poin
 // When the model cannot produce a valid answer, select a few relevant
 // verbatim excerpts rather than dumping every result's navigation/title text.
 const stopwords = new Set('a an and are as at be by can for from how in is it latest of on or search that the this to was were what when where which who will with today current live news updates score'.split(' '));
-const terms = (value: string) => new Set((value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(word => word.length > 1 && !stopwords.has(word)));
+const terms = (value: string) => new Set((value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(word => word.length > 1 && !stopwords.has(word))
+  .map(word=>word.replace(/^(launch|open|report|start|confirm|support|reject|postpone)(?:ed|es|s|ing)$/,'$1')));
 function relevantExcerpts(query: string, sources: WebSource[]) {
   const wanted = terms(query);
   const candidates = sources.flatMap(source => {

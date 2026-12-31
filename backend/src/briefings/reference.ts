@@ -10,7 +10,8 @@ export const freshActionReference=z.strictObject({queryRunId:z.uuid(),kind:z.enu
 export const briefingReferenceSchema=z.union([savedReferenceSchema,freshActionReference]);
 export type BriefingReference=z.infer<typeof briefingReferenceSchema>;
 const clarify=(content:string):RequestPlan=>({kind:'clarify',content:content+' Nothing was scheduled.'});
-export type EmailActionDraft={mode:'calendar'|'reminder';cue:EventCue;sourceZone?:string;duration?:number;minutes?:number;corrected?:EventCue};
+type TimingCue=EventCue|(Omit<EventCue,'kind'>&{kind:'reminder'});
+export type EmailActionDraft={mode:'calendar'|'reminder';cue:TimingCue;sourceZone?:string;duration?:number;minutes?:number;corrected?:TimingCue};
 const wall=(at:Date,zone:string)=>{
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(at).map(p=>[p.type,p.value]));
   return parts.year+'-'+parts.month+'-'+parts.day+' at '+parts.hour+':'+parts.minute;
@@ -54,8 +55,9 @@ export function parseEmailActionRequest(message:string){
   if(calendar)return {mode:'calendar' as const,kind:calendar[1]?.toLowerCase(),minutes:minutes(calendar[5],calendar[6]),duration:minutes(calendar[3],calendar[4])};
   return null;
 }
-export function planEmailCue(message:string,cue:EventCue,bindingId:string,sourceTitle:string,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
-  const title=cue.kind==='interview'?'Interview':'Assessment';
+export function planEmailCue(message:string,cue:TimingCue,bindingId:string|undefined,sourceTitle:string,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
+  if(!bindingId&&cue.kind!=='reminder')return clarify('Verify the email source before scheduling.');
+  const title=cue.kind==='reminder'?'Time block':cue.kind==='interview'?'Interview':'Assessment';
   const q=contextualText(message);
   let draft:EmailActionDraft;
   if(previous){
@@ -77,7 +79,7 @@ export function planEmailCue(message:string,cue:EventCue,bindingId:string,source
       const dayMatch=dayOnly.exec(q);
       if(!change&&!dayMatch)return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
       const prior=draft.corrected??cue;
-      const source=change?.[3]??draft.sourceZone??prior.zone??zone;
+      const source=change?.[3]??(dayMatch?draft.sourceZone??prior.zone:undefined)??zone;
       const tz=/^(?:GMT|UTC)$/i.test(source)?'UTC':source;
       const day=change?.[1]??dayMatch?.[1];
       let date=prior.date;
@@ -101,12 +103,12 @@ export function planEmailCue(message:string,cue:EventCue,bindingId:string,source
     if(action.correction)return planEmailCue(action.correction,cue,bindingId,sourceTitle,zone,now,draft);
   }
   const selected=draft.corrected??cue;
-  if(!selected.date||!selected.time)return collect(draft,'The saved email has no usable absolute date and time. Verify it and state YYYY-MM-DD at HH:MM in your device time zone.');
+  if(!selected.date||!selected.time)return collect(draft,selected.date?'Which exact time on '+selected.date+'? Include AM/PM or HH:MM.':selected.time?'Which date for '+selected.time+'?':'The saved email has no usable absolute date and time. Verify it and state YYYY-MM-DD at HH:MM in your device time zone.');
   const at=cueInstant(selected,draft.sourceZone);
   if(!at)return collect(draft,'The email mentions '+cue.date+' at '+cue.time+(cue.zone?' '+cue.zone:'')+'. Which original time zone? Say “use my time zone”, UTC, an explicit offset or an IANA zone.');
   if(+at<=+now)return collect(draft,'The selected email date/time is past. Verify the original email and supply a future date and time.');
   if(draft.mode==='calendar'&&(!draft.duration||draft.duration>480))
-    return collect({...draft,duration:undefined},'The email mentions '+wall(at,zone)+' in '+zone+'. How long should the event last? State minutes or hours.');
+    return collect({...draft,duration:undefined},(bindingId?'The email mentions ':'The selected reminder is at ')+wall(at,zone)+' in '+zone+'. How long should the event last? State minutes or hours.');
   if(draft.minutes===undefined||draft.minutes<0||draft.minutes>10080||draft.mode==='reminder'&&draft.minutes===0)
     return collect({...draft,minutes:undefined},'How many minutes before the event should I remind you? Reply for example “15 minutes before”.');
   const when=new Date(+at-draft.minutes*60000);

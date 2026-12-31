@@ -218,10 +218,10 @@ export async function beginRun(db: Database, userId: string, id: string, request
           window:{from:digest.from,to:digest.to,historical:true,aggregate:true,presentationLimit:10},events:[],next:{pageToken:null,skip:0,reviewedHashes}}}};
       }
     }else if(queryContinuation){
-      const context=briefingUnified?await getFreshContext(tx,userId,id,queryContinuation,now):null;
+      const context=briefingUnified?await getFreshContext(tx,userId,id,queryContinuation,now,consent?.sessionId):null;
       resolved=context?planFreshContinuation(content,context):{kind:'clarify',content:'That query has expired or is no longer authorized. Repeat it before requesting more results.'};
     }else if(briefingReference&&'queryRunId' in briefingReference){
-      const context=allowActions&&briefingUnified?await getFreshContext(tx,userId,id,briefingReference.queryRunId,now):null;
+      const context=allowActions&&briefingUnified?await getFreshContext(tx,userId,id,briefingReference.queryRunId,now,consent?.sessionId):null;
       resolved=context?planFreshReference(content,context,briefingReference,deviceTimezone??context.pref.timezone,now,previousDraft):
         {kind:'clarify',content:'This query result is unavailable, expired or no longer authorized. Repeat the query. Nothing was scheduled.'};
     }else if(briefingReference){

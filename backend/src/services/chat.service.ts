@@ -47,7 +47,7 @@ export class ChatService {
     const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation,input.consent,input.briefingGmailSnapshot);
     if (started.replayed) {
       if(input.briefingUnified&&!input.briefingReference&&(started.run.localCommand==='gmail'||started.run.localCommand==='calendar')){
-        const context=await getFreshContext(db,input.userId,input.conversationId,started.run.id);
+        const context=await getFreshContext(db,input.userId,input.conversationId,started.run.id,new Date(),input.consent?.sessionId);
         if(context)return {...started,freshQuery:context.context.kind==='gmail'?'email' as const:'event' as const};
         if(started.run.localCommand==='gmail'||input.queryContinuation||input.message.match(/^(?:show|list|check|read|what)/i))
           return {...started,freshQuery:started.run.localCommand==='gmail'?'email' as const:'event' as const,

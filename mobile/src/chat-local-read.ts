@@ -1,21 +1,23 @@
+import { LocalTiming,type TimingPort } from './local-timing';
 // Unlocked, explicit device/owner-scoped inventory. Rows and references stay
 // on the phone; they are never included in a chat or model request.
 export type LocalReadKind='alarm'|'reminder'|'call';
 export type LocalReadRow={id:string;label:string;at:number;count?:number;number?:string|null};
 export type LocalReadInventory={rows:LocalReadRow[];partial:boolean;available:boolean;notice?:string};
 type Snapshot={kind:LocalReadKind;until:number;rows:LocalReadRow[];selected?:number;offset:number};
-export type LocalReadPort={current:()=>boolean;read:(kind:LocalReadKind)=>Promise<LocalReadInventory>;now:()=>number};
+export type LocalReadPort={actions?:Omit<TimingPort,'valid'>;current:()=>boolean;read:(kind:LocalReadKind)=>Promise<LocalReadInventory>;now:()=>number};
 const normalize=(text:string)=>text.trim().replace(/^(?:hey[ ,]+)?buddy[,: ]+/i,'').replace(/^(?:(?:can|could|would) you(?: please)?|please) +/i,'').replace(/[.!?]+$/,'').toLowerCase();
 const ordinal=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
 const safe=(value:string)=>value.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,100);
 const detail=(row:LocalReadRow)=>safe(row.label)+(row.count?' ('+row.count+' missed'+(row.number&&row.number!==row.label?', '+row.number:'')+')':'')+' at '+new Date(row.at).toLocaleString();
 export class ChatLocalReads {
+  private timing=new LocalTiming();
   private snapshot:Snapshot|undefined;
   // An expired or interrupted device selection cannot fall back to an older
   // backend result. Retain the fence until a genuinely fresh user request.
   private fence=false;
-  clearSelection(){this.snapshot=undefined;}
-  async answer(raw:string,port:LocalReadPort):Promise<{handled:boolean;text?:string}>{
+  clearSelection(){this.timing.reset();this.snapshot=undefined;}
+  async answer(raw:string,port:LocalReadPort):Promise<{handled:boolean;text?:string;command?:string}>{
     const text=normalize(raw);
     if(text.length>350||/[\p{Cc}\p{Cf}]/u.test(text))return {handled:false};
     const calls=/^(?:who called me|(?:show|read|list|check|what are) (?:me )?(?:my )?missed calls)(?: (?:in |over )?the last 24 hours)?$/.test(text);
@@ -28,6 +30,17 @@ export class ChatLocalReads {
     const named=target&&/^the (.+) (alarm|reminder|call|caller)$/.exec(target);
     const contextual=!!(numbered||pronoun||named);
     const reply=(value:string)=>({handled:true,text:value});
+    const local=this.snapshot;
+    if(this.fence&&port.actions&&local&&local.kind!=='call'&&local.until>port.now()){
+      const row=local.rows[local.selected??(local.rows.length===1?0:-1)];
+      const proposal=await this.timing.prepare(raw,row?{...row,kind:local.kind}:undefined,{
+        ...port.actions,valid:async()=>{
+          const latest=await port.read(local.kind);
+          return !!row&&this.snapshot===local&&local.until>port.now()&&latest.available&&latest.rows.some(r=>same(row,r,local.kind,port.now()));
+        }
+      },port.now());
+      if(proposal)return port.current()?{handled:true,...proposal}:{handled:true};
+    }else this.timing.reset();
     if(!list&&!calls&&!contextual&&!page){
       const staleOtherSource=!!target&&/^the .+ (?:email|event|meeting|appointment|caller)$/.test(target)||/^(?:next page|more results|continue|(?:show|read|list) (?:more|the next) (?:emails?|events?|meetings?)|more (?:emails?|events?|meetings?)|(?:show|find|list|read) (?:all )?(?:unread )?emails? from (?:this|that|the same) sender)$/.test(text);
       if(this.fence&&(staleOtherSource||/\b(?:it|that|this one|the same one|first|second|third|previous)\b/i.test(text)&&/^(?:schedule|remind|change|cancel|read|show|tell|when|what|repeat|refresh|check|call|book|add|create)\b/i.test(text)))

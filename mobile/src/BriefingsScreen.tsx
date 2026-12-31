@@ -1,3 +1,6 @@
+import { LocalTiming } from './local-timing';
+import { reviewTiming } from './review-timing';
+import { eventAlarm } from './event-alarm';
 import React, { useCallback, useRef, useState } from 'react';
 import { Alert, AppState, Modal, Platform, StyleSheet, View } from 'react-native';
 import { Button, Switch, Text, TextInput, PageScroll as ScrollView, Notice, Busy } from './ui';
@@ -30,8 +33,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const querySources=useRef<QuerySources>({});
   const latestQuery=useRef<QueryKind|undefined>(undefined);
   const ordinalFocus=useRef<BriefingSelection['kind']|undefined>(undefined);
-  const resetQueries=()=>{pendingDraftReference.current=undefined;querySources.current={};latestQuery.current=undefined;ordinalFocus.current=undefined;};
-  const select=(choice:BriefingSelection)=>{pendingDraftReference.current=undefined;selected.current=choice;ordinalFocus.current=choice.kind;selectionHistory.current[choice.kind]=choice.index;};
+  const resetQueries=()=>{timing.current.reset();pendingDraftReference.current=undefined;querySources.current={};latestQuery.current=undefined;ordinalFocus.current=undefined;};
+  const select=(choice:BriefingSelection)=>{timing.current.reset();pendingDraftReference.current=undefined;selected.current=choice;ordinalFocus.current=choice.kind;selectionHistory.current[choice.kind]=choice.index;};
   const pendingTurn=useRef<{key:string;id:string;page?:{kind:QueryKind;text:string;runId:string};saved?:{text:string;snapshot:{day:string;slot:string}}}|undefined>(undefined);
   const collecting = useRef(false);
   const [waitingAlarm, setWaitingAlarm] = useState(false);
@@ -63,6 +66,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const sendRef = useRef<(text: string) => Promise<string | null>>(async () => null);
   const foreground = () => focused.current && ownerCheck.current() && AppState.currentState === 'active';
   const receipt=useRef<{item:Briefing;reply:string;indices:number[];stamp:number}|undefined>(undefined);
+  const timing=useRef(new LocalTiming());
   const pendingDraftReference=useRef<ChatInput['briefingReference']>(undefined);
   const recordPresentation=(item:Briefing,reply:string,indices:number[])=>{
     if(item.incrementalReview&&indices.length&&!(('email') in querySources.current))
@@ -243,8 +247,30 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       if(current()){stopVoice();setError('Briefing authorization could not be confirmed. Refresh before continuing.');}
       return null;
     }
+    const chosen=selected.current;
+    let timingCommand=false;
+    if(chosen?.kind==='alarm'||chosen?.kind==='reminder'){
+      const row=chosen.kind==='alarm'?item.local?.alarms[chosen.index]:item.reminders?.[chosen.index];
+      const command=await timing.current.prepare(text,row?{kind:chosen.kind,id:row.id,at:typeof row.at==='number'?row.at:Date.parse(row.at),label:'label' in row?row.label:'Buddy reminder'}:undefined,{
+        enabled:actionModeForTurn,version:actionVersion,review:reviewTiming,
+        current:()=>current()&&selected.current===chosen&&api.consentSettled('actions'),
+        valid:async source=>{
+          if(!(await api.briefingAccess(snapshotKey(item))).reminders)return false;
+          if(source.kind==='alarm'){
+            const status=await eventAlarm.status(owner);
+            return status.supported&&status.items.some(a=>a.scheduled!==false&&!a.ringing&&a.at===source.at&&a.id===source.id&&(a.label??'Calendar alarm')===source.label);
+          }
+          return (await api.backgroundHistory()).items.some(r=>r.id===source.id&&r.kind==='reminder'&&(r.status==='queued'||r.status==='running')&&Date.parse(r.scheduledAt)===source.at);
+        }
+      });
+      if(!current())return null;
+      if(command){
+        if('text' in command){setAnswer(command.text);setQuestion('');return command.text;}
+        timingCommand=true;text=command.command;
+      }
+    }else timing.current.reset();
     const originalText=text;
-    const queryKind=aiForTurn?queryIntent(text,ordinalFocus.current===latestQuery.current?latestQuery.current:undefined):undefined;
+    const queryKind=aiForTurn&&!timingCommand?queryIntent(text,ordinalFocus.current===latestQuery.current?latestQuery.current:undefined):undefined;
     const retryPage=pendingTurn.current?.page;
     const pageRunId=queryKind&&isQueryPage(text)?querySources.current[queryKind]??(retryPage?.kind===queryKind&&retryPage.text===text?retryPage.runId:undefined):undefined;
     const savedRetry=pendingTurn.current?.saved;
@@ -303,7 +329,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     // local target; generated command text is fixed grammar, not model prose.
     const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
     const slotReply=emailSlot(text);
-    if(aiForTurn&&!queryKind&&!slotReply&&!contextualActionIntent(text)&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
+    if(!timingCommand&&aiForTurn&&!queryKind&&!slotReply&&!contextualActionIntent(text)&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
       const email=querySources.current.email??undefined,event=querySources.current.event??undefined;
       const queryContext=aiId.current&&(email||event)?{conversationId:aiId.current,email,event}:undefined;
       const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current,queryContext);
@@ -384,7 +410,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     const recovering=pendingTurn.current?.key===retryKey;
     const requestId=recovering?pendingTurn.current!.id:Crypto.randomUUID();
     if(queryKind){invalidateQuery(queryKind,null);setTalking(applyQueryResult(item,queryKind,null));}
-    const reply = await briefingFollowup(item, text, aiForTurn, {
+    const reply = await briefingFollowup(item, text, aiForTurn&&!timingCommand, {
       current, conversationId: () => aiId.current,
       create: () => api.createConversation('Briefing follow-up'),
       remember: id => { aiId.current = id; }, chat: input => api.chat(input),

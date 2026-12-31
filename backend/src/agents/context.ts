@@ -10,6 +10,11 @@ import { recoverSemanticRead } from './semantic-intent';
 import { parseEmailActionRequest } from '../briefings/reference';
 import { freshnessCandidate, publicQuery } from '../integrations/web-search/command';
 
+export function publicFollowup(text:string,query:string){
+  const plan=resolve(text,{kind:'web',query});
+  return plan.kind==='single'&&plan.command.kind==='web'?plan.command:null;
+}
+
 export const CONTEXT_TURNS = 6;
 export const CONTEXT_TTL_MS = 30 * 60000;
 
@@ -80,7 +85,7 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
         entities[idx]=substitute[2];
         refined='compare '+entities.join(' vs ')+suffix;
       }else if(aspect){
-        refined=prior.query.replace(/ on [^;]+$/i,'')+' on '+aspect[1];
+        refined=prior.query.replace(/ on .+?(?= (?:in|under|below|over|with|for) |$)/i,'')+' on '+aspect[1];
       }else if(limit){
         const place=limit[1].toLowerCase()==='in';
         const pattern=place?/ in .+?(?= (?:under|below|over|on|for|with|by) |$)/gi:/ (?:under|below|over) .+?(?= (?:in|on|for|with|by) |$)/gi;
@@ -208,6 +213,8 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
   precedingLocal: boolean, now: number, result?: GmailResultContext, sourceBinding?: string, reminderDraft?: ReminderDraft, calendarPage?:CalendarPageContext): { plan: RequestPlan; draft?: EventDraft; sourceBinding?: string; reminderDraft?: ReminderDraft } {
   const text = normalized(message);
   if (message.length <= 350 && !/[\p{Cc}\p{Cf}]/u.test(message)) {
+    if(prior?.kind==='web'&&/^(?:the )?(?:first|second|third|fourth|fifth|former|latter)(?: one| option| product)?$/i.test(text))
+      return {plan:resolve(message,prior,precedingLocal)};
     const latest=result??calendarPage;
     const page=/^(?:next page|more results|continue|more events|more meetings|next page of events)$/i.test(text);
     if(page) {
@@ -254,7 +261,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
       // Keep the existing manual explicit-date draft for unzoned calendar
       // requests that already specify a reminder suffix. A source zone, when
       // present, must be honored (or explicitly clarified if ambiguous).
-      const manualLegacy=action.mode==='calendar'&&explicit&&action.minutes!==undefined&&action.duration===undefined&&cues.length===1&&!cues[0]!.zone;
+      const manualLegacy=action.mode==='calendar'&&/^(?:schedule|add|create|book) /i.test(text)&&explicit&&action.minutes!==undefined&&action.duration===undefined&&cues.length===1&&!cues[0]!.zone;
       if(!manualLegacy){
         if(result&&cues.length===1)return {plan:{kind:'clarify',content:'Checking the selected email timing.',ordinaryEmail:{bindingId:result.bindingId,cue:cues[0],request:text}}};
         return {plan:clarify(cues.length>1?'Several matching email cues were shown. Select a specific email first. Nothing was scheduled.':'Select an unambiguous interview, assessment or Calendar event in the latest result. Nothing was scheduled.')};

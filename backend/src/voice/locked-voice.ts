@@ -1,3 +1,4 @@
+import { publicFollowup } from '../agents/context';
 import { contextualText,parseEmailActionRequest } from '../briefings/reference';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createAIProvider } from '../ai/provider.factory';
@@ -33,6 +34,7 @@ export function validVoiceLease(options: VoiceLeaseOptions): boolean {
     : options.minutes === 15;
 }
 interface Lease {
+  publicSearch?:{query:string;until:number};
   privateTimer?: ReturnType<typeof setTimeout>; privateAuth?: PrivateVoiceAuthorization; privateContext: PrivateReadContext; privateTurns: number;
   owner: string; family: string; expires: number; turns: number; conversationTurns: number; maxTurns: number; resets: number; autoRearm: boolean; busy: boolean; history: AIMessage[]; tools: LockedTools; pending?: PendingVoiceEvent; draft?: { fields: EventDraft; expires: number }; pendingReminder?: { id: string; title: string; at: number; expires: number; recurrence?:RecurringRule }; reminderDraft?: { fields: ReminderDraft; expires: number }; reminderAttempts: number; calendarAttempts: number; webAttempts: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController;
 }
@@ -70,7 +72,7 @@ export class LockedVoiceService {
     lease.abort?.abort();
     lease.history = [];
     if (lease.privateTimer) clearTimeout(lease.privateTimer);
-    lease.privateAuth?.clear(); lease.privateContext = {};
+    lease.privateAuth?.clear(); lease.privateContext = {}; lease.publicSearch=undefined;
     lease.pending = undefined;
     lease.draft = undefined; lease.reminderDraft = undefined; lease.pendingReminder = undefined;
   }
@@ -122,7 +124,7 @@ export class LockedVoiceService {
       lease.draft = undefined;
       lease.reminderDraft = undefined; lease.pendingReminder = undefined;
       if (lease.privateTimer) clearTimeout(lease.privateTimer);
-      lease.privateAuth?.clear(); lease.privateContext = {}; lease.privateTurns = 0;
+      lease.privateAuth?.clear(); lease.privateContext = {}; lease.publicSearch=undefined; lease.privateTurns = 0;
       if (!resumePublicAfterCall) lease.conversationTurns = 0;
       lease.resets++;
     } finally { lease.busy = false; }
@@ -147,7 +149,7 @@ export class LockedVoiceService {
     lease.history = []; lease.pending = undefined; lease.draft = undefined;
     lease.reminderDraft = undefined; lease.pendingReminder = undefined;
     if (lease.privateTimer) clearTimeout(lease.privateTimer);
-    lease.privateContext = {}; lease.privateTurns = 0;
+    lease.privateContext = {}; lease.publicSearch=undefined; lease.privateTurns = 0;
   }
   privateChallenge(token: string) {
     return this.withPrivate(token, async (lease, auth) => {
@@ -161,7 +163,7 @@ export class LockedVoiceService {
       const result = auth.authorize(token, nonce, proof, this.now(), lease.expires);
       // Drop private data at the private deadline even if no further utterance arrives.
       lease.privateTimer = setTimeout(() => {
-        lease.privateContext = {};
+        lease.privateContext = {}; lease.publicSearch=undefined;
         lease.abort?.abort();
       }, result.expiresInSeconds * 1000);
       lease.privateTimer.unref();
@@ -172,16 +174,16 @@ export class LockedVoiceService {
     return this.withPrivate(token, async (lease, auth, check) => {
       const authorized = async () => {
         await check();
-        if (!auth.valid(privateToken, this.now())) { lease.privateContext = {}; throw unauthorized(); }
+        if (!auth.valid(privateToken, this.now())) { lease.privateContext = {}; lease.publicSearch=undefined; throw unauthorized(); }
       };
       await authorized();
-      if (lease.privateTurns >= PRIVATE_TURNS) { lease.privateContext = {}; throw unauthorized(); }
+      if (lease.privateTurns >= PRIVATE_TURNS) { lease.privateContext = {}; lease.publicSearch=undefined; throw unauthorized(); }
       lease.privateTurns++; lease.turns++; lease.conversationTurns++;
       const controller = new AbortController(); lease.abort = controller;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
       const result = await this.privateRead.answer(lease.owner, auth.scopes, lease.tools.timezone, lease.privateContext,
         question, new Date(this.now()), authorized, signal);
-      try { await authorized(); signal.throwIfAborted(); } catch (error) { lease.privateContext = {}; throw error; }
+      try { await authorized(); signal.throwIfAborted(); } catch (error) { lease.privateContext = {}; lease.publicSearch=undefined; throw error; }
       return result;
     });
   }
@@ -192,7 +194,7 @@ export class LockedVoiceService {
       if (!auth.alarmEdits || !auth.valid(privateToken, this.now()) || lease.privateTurns >= PRIVATE_TURNS)
         throw unauthorized();
       lease.privateTurns++; lease.turns++; lease.conversationTurns++;
-      lease.privateContext = {}; // Do not revive older read references after local edits.
+      lease.privateContext = {}; lease.publicSearch=undefined; // Do not revive older read references after local edits.
       await check();
       if (!auth.valid(privateToken, this.now())) throw unauthorized();
     });
@@ -223,6 +225,8 @@ export class LockedVoiceService {
       // Native-only interruptions (e.g. contact picker, denied private command
       // or recognition failure) can revoke context but never grant a tool.
       if (discardDraft) { lease.draft = undefined; lease.pending = undefined; lease.reminderDraft = undefined; lease.pendingReminder = undefined; }
+      const search=!discardDraft&&lease.publicSearch&&lease.publicSearch.until>this.now()?lease.publicSearch:undefined;
+      lease.publicSearch=undefined;
       const pendingReminder = lease.pendingReminder;
       const previousReminder = lease.reminderDraft;
       lease.pendingReminder = undefined; lease.reminderDraft = undefined;
@@ -316,7 +320,7 @@ export class LockedVoiceService {
         return { reply: 'The event draft expired. Please state the event again. Nothing was scheduled.' };
       if (orphanEventOffset(question)) return { reply: 'No active event draft. Please state the event name, date and time first. Nothing was scheduled.' };
       if (requiresUnlock(question)) return { reply: unlockReply, requiresUnlock: true };
-      let webCommand = classifyWebCommand(question);
+      let webCommand = classifyWebCommand(question)??(search?publicFollowup(question,search.query):null);
       if (!webCommand && !requiresUnlock(question) && freshnessCandidate(question)) {
         if (!lease.tools.web) return { reply: 'Locked web search is off. Enable it while unlocked or use ordinary chat.' };
         if (lease.webAttempts >= 12) return { reply: 'The locked web search limit is reached. Unlock Buddy for more searches.' };
@@ -334,6 +338,7 @@ export class LockedVoiceService {
         lease.webAttempts++;
         const reply = await this.web.answer(query, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]), undefined, 'voice');
         await check();
+        lease.publicSearch={query,until:Math.min(lease.expires,this.now()+120000)};
         return { reply: reply.slice(0, 700) };
       }
       const userMessage: AIMessage = { role: 'user', content: question };

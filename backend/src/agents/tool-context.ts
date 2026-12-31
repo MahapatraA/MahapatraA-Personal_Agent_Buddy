@@ -28,7 +28,7 @@ function cue(kind: EventCue['kind'], timing: string | undefined, evidence:string
 }
 // Resolve the exact source zone when stated, not the viewer's timezone. For
 // an unzoned/ambiguous cue the caller must explicitly confirm the source zone.
-export function cueInstant(cue:EventCue, confirmedZone?:string):Date|null {
+export function cueInstant(cue:Omit<EventCue,'kind'> & {kind:EventCue['kind']|'reminder'}, confirmedZone?:string):Date|null {
   if(!cue.date||!cue.time)return null;
   const day=Date.parse(cue.date+'T00:00:00Z');
   if(!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==cue.date)return null;

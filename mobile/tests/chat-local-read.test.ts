@@ -56,3 +56,23 @@ it('keeps missed-call references local, disambiguates names and expires revoked 
  expect((await f.send('Read it')).text).toContain('changed');
  expect((await f.send('Read it')).text).toContain('expired');
 });
+
+it('rechecks the selected device row after local review and sends only an approved action draft',async()=>{
+ const f=fixture(),at=Date.now()+86400000;
+ const inventory={available:true,partial:false,rows:[{id:'private',label:'Secret appointment',at}]};
+ f.read.mockResolvedValue(inventory);
+ const review=vi.fn().mockResolvedValue(true);
+ const send=(q:string,version=1)=>f.session.answer(q,{...f,now:Date.now,actions:{version,current:f.current,enabled:true,review}});
+ await send('List alarms');
+ expect((await send('Put it on my Calendar')).text).toContain('How long');
+ expect((await send('45 minutes')).text).toContain('offset');
+ const answer=await send('15 minutes before');
+ expect(answer.command).toContain('for 45 minutes remind me 15 minutes before');
+ expect(JSON.stringify([answer,review.mock.calls])).not.toMatch(/Secret|private/);
+ await send('Schedule it');
+ expect((await send('30 minutes',2)).command).toBeUndefined();
+ review.mockResolvedValueOnce(false);
+ expect((await send('Remind me 10 minutes before it')).text).toContain('Cancelled');
+ review.mockImplementationOnce(async()=>{f.read.mockResolvedValue({...inventory,rows:[]});return true;});
+ expect((await send('Remind me 10 minutes before it')).command).toBeUndefined();
+});

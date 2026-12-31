@@ -3,7 +3,7 @@ import { nextRecurringTime } from '../agents/recurring-alarm';
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, lte, ne } from 'drizzle-orm';
 import { getDatabase, type Database, type Transaction } from '../db/client';
-import { approvals, agentRuns, conversations, users, calendarConnections, googleConnections, briefingPreferences } from '../db/schema';
+import { backgroundJobs, approvals, agentRuns, conversations, users, calendarConnections, googleConnections, briefingPreferences } from '../db/schema';
 import { HttpError } from '../errors/http-error';
 import { createMemoryInTransaction } from '../memory/repository';
 import { createReminderInTransaction } from '../jobs/repository';
@@ -58,7 +58,7 @@ export class ApprovalRepository {
     if (!this.jobsEnabled() || !sources.length || action.sourceFingerprint !== sourceFingerprint(sources) ||
         action.sourceFingerprint !== sourceFingerprint(action.sources)) throw conflict();
   }
-  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date(), source?:{gmail?:string;calendar?:string;revision?:string}) {
+  async propose(userId: string, runId: string, callId: string, name: string, input: unknown, now = new Date(), source?:{gmail?:string;calendar?:string;reminder?:{id:string;at:string};revision?:string}) {
     const action = parseAction(name, input);
     validateSchedule(action, now, this.jobsEnabled);
     return this.database().transaction(async tx => {
@@ -66,9 +66,14 @@ export class ApprovalRepository {
       const run = await runFor(tx, userId, runId);
       if (!run?.allowActions || run.status !== 'running' || run.leaseExpiresAt <= now) throw conflict();
       if(run.sessionId)await assertChatConsent(tx,userId,{sessionId:run.sessionId,actions:run.actionsGrant??undefined,memory:run.memoryGrant??undefined});
-      if(source?.gmail||source?.calendar){
+      if(source?.gmail||source?.calendar||source?.reminder){
         const [pref]=run.briefingReferenceHash||source.revision?await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId)):[undefined];
         if((run.briefingReferenceHash||source.revision)&&(!pref?.enabled||source.gmail&&(!pref.includeGmail||!source.revision&&!pref.includeGmailDigest)||source.calendar&&!pref.includeCalendar||source.revision&&source.revision!==pref.revision))throw conflict();
+        if(source.reminder){
+          if(!pref?.includeReminders||!source.revision)throw conflict();
+          const [job]=await tx.select().from(backgroundJobs).where(and(eq(backgroundJobs.userId,userId),eq(backgroundJobs.id,source.reminder.id),eq(backgroundJobs.kind,'reminder'))).for('update');
+          if(!job||!['queued','running'].includes(job.status)||job.scheduledAt<=now||job.scheduledAt.toISOString()!==source.reminder.at)throw conflict();
+        }
         if(source.gmail){
           const [connection]=await tx.select({binding:googleConnections.bindingId}).from(googleConnections).where(eq(googleConnections.userId,userId));
           if(connection?.binding!==source.gmail)throw conflict();

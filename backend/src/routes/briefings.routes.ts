@@ -61,7 +61,7 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
       if(input.queryContext)for(const kind of ['email','event'] as const){
         const runId=input.queryContext[kind];
         if(!runId)continue;
-        const row=await getFreshContext(getDatabase(),owner,input.queryContext.conversationId,runId);
+        const row=await getFreshContext(getDatabase(),owner,input.queryContext.conversationId,runId,new Date(),req.user!.sessionId);
         const context=row?.context;
         const count=kind==='email'&&context?.kind==='gmail'?context.fresh?.digest.highlights.length:
           kind==='event'&&context?.kind==='calendar'?context.fresh.events.length:undefined;

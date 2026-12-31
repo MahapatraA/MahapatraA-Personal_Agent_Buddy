@@ -1,3 +1,4 @@
+import { reviewTiming } from './review-timing';
 import { chatCalls } from './briefing-local';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, StatusBar, StyleSheet, View } from 'react-native';
@@ -406,7 +407,8 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
   }, [id, conversation, navigation]);
 
   const send = async (spoken?: { text: string; generation: number; conversation?: boolean; actions?: boolean }): Promise<string | null> => {
-    const messageDraft = spoken?.text ?? draft;
+    let messageDraft = spoken?.text ?? draft;
+    let timingCommand=false;
     if (spoken && (!focused.current || AppState.currentState !== 'active' || spoken.generation !== voiceGeneration.current || pending)) return null;
     if (lock.current || (pending ? !pendingAuthorized() || !mayRetryWithPreferences(pending, prefs, prefsBusy) : prefsBusy && !spoken?.conversation) || !canSendMessage({ historyReady, busy, voiceBusy: voice.snapshot().phase !== 'idle', hasMore: next !== null, pending: !!pending, draft: messageDraft })) return null;
     if (wake.snapshot().phase !== 'off' || (!spoken?.conversation && conversation.snapshot().phase !== 'inactive')) return null;
@@ -418,7 +420,10 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
       const current=()=>focused.current&&isCurrentOwner()&&routeScope.current===id&&AppState.currentState==='active'&&preferenceOrigin()===origin&&generation===voiceGeneration.current;
       lock.current=true;
       try{
+        const version=api.consentVersion('actions');
+        const permitted=()=>current()&&api.consentSettled('actions')&&api.consentVersion('actions')===version&&(spoken?.conversation?!!spoken.actions:currentActions.current);
         const answer=await localReads.current.answer(messageDraft,{
+          actions:{enabled:spoken?.conversation?!!spoken.actions:allowActions,current:permitted,version,review:reviewTiming},
           current,now:Date.now,read:async kind=>{
             if(kind==='call')return chatCalls(owner,origin,current);
             if(kind==='alarm'){
@@ -433,17 +438,22 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
         });
         if(answer.handled){
           recentAlarm.current=null;recentContact.current=null;
+          if(answer.command){
+            if(!permitted())return null;
+            timingCommand=true;messageDraft=answer.command;
+          }else{
           if(!current()||!answer.text)return null;
           setAlarmNotice(answer.text);setDraft('');setError('');
           if(spoken&&!spoken.conversation&&mayReadVoiceReply({authorizedGeneration:spoken.generation,currentGeneration:voiceGeneration.current,focused:focused.current,foreground:AppState.currentState==='active',completed:true,replayed:false,voiceIdle:voice.snapshot().phase==='idle'}))void voice.speak(answer.text);
           return answer.text;
+          }
         }
       }finally{lock.current=false;}
       if(!current())return null;
     }
     // Private, device-local inventory never goes to the LLM. Only an
     // explicit user-authored command can propose an exact alarm edit.
-    if(!pending){
+    if(!pending&&!timingCommand){
       const context=recentAlarm.current && recentAlarm.current.until>performance.now()?recentAlarm.current:null;
       const mutation=parseAlarmMutation(messageDraft,context?.command);
       if(mutation){
@@ -492,7 +502,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
     }
     // Only a fresh user-authored draft can route to device contacts. Backend
     // replies, notifications, and retries can never trigger phone operations.
-    if (!pending) {
+    if (!pending&&!timingCommand) {
       const prior = recentContact.current;
       recentContact.current = null;
       const command = parseContactCommand(messageDraft, prior && prior.conversation === id && prior.until > performance.now() ? prior.name : undefined);
@@ -508,7 +518,7 @@ function Chat({ api,owner,isCurrentOwner, route, navigation, prefs, prefsBusy, p
     }
     lock.current = true; setBusy(true); setSending(true); setError(''); followEnd.current = true;
     let spokenReply: string | undefined;
-    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), useMemory: spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions, deviceTimezone: deviceTimezone() };
+    const input = pending ?? { conversationId: id, requestId: Crypto.randomUUID(), message: messageDraft.trim(), ...(timingCommand?{briefingActionOnly:true as const}:{}), useMemory: timingCommand||spoken?.conversation ? false : useMemory, allowActions: spoken?.conversation ? !!spoken.actions : allowActions, deviceTimezone: deviceTimezone() };
     if(!pending)pendingConsent.current={actions:api.consentVersion('actions'),memory:api.consentVersion('memory')};
     setPending(input); setPanel(null);
     try {
