@@ -13,6 +13,7 @@ function fixture(intent = 'gmail_digest') {
 }
 describe('F1 bounded semantic fallback', () => {
   it.each([
+    ['Which hiring teams have emailed me today?', 'gmail_digest', { kind:'gmail',scope:'today',includeSender:true,focus:'career' }],
     ['Have any emails landed today?', 'gmail_digest', { kind: 'gmail', scope: 'today' }],
     ['Has anything arrived in my unread mailbox?', 'gmail_digest', { kind: 'gmail', scope: 'unread' }],
     ['Am I free tomorrow?', 'calendar_read', { kind: 'calendar', window: 'tomorrow' }],

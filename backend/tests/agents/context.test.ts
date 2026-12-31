@@ -176,3 +176,9 @@ it('F5 keeps natural date/time followups bound to an active draft only', () => {
   expect(planWithContext('Half an hour before', completed, now).kind).toBe('clarify');
   expect(planWithContext('Remind me in 20 minutes', prior, now).kind).toBe('single');
 });
+
+it('reuses only a valid public query for a temporal follow-up',()=>{
+ const publicTurn=turn('Search the web for weather in Kolkata today','web',{toolCalls:1});
+ expect(planWithContext('What about tomorrow?',[publicTurn],now)).toMatchObject({kind:'single',command:{kind:'web',query:'weather in Kolkata tomorrow'}});
+ expect(planWithContext('What about tomorrow?',[publicTurn,turn('Show my emails','gmail')],now)).not.toMatchObject({kind:'single',command:{kind:'web'}});
+});

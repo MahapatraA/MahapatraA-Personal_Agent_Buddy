@@ -95,6 +95,26 @@ describe('M5 chat and conversations', () => {
     expect(await new MemoryRepository().list(a.userId)).toHaveLength(1); // Withdrawal is not deletion.
   });
 
+  it('does not return a delayed memory-derived response after deletion or recycle old memory text under the same grant',async()=>{
+    let release!:(value:typeof final)=>void;
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValueOnce({...final,content:'old-memory-sentinel'}).mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;})).mockResolvedValue(final);
+    const {app}=mockApp(generate),a=await account(app),id=await conversation(app,a.auth),grant=randomUUID();
+    const repository=new MemoryRepository();
+    const memory=await repository.create(a.userId,{title:'Tea preference',content:'private-tea-sentinel'});
+    const send=()=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,'Tea preference'),useMemory:true,consentGrants:{memory:grant}});
+    await send().expect(200);
+    const pending=send().then(r=>r);
+    try{
+      await vi.waitFor(()=>expect(generate).toHaveBeenCalledTimes(2),{timeout:5000});
+      await repository.remove(a.userId,memory.id);
+    }finally{release?.({...final,content:'private-tea-sentinel'});}
+    const cancelled=await pending;
+    expect(JSON.stringify(cancelled.body)).not.toContain('private-tea-sentinel');
+    expect(cancelled.body.run.status).toBe('cancelled');
+    await send().expect(200);
+    expect(JSON.stringify(generate.mock.calls.at(-1)?.[0].messages)).not.toMatch(/private-tea-sentinel|old-memory-sentinel/);
+  });
+
   it('records sanitized run/tool outcomes once across idempotent replays', async () => {
     const generate = vi.fn<AIProvider['generate']>()
       .mockResolvedValueOnce({ content: '', toolCalls: [{ id: 'call-private', name: 'current_time', arguments: '{}' }], usage: { inputTokens: 10, outputTokens: 1 } })
@@ -141,7 +161,7 @@ describe('M5 chat and conversations', () => {
     const search = vi.fn().mockResolvedValue([{ id: 1, title: 'Android docs', url: 'https://developer.android.com/about/versions', excerpt }]);
     const generate = vi.fn<AIProvider['generate']>()
       .mockResolvedValueOnce({ content: 'private previous reply', toolCalls: [] })
-      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Platform releases are documented.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: excerpt, source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
       .mockResolvedValueOnce(final);
     const factory = () => ({ generate });
     const web = new WebSearchService(factory, { configuration: () => ({ key: 'secret-key' }), search, now: () => new Date('2030-01-01T00:00:00Z') });
@@ -177,8 +197,8 @@ describe('M5 chat and conversations', () => {
     const generate = vi.fn<AIProvider['generate']>()
       .mockResolvedValueOnce({ content: 'Private previous reply', toolCalls: [] })
       .mockResolvedValueOnce({ content: '{"intent":"web"}', toolCalls: [], usage: { inputTokens: 12, outputTokens: 3 } })
-      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Release documentation provides the launch status.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
-      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: 'Release documentation provides the launch status.', source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: excerpt, source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
+      .mockResolvedValueOnce({ content: JSON.stringify({ points: [{ text: excerpt, source: 1, evidence: excerpt }] }), toolCalls: [], usage: { inputTokens: 9, outputTokens: 4 } })
       .mockResolvedValueOnce(final);
     const factory = () => ({ generate });
     const web = new WebSearchService(factory, { configuration: () => ({ key: 'secret-key' }), search });
@@ -506,7 +526,9 @@ describe('M5 chat and conversations', () => {
     expect(scanInbox.mock.calls[1][1]).toMatchObject({ cursor: { pageToken: 'PRIVATE_CURSOR', skip: 0 }, expectedBinding: bindingId, from: scanInbox.mock.calls[0][1].from, to: scanInbox.mock.calls[0][1].to });
     const draft = await send('Schedule that interview and remind me 15 minutes before');
     expect(draft.body.message.content).toContain('What date?');
-    const proposed = await send('2031-01-03 at 10 am', true);
+    const duration=await send('2031-01-03 at 10 am',true);
+    expect(duration.body.message.content).toContain('How long');
+    const proposed=await send('for 45 minutes',true);
     expect(proposed.body.message.content).toContain('Review the exact proposal in Approvals');
     expect(propose).toHaveBeenCalledExactlyOnceWith(a.userId, proposed.body.run.id, 'calendar-event', 'calendar_create',
       expect.objectContaining({ title: 'Interview', reminderMinutes: 15, connectionId }), undefined, {gmail:bindingId});
@@ -515,6 +537,62 @@ describe('M5 chat and conversations', () => {
     expect(chat.body.run.localCommand).toBeNull();
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('PRIVATE_CURSOR');
     expect(JSON.stringify(generate.mock.calls[0][0].messages)).not.toContain('Confidential interview invitation');
+  });
+
+  it('selects ordinary latest Gmail and Calendar results through exact bound reads without model input',async()=>{
+    const binding=randomUUID(),calendarBinding=randomUUID(),now=new Date('2031-01-02T10:00:00Z');
+    const mail={id:'m2',subject:'Acme interview',from:'recruiter@example.test',text:'Interview at 10 AM.',snippet:'Interview at 10 AM.',date:'',internalDate:+now-3600000,labelIds:['UNREAD']};
+    const read=vi.fn().mockResolvedValue(mail),currentBinding=vi.fn().mockResolvedValue(binding);
+    const scanInbox=vi.fn().mockResolvedValue({items:[{id:'m1',subject:'First announcement',snippet:'Update'},{id:'m2',subject:'Acme interview',snippet:'Interview'}],complete:true,bindingId:binding});
+    const list=vi.fn().mockResolvedValue({items:[{id:'e1',title:'Acme meeting',start:'2031-01-03T10:00:00Z',end:'2031-01-03T11:00:00Z',allDay:false},{id:'e2',title:'Acme review',start:'2031-01-03T12:00:00Z',end:'2031-01-03T13:00:00Z',allDay:false}],nextPageToken:null});
+    const generate=vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const router=new CommandRouter({gmail:{status:vi.fn().mockResolvedValue({configured:true,connected:true}),read,currentBinding},calendar:{status:vi.fn().mockResolvedValue({configured:true,connected:true}),list,currentConnection:vi.fn().mockResolvedValue(calendarBinding)},digest:new GmailDigestService({scanInbox}),now:()=>now});
+    const app=createApp(new ChatService(()=>({generate}),router)),a=await account(app),b=await account(app),id=await conversation(app,a.auth);
+    const send=(message:string)=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,message),deviceTimezone:'UTC'}).expect(200);
+    const inbox=await send('Summarise my recent emails');
+    expect(inbox.body.message.content).toContain('Acme interview');
+    // The local priority ranking may put career mail first; use the unique label.
+    expect((await send('Read the Acme interview email')).body.message.content).toContain('Interview at 10 AM');
+    expect(read).toHaveBeenCalledWith(a.userId,'m2',expect.any(AbortSignal),binding,true);
+    expect((await send('Tell me more about it')).body.message.content).toContain('Interview at 10 AM');
+    await request(app).post('/api/chat').set('Authorization',b.auth).send(payload(id,'Read it')).expect(404);
+    await send('Show my calendar');
+    expect((await send('Read the Acme event')).body.message.content).toContain('No unique');
+    expect((await send('Read the second one')).body.message.content).toContain('Acme review');
+    expect((await send('Read it')).body.message.content).toContain('Acme review');
+    expect((await send('Read the second email')).body.message.content).toContain('List the requested source first');
+    await send('Summarise my recent emails');
+    currentBinding.mockResolvedValue(randomUUID());
+    expect((await send('Read the Acme interview email')).body.message.content).toContain('no longer available or authorized');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('keeps briefing email timing slots bound to the exact authorized result and invalidates changed consent',async()=>{
+    const db=getDatabase(),bindingId=randomUUID(),connectionId=randomUUID(),revision=randomUUID(),grant=randomUUID();
+    const date=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const scanInbox=vi.fn().mockResolvedValue({items:[{id:'m',subject:'Acme interview',snippet:'Your interview is scheduled. It starts on '+date+' at 23:00 UTC.'}],complete:true,bindingId});
+    const propose=vi.fn<(...args:unknown[])=>Promise<string>>().mockResolvedValue('proposal-id'),generate=vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const router=new CommandRouter({gmail:{status:vi.fn().mockResolvedValue({configured:true,connected:true}),currentBinding:vi.fn().mockResolvedValue(bindingId)},calendar:{status:vi.fn().mockResolvedValue({configured:true,connected:true,writeAccess:true}),list:vi.fn()},digest:new GmailDigestService({scanInbox}),connection:async()=>connectionId,approvals:{propose}});
+    const app=createApp(new ChatService(()=>({generate}),router)),a=await account(app),id=await conversation(app,a.auth);
+    await db.insert(googleConnections).values({userId:a.userId,email:'secondary@example.test',refreshToken:'test-only',bindingId});
+    await db.insert(calendarConnections).values({userId:a.userId,refreshToken:'test-only',connectionId,writeAccess:true});
+    await db.insert(briefingPreferences).values({userId:a.userId,time:'08:00',timezone:'UTC',enabled:true,push:false,includeGmail:true,includeCalendar:true,revision});
+    const send=(message:string,extra:Record<string,unknown>={})=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,message),briefingUnified:true,allowActions:true,consentGrants:{actions:grant},deviceTimezone:'UTC',...extra}).expect(200);
+    const query=await send('Show my interview emails yesterday'),ref={queryRunId:query.body.run.id,kind:'email',index:0};
+    const draft=await send('Schedule that interview',{briefingReference:ref});
+    expect(draft.body.message.content).toContain('How long');
+    expect((await send('45 minutes')).body.message.content).toContain('How many minutes before');
+    const proposal=await send('15 minutes before');
+    expect(proposal.body.message.content).toContain('Review the exact proposal');
+    expect(propose).toHaveBeenCalledOnce();
+    expect(propose.mock.calls[0]?.[4]).toMatchObject({title:'Acme interview',reminderMinutes:15});
+    expect(propose.mock.calls[0]?.[6]).toMatchObject({gmail:bindingId,revision});
+    await send('Schedule that interview',{briefingReference:ref});
+    await db.update(briefingPreferences).set({revision:randomUUID()}).where(eq(briefingPreferences.userId,a.userId));
+    expect((await send('45 minutes')).body.message.content).toContain('permission changed');
+    expect(propose).toHaveBeenCalledOnce();
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it('binds fresh briefing queries, pages, private reads and exact actions to the owner and active result',async()=>{

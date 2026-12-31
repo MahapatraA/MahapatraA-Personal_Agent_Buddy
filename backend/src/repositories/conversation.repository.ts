@@ -1,7 +1,8 @@
+import { memoryFingerprint,recallMemory } from '../memory/repository';
 import {assertChatConsent,type ChatConsent} from '../services/chat-consent';
 import {createHash} from 'node:crypto';
 import {planBriefingReference,planEventReference,type BriefingReference} from '../briefings/reference';
-import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
 import { freshAuthorized,getFreshContext,planFreshReference,planFreshContinuation } from '../briefings/fresh-context';
 import type { ToolResultContext } from '../agents/tool-context';
@@ -116,9 +117,10 @@ export async function beginRun(db: Database, userId: string, id: string, request
     if (active.n >= MAX_ACTIVE_RUNS) throw new HttpError(429, 'Too many active chat runs.');
     const history = await tx.select({ message: messages }).from(messages).innerJoin(agentRuns, eq(messages.runId, agentRuns.id))
       .where(and(eq(messages.conversationId, id), eq(agentRuns.status, 'completed'), isNull(agentRuns.localCommand),
-        // Memory-influenced context is available only within a still-current
-        // grant. Ordinary non-memory history remains available across turns.
-        or(eq(agentRuns.useMemory,false),useMemory&&consent?.memory?and(eq(agentRuns.memoryGrant,consent.memory),eq(agentRuns.sessionId,consent.sessionId)):undefined),
+        // Memory-derived replies are retained for explicit user-visible history,
+        // never recycled as implicit model context; deletion or replacement of a
+        // memory cannot resurrect the former text under a still-current grant.
+        eq(agentRuns.useMemory,false),
         lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(12);
     // Resolve under the same owner/conversation lock as the sequence and replay
@@ -131,6 +133,21 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
     let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
+    const latest=context.at(-1);
+    const pending=latest?.status==='completed'&&latest.toolContext?.kind==='email-draft'?latest.toolContext:undefined;
+    let previousDraft:import('../briefings/reference').EmailActionDraft|undefined;
+    if(!briefingReference&&!queryContinuation&&!briefingGmailSnapshot&&pending&&(briefingUnified||briefingActionOnly)){
+      const currentZone=deviceTimezone??pending.zone;
+      const [currentPref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      if(allowActions&&consent?.sessionId===pending.sessionId&&consent?.actions===pending.actionsGrant&&currentZone===pending.zone&&currentPref?.revision===pending.revision&&
+        !/^(?:show|list|read|check|find|search|schedule|create|book|add|call|set|what|who|when|which)\b/i.test(content.trim())){
+        briefingReference=pending.reference;
+        previousDraft=pending.draft;
+      }else if(!allowActions||consent?.sessionId!==pending.sessionId||consent?.actions!==pending.actionsGrant||currentZone!==pending.zone||currentPref?.revision!==pending.revision){
+        resolved={kind:'clarify',content:'The selected email draft expired or permission changed. Select it again. Nothing was scheduled.'};
+      }
+    }
+
     if(briefingGmailSnapshot){
       // A fresh scoped rescan of the saved aggregate interval, skipping only
       // displayed IDs; no model input or raw provider token crosses the client.
@@ -150,7 +167,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
       resolved=context?planFreshContinuation(content,context):{kind:'clarify',content:'That query has expired or is no longer authorized. Repeat it before requesting more results.'};
     }else if(briefingReference&&'queryRunId' in briefingReference){
       const context=allowActions&&briefingUnified?await getFreshContext(tx,userId,id,briefingReference.queryRunId,now):null;
-      resolved=context?planFreshReference(content,context,briefingReference,deviceTimezone??context.pref.timezone,now):
+      resolved=context?planFreshReference(content,context,briefingReference,deviceTimezone??context.pref.timezone,now,previousDraft):
         {kind:'clarify',content:'This query result is unavailable, expired or no longer authorized. Repeat the query. Nothing was scheduled.'};
     }else if(briefingReference){
       const [snap]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,briefingReference.day),eq(dailyBriefings.slot,briefingReference.slot)));
@@ -166,8 +183,15 @@ export async function beginRun(db: Database, userId: string, id: string, request
           if(pref.includeCalendar&&(pref.includeExtendedCalendar||snap.events.length<=10)&&calendar&&calendar.connectedAt<=snap.generatedAt&&event&&snap.calendarStatus==='available')
             resolved=planEventReference(content,event,deviceTimezone??pref.timezone,now,calendar.connectionId);
         }else if(pref.includeGmail&&pref.includeGmailDigest&&snap.gmailDigest&&snap.gmailBindingId&&snap.gmailBindingId===connection?.bindingId)
-          resolved=planBriefingReference(content,snap.gmailDigest,snap.gmailBindingId,briefingReference.index,deviceTimezone??pref.timezone,now);
+          resolved=planBriefingReference(content,snap.gmailDigest,snap.gmailBindingId,briefingReference.index,deviceTimezone??pref.timezone,now,previousDraft);
       }
+    }
+    if(resolved?.kind==='clarify'&&resolved.emailDraft&&briefingReference){
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      if(pref)resolved={...resolved,emailReference:briefingReference,emailZone:deviceTimezone??pref.timezone,emailRevision:pref.revision};
+    } else if(resolved?.kind==='single'&&briefingReference&&!('queryRunId' in briefingReference)&&(resolved.command.kind==='calendar'||resolved.command.kind==='reminder')){
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      if(pref)resolved={...resolved,command:{...resolved.command,sourceRevision:pref.revision}};
     }
     const plan = resolved && briefingActionOnly ? restrictBriefingActionPlan(resolved) : resolved && briefingUnified ? restrictUnifiedBriefingPlan(resolved) : resolved;
     if (plan) localCommand = planMarker(plan);
@@ -182,7 +206,7 @@ export async function beginRun(db: Database, userId: string, id: string, request
 }
 export interface RunMetrics { providerCalls: number; toolCalls: number; inputTokens: number | null; outputTokens: number | null }
 export type FinishRun = { status: 'completed'; content: string } | { status: 'failed' | 'cancelled'; errorCode: string };
-export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: ToolResultContext, freshQuery?:'email'|'event') {
+export async function finishRun(db: Database, userId: string, id: string, runId: string, finish: FinishRun, metrics: RunMetrics, semanticMarker?: LocalCommandKind, toolContext?: ToolResultContext, freshQuery?:'email'|'event',memorySnapshot?:{query:string;fingerprint:string}) {
   return db.transaction(async tx => {
     await lockOwner(tx,userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -193,6 +217,9 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     if(run.sessionId){
       try{await assertChatConsent(tx,userId,{sessionId:run.sessionId,actions:run.actionsGrant??undefined,memory:run.memoryGrant??undefined});}
       catch{finish={status:'cancelled',errorCode:'consent_revoked'};toolContext=undefined;freshQuery=undefined;}
+    }
+    if(memorySnapshot&&finish.status==='completed'&&memoryFingerprint(await recallMemory(tx,userId,memorySnapshot.query))!==memorySnapshot.fingerprint){
+      finish={status:'cancelled',errorCode:'memory_changed'};toolContext=undefined;freshQuery=undefined;
     }
     if (run.leaseExpiresAt <= now) {
       finish = { status: 'failed', errorCode: 'run_expired' };
@@ -208,7 +235,7 @@ export async function finishRun(db: Database, userId: string, id: string, runId:
     }
     const [updated] = await tx.update(agentRuns).set({ ...metrics, ...(semanticMarker && (!run.localCommand || run.localCommand === 'agent') ? { localCommand: semanticMarker } : {}), status: finish.status, errorCode: finish.status === 'completed' ? null : finish.errorCode, finishedAt: now })
       .where(eq(agentRuns.id, runId)).returning();
-    const resultContext=finish.status==='completed'&&toolContext&&updated.localCommand===toolContext.kind?toolContext:
+    const resultContext=finish.status==='completed'&&toolContext&&(updated.localCommand===toolContext.kind||updated.localCommand==='agent'&&(toolContext.kind==='gmail'||toolContext.kind==='calendar-page')||toolContext.kind==='calendar-page'&&updated.localCommand==='calendar'||toolContext.kind==='email-draft'&&updated.localCommand==='agent')?toolContext:
       freshQuery?{kind:'fresh-unavailable' as const,source:freshQuery==='email'?'gmail' as const:'calendar' as const}:undefined;
     if(resultContext)await tx.insert(agentToolContexts).values({runId,context:resultContext,expiresAt:new Date(+now+CONTEXT_TTL_MS)});
     if (finish.status !== 'completed') await tx.update(approvals).set({ status: 'cancelled', payload: null, decidedAt: now, errorCode: 'run_not_completed' })

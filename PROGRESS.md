@@ -2,10 +2,10 @@
 
 Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCEPTANCE.md.
 
-- Last verified main: bf7203dcf1a0198b092884649f19765a79090204 (PR #99 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
-- F20 independent audit completed; P1 verified and merged; P2 in progress.
-- Current task: P2 Gmail intelligence and account restrictions; branch fix/p2-gmail-intelligence.
-- Next operation: verify P2 exact-head CI, fix failures and close remaining P2 gaps.
+- Last verified main: 09f5b03fb3ce3fa3656654701f5b47a03302e4ba (PR #100 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
+- F20 independent audit completed; P1 and P2 verified and merged; P3 in progress.
+- Current task: P3 semantic routing and conversational intelligence; branch fix/p3-conversational-intelligence.
+- Next operation: verify P3 exact-head CI and finish the exact outstanding P3 criteria below; do not start P4.
 - No physical tests or release actions performed.
 - Baseline: 98 total; 50 FULFILLED, 37 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED.
 - Current status changes: F3.3, F4.6, F7.4, F8.2, F10.2, F18.5 PARTIAL → FULFILLED; F13.5/F13.7 PARTIAL → DEVICE_VERIFICATION_REQUIRED (implementation and regression evidence; exact-head gate below). Owner-approved feasible deferrals: none. New feature requirements: none.
@@ -13,7 +13,7 @@ Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCE
 - Historical RELEASE_ACCEPTANCE.md evidence is preserved; P1 corrections are appended and independent audit statuses govern.
 
 ## Phase status
-P1: merged, all four exact-head workflows passed. P2: implementation in progress; P3–P9 pending.
+P1/P2: merged, all four exact-head workflows passed. P3: in progress. P4–P9 pending.
 
 ## Append after every task
 Date; owner instruction; verified base SHA; phase; exact criterion IDs; completed/incomplete items; source/test evidence; PR/head and CI links/results; six status counts (sum 98); explicit approved deviations or none; unresolved blockers; next task and resume point. Never overwrite historical baseline. Record interrupted work honestly. Generate next prompt only after receiving owner's next instruction.
@@ -76,3 +76,26 @@ R8 and Q1–Q4 audit evidence checked; original exact wording and baseline evide
 - PR: https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100 (open, unmerged). First head 1ee839d09980d6a2926e720ac8216fb88fb68036 passed Backend CI (52904262602), Mobile CI (52904262661), Deployment CI (52904262600); native workflow did not trigger because of path filter. Native relevant JS voice/briefing paths added on next revision.
 - F5.5/F5.7 outstanding follow-up paths implemented: exact selected/local response receipts, redaction disposition, snapshot-revision fence, authorized saved-window pagination through existing fresh context and P1 replay binding, rolling crowded-token discovery, truthful independent presentation coverage. New tests and evidence in RELEASE_ACCEPTANCE.md. P2 candidate counts 63/22/1/0/11/1=98; 23 remaining software/evidence gaps. No unapproved deferrals. F6.1 explicit owner-approved provider limitation recorded.
 - Next operation: verify all four workflows on latest PR head; correct any implementation failure. Record SHA and run links in PR verification comment. Only after P2 exit and owner merge/next instruction is P3 R6–R7 (F1–F4/F13) eligible. Do not merge or initiate P3.
+
+## P3 finite implementation checklist (2026-12-31)
+Verified main 09f5b03fb3ce3fa3656654701f5b47a03302e4ba, PR #100 merged; [exact-head verification](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100#issuecomment-8244943309) e15c21b03c5b30692b05ced7ba2f27beb69c0a36 confirms all four workflows. P2 closed. Owner authorized P3 only. Starting counts 63/22/1/0/11/1 = 98; 23 software/evidence gaps.
+Audit section 05 R6 maps F1.4/F9.10/F10.3 (privacy and costs, history vs consent lifetimes); R7 maps F1.2/F2.2/F4.4/F5.6/F7.1/F9.12 (routing, evidence and event assumptions); section 03 adds F4.3/F13.4. Q1 recruiter query, Q4 event defaults/UTC/split clauses, Q5 ordinal selection (prior P1 fix) are regression gates. Preserve F5.6 and F9.10; overlapping full F7/F9 criteria remain open unless independently proved. R6 F10.3 remains explicit.
+- [ ] F1.2 semantic recovery: planner, semantic-intent, natural-intent, Gmail filter parser, ChatService. Q1 and paraphrases, exact deterministic scopes preserved, model classification constrained, injection/negation, no public search for private requests.
+- [ ] F1.4 bounded model inputs and usage: ChatService, orchestrator, provider adapters, history and Memory provenance, briefing classifiers/web/locked voice. Capture actual serialized inputs, aggregate budget across rounds, absent usage distinct from zero, preserve pending deterministic slots, consent withdrawal/deletion/snapshot boundaries. F10.3 overlap.
+- [ ] F2.2 public search provenance: web-search service/command, contextual public query only, independent evidence validation, unsupported claims/links and private input fixtures, offline/contradictory limitations.
+- [ ] F4.3 cross-source reference selection: context.ts, tool-context, repository, fresh-context, mobile briefing selection, private-read; ordinal, named ambiguity, latest source, pagination, stale scope and Q5 selection.
+- [ ] F4.4 contextual proposals: reference.ts, tool-context, event draft/context, mobile briefing canonical request; UTC/split cues, unspecified zone/duration/lead, preserve source binding, explicit approval/duplicate protection.
+- [ ] F13.4 private read: shared history windows, private-read and locked session scope, history/filter/page/reference, ambiguity, expiry/account switch, no broadened reads or writes.
+- [ ] Exact head backend/mobile/native/deployment verification; ledger reconciled; no automatic P4.
+
+## P3 implementation checkpoint (2026-12-31)
+
+- Local checks: backend 579 tests / 54 files, mobile 296 tests / 34 files, both TypeScript checks, backend build and Drizzle migration check passed. DB-backed connected tests require CI (no local PostgreSQL/Redis). CI verification comment must cite exact head; do not count pending results.
+- F1.2 remains PARTIAL: recruiter Q1 deterministic path retained and additional LLM-validated hiring-team variants supported; ordinary semantic action and noncanonical personal-source requests still have gaps.
+- F1.4 remains PARTIAL pending exact-head integration verification: byte/call budgets, compact history, all actual compatible-provider known/unknown token usage, deletion fence and old Memory-derived reply exclusion. Generic chat context is limited to recent turns; deterministic task slots have separate bounded context.
+- F2.2 remains PARTIAL: exact full-sentence extractive citations prevent unsupported paraphrases and cropped negations; bounded public time/location continuation implemented. Arbitrary semantic public references, explicit conflict comparison and context-based query refinement beyond supported shapes remain.
+- F4.3 remains PARTIAL: ordinary owner-bound Gmail/Calendar numbered/named/pronoun reads and bare next-page, ambiguity continuation, local reminder/alarm/call ordinal focus. Plain chat local device source retrieval and more general cross-source context transfer remain; private session isolation is intentional.
+- F4.4 remains PARTIAL: UTC/IANA/offset cues, split clause timing, fresh/saved briefing session+grant+revision-bound clarification for missing duration/timezone/lead, explicit local date/time correction and ordinary email-event duration collection. Ordinary chat relative-offset email actions and time-only corrections across every route remain unfinished; no unsupported default in the new contextual planner.
+- F13.4 candidate FULFILLED pending exact-head workflow verification: last calendar month/week/year, prior weekdays, Calendar this/next calendar week; sender/subject filters, current-page scoped references, pagination and revocation from P2/earlier preserved. Physical locked-screen authentication and microphone verification remain in their original device criteria.
+- No changes to baseline, scopes, dependencies, dialer or native authorization. No P4 started. No owner-approved new deferral. Until CI and identified P3 gaps are resolved, keep all six current statuses unchanged: 63/22/1/0/11/1 = 98, gaps 23.
+- Resume: inspect exact-head CI (backend integration tests particularly plain chat selection, memory deletion and pending briefing draft). Then close the remaining F1.2/F2.2/F4.3/F4.4 paths, verify F1.4/F13.4, update statuses only with complete evidence. Do not open a replacement PR or advance to P4.

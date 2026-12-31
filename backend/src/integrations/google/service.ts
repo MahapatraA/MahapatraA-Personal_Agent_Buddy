@@ -239,10 +239,10 @@ export class GoogleService {
     await this.assertBinding(userId, bindingId);
     return result;
   }
-  async read(userId: string, id: string, signal?: AbortSignal, expectedBinding?: string) {
+  async read(userId: string, id: string, signal?: AbortSignal, expectedBinding?: string, includeLabels=false) {
     const { client, token, bindingId } = await this.access(userId, signal, expectedBinding);
     await this.assertBinding(userId, bindingId);
-    const result = await client.read(token, id, signal);
+    const result = await client.read(token, id, signal,false,includeLabels);
     await this.assertBinding(userId, bindingId);
     return result;
   }

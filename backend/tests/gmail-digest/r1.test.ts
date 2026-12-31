@@ -81,7 +81,9 @@ describe('R1 historical, account-bound and cross-tool context', () => {
     const request = 'Schedule that interview and remind me 15 minutes before';
     const draft = planWithContext(request, [previous], now);
     expect(draft).toMatchObject({ kind: 'clarify', content: expect.stringContaining('What date?') });
-    const completed = planWithContext('Tomorrow at 10 am', [previous, turn(request, planMarker(draft))], now);
+    const dateDraft=turn('Tomorrow at 10 am','agent');
+    expect(planWithContext(dateDraft.content,[previous,turn(request,planMarker(draft))],now)).toMatchObject({kind:'clarify',content:expect.stringContaining('How long')});
+    const completed = planWithContext('for 45 minutes', [previous, turn(request, planMarker(draft)),dateDraft], now);
     expect(completed).toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('15 minutes before') } });
     if (completed.kind !== 'single' || completed.command.kind !== 'calendar') throw Error('Expected calendar');
     const propose = vi.fn().mockResolvedValue(undefined), currentBinding = vi.fn().mockResolvedValue(bindingId);
@@ -97,7 +99,7 @@ describe('R1 historical, account-bound and cross-tool context', () => {
     expect(propose).not.toHaveBeenCalled();
     expect(await router.execute(completed.command, 'owner', undefined, { ...run, allowActions: true })).toContain('Review the exact proposal');
     expect(propose).toHaveBeenCalledExactlyOnceWith('owner', 'run', 'calendar-event', 'calendar_create', expect.objectContaining({ title: 'Interview', start: '2031-01-03T04:30:00.000Z', reminderMinutes: 15 }), undefined, {gmail:bindingId});
-    expect(planWithContext('Schedule that interview using the email date and time in my timezone, remind me 15 minutes before', [previous], now))
+    expect(planWithContext('Schedule that interview using the email date and time in my timezone, for 45 minutes remind me 15 minutes before', [previous], now))
       .toMatchObject({ kind: 'single', command: { kind: 'calendar', sourceBinding: bindingId, eventRequest: expect.stringContaining('2031-01-03 at 10 am') } });
     expect(planWithContext(request, [], now).kind).toBe('clarify');
     expect(planWithContext(request, [turn(previous.content, 'gmail', { toolContext: makeResult(2) })], now)).toMatchObject({ kind: 'clarify', content: expect.stringContaining('Several') });

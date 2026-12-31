@@ -33,8 +33,8 @@ function candidate(message: string): Candidate | null {
   if (message.length > 350 || /[\p{Cc}\p{Cf}]/u.test(message)) return null;
   const text = commandText(message);
   const domains: Domain[] = [];
-  if (/\b(?:gmail|gmails|emails?|inbox|mailbox|mail)\b/i.test(text)) domains.push('gmail');
-  if (/\b(?:calendar|agenda|schedule|meetings?|appointments?|events?)\b|\bam i (?:free|busy)\b|\b(?:arrange|book|create|add)\b.*\b(?:interview|assessment|oa)\b/i.test(text)) domains.push('calendar');
+  if (/\b(?:gmail|gmails|emails?|emailed|inbox|mailbox|mail|mailed|messaged)\b/i.test(text)) domains.push('gmail');
+  if (/\b(?:calendar|agenda|schedule|meetings?|appointments?|events?|my diary)\b|\bam i (?:free|busy)\b|\b(?:arrange|book|create|add)\b.*\b(?:interview|assessment|oa)\b/i.test(text)) domains.push('calendar');
   if (/\bbriefing\b/i.test(text)) domains.push('briefing');
   if (/\b(?:push notifications?|notifications?)\b/i.test(text)) domains.push('notifications');
   // Reminder proposals already have a legacy approval-controlled agent path.
@@ -44,7 +44,7 @@ function candidate(message: string): Candidate | null {
   // Educational queries, hypothetical and quoted commands remain ordinary chat.
   if (/^(?:what (?:is|are) (?:an? |the )?(?:gmail|email|calendar|agenda|briefing|notifications?|reminders?)\b|how (?:do|does|can|to)\b|explain\b|define\b|tell me about\b|suppose\b|imagine\b)/i.test(text) ||
       /["`“”]|\b(?:do not|don't|never|should i|if i|hypothetical)\b/i.test(text)) return null;
-  if (!/^(?:what|which|when|where|how|are|is|am|any|anything|have|has|did|do|does|can|could|would|will|i\b|let me|give|tell|show|read|check|peek|look|list|pull|fetch|summari[sz]e|summeri[sz]e|recap|brief|catch|play|get|see|schedule|book|arrange|create|add|set|remind|send|delete|forward|cancel|enable|disable)\b/i.test(text)) return null;
+  if (!/^(?:what|which|who|when|where|how|are|is|am|any|anything|have|has|did|do|does|can|could|would|will|i\b|let me|give|tell|show|read|check|peek|look|list|pull|fetch|summari[sz]e|summeri[sz]e|recap|brief|catch|play|get|see|schedule|book|arrange|create|add|set|remind|send|delete|forward|cancel|enable|disable)\b/i.test(text)) return null;
   return { domain: domains[0], text };
 }
 
@@ -63,6 +63,13 @@ function validatedCommand(c: Candidate, intent: Intent): LocalCommand | null {
   const today = /\b(?:today|since midnight)\b/i.test(text), tomorrow = /\btomorrow\b/i.test(text);
   if (today && tomorrow) return null;
   if (intent === 'gmail_digest' && domain === 'gmail') {
+    // A typed, single-purpose sender question, not an unrestricted model
+    // generated mailbox filter. Explicit recruiter cues constrain the digest;
+    // message text supplies the period, never the classifier.
+    const senderQuestion=/^(?:who|which (?:recruiters?|hiring teams?)) (?:has |have )?(?:emailed|mailed|messaged) me(?: (today|since midnight))?$/i.exec(text);
+    if(senderQuestion)return {kind:'gmail',scope:senderQuestion[1]?'today':'recent',includeSender:true,...(/^which/i.test(text)?{focus:'career' as const}:{})};
+    const recruiter=/^(?:has|have|did) (?:any |a |the )?(?:recruiters?|hiring teams?) (?:emailed|email|mailed|mail|messaged|message) me(?: (today|since midnight))?$/i.exec(text);
+    if(recruiter)return {kind:'gmail',scope:recruiter[1]?'today':'recent',includeSender:true,focus:'career'};
     // The model cannot discard a date, count, sender, folder or topical filter.
     if (/\b(?:status|connected|configured|permission|permissions|access|already read|previously read|unopened|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty)\b/i.test(text) || tomorrow || unsupportedWindow(text.replace(/\bsince midnight\b/gi, '')) ||
         /\b(?:from|by|about|regarding|related to|containing|with|subject|sender|sent|spam|trash|drafts?|archive|starred|attachments?|recruiters?|interviews?|jobs?|bank|payment|invoice|important|urgent|action|actionable|reply|respond|response|confirm|deadlines?|assessment|offer|finance|financial|only|on|labeled|labelled|folder|another|other account|all time)\b/i.test(text.replace(/\b(?:from today|from the last 24 hours|from the past 24 hours|landed on my inbox)\b/gi, ''))) return null;

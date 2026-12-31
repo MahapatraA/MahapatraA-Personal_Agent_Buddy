@@ -300,7 +300,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     // references, one consented semantic classification selects only a typed
     // local target; generated command text is fixed grammar, not model prose.
     const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
-    if(aiForTurn&&!queryKind&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
+    const slotReply=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+)$/i.test(text.trim());
+    if(aiForTurn&&!queryKind&&!slotReply&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
       const email=querySources.current.email??undefined,event=querySources.current.event??undefined;
       const queryContext=aiId.current&&(email||event)?{conversationId:aiId.current,email,event}:undefined;
       const input=semanticContext(item,text.trim(),selected.current,selectionHistory.current,queryContext);

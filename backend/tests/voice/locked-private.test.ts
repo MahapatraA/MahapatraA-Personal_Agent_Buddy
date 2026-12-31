@@ -269,3 +269,19 @@ describe('private recurring-alarm authorization', () => {
     expect(f.generate).not.toHaveBeenCalled();
   });
 });
+
+it('retains explicit timezone-aware historical calendar weeks and private Gmail date filters',async()=>{
+ const f=fixture(['email','event']);const token=await f.authorize();
+ const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);
+ await answer('Show emails from recruiter@example.org last week');
+ expect(f.scan.mock.calls[0]?.[1]).toMatchObject({filters:{sender:'recruiter@example.org'},from:new Date('2026-12-20T18:30:00Z'),to:new Date('2026-12-27T18:30:00Z')});
+ await answer('List Calendar events last month');
+ expect(f.calendar.mock.calls[0]?.slice(1,3)).toEqual([new Date('2026-10-31T18:30:00Z'),new Date('2026-11-30T18:30:00Z')]);
+ await answer('List Calendar events next week');
+ expect(f.calendar.mock.calls[1]?.slice(1,3)).toEqual([new Date('2027-01-03T18:30:00Z'),new Date('2027-01-10T18:30:00Z')]);
+ await answer('List Calendar events last year');
+ expect(f.calendar.mock.calls[2]?.slice(1,3)).toEqual([new Date('2024-12-31T18:30:00Z'),new Date('2025-12-31T18:30:00Z')]);
+ await answer('Show emails last Monday');
+ expect(f.scan.mock.calls[1]?.[1]).toMatchObject({from:new Date('2026-12-27T18:30:00Z'),to:new Date('2026-12-28T18:30:00Z')});
+ expect(f.generate).not.toHaveBeenCalled();
+});

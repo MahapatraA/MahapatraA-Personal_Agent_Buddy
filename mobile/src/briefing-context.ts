@@ -77,7 +77,7 @@ export function missedCallsInRange(item:Briefing,question:string,now=Date.now())
     const records=c.records?.filter(r=>r.at>=from&&r.at<to)??[];
     return records.length?[{...c,records,count:records.length,newCount:records.filter(r=>r.isNew).length,lastAt:Math.max(...records.map(r=>r.at))}]:[];
   });
-  return 'Missed calls between '+new Date(from).toLocaleString()+' and '+new Date(to).toLocaleString()+': '+(groups.length?groups.map(callText).join('. '):'No matching calls returned')+'.'+(from<calls.window.from||to>calls.window.to||calls.truncated?' Coverage is partial.':'');
+  return 'Missed calls between '+new Date(from).toLocaleString()+' and '+new Date(to).toLocaleString()+': '+(groups.length?groups.map((g,i)=>(i+1)+'. '+callText(g)).join('. '):'No matching calls returned')+'.'+(from<calls.window.from||to>calls.window.to||calls.truncated?' Coverage is partial.':'');
 }
 export function localSourceNarration(item:Briefing){
   const out:string[]=[];
@@ -115,7 +115,7 @@ export const readSelection=(item:Briefing,choice:BriefingSelection):{text:string
     return a?{text:(choice.kind==='alarm'&&'label' in a?clean(String(a.label)):'Buddy reminder')+' at '+new Date(a.at).toLocaleString(),selection:choice}:{text:'No such pending item in this briefing.'};
   };
 
-export function contextualRead(item:Briefing,question:string,now=Date.now(),previous?:BriefingSelection):{text:string;selection?:BriefingSelection}|null{
+export function contextualRead(item:Briefing,question:string,now=Date.now(),previous?:BriefingSelection):{text:string;selection?:BriefingSelection;focus?:BriefingSelection['kind']}|null{
   const q=question.toLowerCase().trim().replace(/[?.!]+$/,'');
   if(/^(?:what (?:is|should i) (?:prioritize|do) first|what needs my attention|show (?:my )?priorities|what is urgent)$/.test(q)){
     const entries=priorityTimeline(item,now);
@@ -129,7 +129,7 @@ export function contextualRead(item:Briefing,question:string,now=Date.now(),prev
     const rows=kind==='alarm'?item.local?.alarms:item.reminders;
     if(!rows?.length)return {text:'No '+kind+' returned in this briefing; the source may be unavailable.'};
     const sorted=rows.map((a,index)=>({a,index})).filter(x=>new Date(x.a.at).getTime()>=now).sort((a,b)=>new Date(a.a.at).getTime()-new Date(b.a.at).getTime());
-    return sorted.length?(q.includes('next')?detail({kind,index:sorted[0]!.index}):{text:sorted.slice(0,10).map(x=>detail({kind,index:x.index}).text).join('. ') }):{text:'No future '+kind+' in this snapshot.'};
+    return sorted.length?(q.includes('next')?detail({kind,index:sorted[0]!.index}):{text:sorted.slice(0,10).sort((a,b)=>a.index-b.index).map(x=>(x.index+1)+'. '+detail({kind,index:x.index}).text).join('. '),focus:kind }):{text:'No future '+kind+' in this snapshot.'};
   }
   if(/^(?:are there any|show|tell me about|what are my) (?:schedule |calendar )?conflicts$/.test(q)){
     const pairs=conflictPairs(item),allDay=allDayOverlaps(item);return {text:[
@@ -150,7 +150,7 @@ export function contextualRead(item:Briefing,question:string,now=Date.now(),prev
     const calls=item.local?.calls;
     if(calls?.status!=='available')return {text:'Missed-call history was not available in this briefing.'};
     const groups=calls.groups;
-    return {text:(groups.length?groups.map(callText).join('. '):'No missed calls returned')+'. This covers the last 24 hours, not a detected sleep interval. To narrow it, say the clock range, for example between 2 AM and 8 AM.'+(calls.truncated?' History is partial.':''),...(groups.length===1?{selection:{kind:'call',index:0} as const}:{})};
+    return {text:(groups.length?groups.map((g,i)=>(i+1)+'. '+callText(g)).join('. '):'No missed calls returned')+'. This covers the last 24 hours, not a detected sleep interval. To narrow it, say the clock range, for example between 2 AM and 8 AM.'+(calls.truncated?' History is partial.':''),...(groups.length===1?{selection:{kind:'call',index:0} as const}:groups.length?{focus:'call' as const}:{})};
   }
   if(/^(?:what is|what's|when is|when's) my next (?:meeting|event|appointment)$/.test(q)){
     const event=upcomingEvents(item,now)[0];

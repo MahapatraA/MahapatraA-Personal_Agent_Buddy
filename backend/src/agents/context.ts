@@ -1,5 +1,5 @@
 import { stepReminderDraft, type ReminderDraft } from './reminder-draft';
-import type { GmailResultContext, ToolResultContext } from './tool-context';
+import { selectReadHandle, type CalendarPageContext, type GmailResultContext, type ToolResultContext } from './tool-context';
 import { planMarker, planRequest, type RequestPlan } from './planner';
 import type { LocalCommand } from './commands';
 import { parseJobFields, parseMonitorRequest } from '../monitoring/command';
@@ -31,8 +31,8 @@ const clarify = (content: string): RequestPlan => ({ kind: 'clarify', content })
 const missing = () => clarify('I need a specific recent request in this conversation. Say the tool and details again, for example “Find backend engineer jobs in Bengaluru” or “Show my calendar”. Nothing was run.');
 const safeRead = (command: Command): boolean =>
   command.kind !== 'reminder' && command.kind !== 'web' &&
-  !(command.kind === 'gmail' && command.continuation) &&
-  !(command.kind === 'calendar' && (command.eventRequest || command.draftTitle)) &&
+  !(command.kind === 'gmail' && (command.continuation||command.detail)) &&
+  !(command.kind === 'calendar' && (command.eventRequest || command.draftTitle||command.pageContext)) &&
   !(command.kind === 'jobs' && command.query === null && !command.monitorStatus);
 const normalized = commandText;
 
@@ -53,6 +53,19 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
   if (/^(?:search (?:the )?web again|repeat (?:the )?web search)$/i.test(text)) {
     const query = prior?.kind === 'web' && prior.query ? publicQuery(prior.query) : null;
     return query ? single({ kind: 'web', query }) : missing();
+  }
+  if(prior?.kind==='web'&&prior.query){
+    const time=/^(?:(?:what|how) about|and|now) (today|tomorrow|yesterday|this (?:week|month|year)|next (?:week|month|year)|last (?:week|month|year))$/i.exec(text);
+    const location=/^(?:(?:what|how) about|and|now|instead) in ([\p{L} .'-]{2,70})$/iu.exec(text);
+    if(time||location){
+      const base=prior.query;
+      // Do not combine two conflicting time or location constraints; ask for
+      // an explicit public query when replacing a location already present.
+      if(location&&/\b(?:in|for|at) [\p{L}]+/iu.test(base))return clarify('Which public topic and location should I search for? No search was sent.');
+      const stripped=time?base.replace(/\b(?:today|tomorrow|yesterday|this (?:week|month|year)|next (?:week|month|year)|last (?:week|month|year))\b/gi,'').replace(/ +/g,' ').trim():base;
+      const query=publicQuery(stripped+(time?' '+time[1]:' in '+location![1]));
+      return query?single({kind:'web',query}):missing();
+    }
   }
   // A fully scoped request such as "Find designer jobs in Pune" starts a new task.
   if (prior?.kind === 'jobs' && prior.query === null && !prior.monitor && !prior.monitorStatus) {
@@ -144,15 +157,35 @@ function resolve(message: string, prior: Command | null, precedingLocal = false)
 /** Resolve an incomplete explicit event before ordinary chat, but do not
  * consume unrelated new tools or mixed-action requests as draft fields. */
 function contextualStep(message: string, prior: Command | null, draft: EventDraft | undefined,
-  precedingLocal: boolean, now: number, result?: GmailResultContext, sourceBinding?: string, reminderDraft?: ReminderDraft): { plan: RequestPlan; draft?: EventDraft; sourceBinding?: string; reminderDraft?: ReminderDraft } {
+  precedingLocal: boolean, now: number, result?: GmailResultContext, sourceBinding?: string, reminderDraft?: ReminderDraft, calendarPage?:CalendarPageContext): { plan: RequestPlan; draft?: EventDraft; sourceBinding?: string; reminderDraft?: ReminderDraft } {
   const text = normalized(message);
   if (message.length <= 350 && !/[\p{Cc}\p{Cf}]/u.test(message)) {
+    const latest=result??calendarPage;
+    const page=/^(?:next page|more results|continue|more events|more meetings|next page of events)$/i.test(text);
+    if(page) {
+      if(result?.next&&!/events|meetings/i.test(text))return {plan:single({kind:'gmail',continuation:result})};
+      if(calendarPage?.window.next)return {plan:single({kind:'calendar',pageContext:calendarPage})};
+      return {plan:clarify('No authorized next page in the latest result. Repeat the query.')};
+    }
+    const detail=/^(?:(?:read|show|select|tell me (?:more )?about) (.+)|((?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|[1-9]|10)(?: one| email| event| meeting)?)|(?:tell me more|read again|when is it))$/i.exec(text);
+    if(detail){
+      const target=(detail[1]??detail[2]??'it').toLowerCase();
+      const explicitEmail=/\b(?:email|message)$/.test(target),explicitEvent=/\b(?:event|meeting|appointment)$/.test(target);
+      const reference=/^(?:(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|10|[1-9])(?: one| item| email| event| meeting| appointment)?|it|that|this|that one|this one|the same one|again)$/.test(target);
+      const named=/^the .+ (?:email|event|meeting|appointment)$/.test(target);
+      if(reference||named){
+        if(!latest||explicitEmail&&latest.kind!=='gmail'||explicitEvent&&latest.kind!=='calendar-page')return {plan:clarify('List the requested source first. No earlier result was reused.')};
+        const index=selectReadHandle(latest,target);
+        if(index===null)return {plan:{kind:'clarify',content:'No unique selectable result. Specify its number in the latest list or repeat the query.',readContext:{...latest,selected:undefined}}};
+        return {plan:latest.kind==='gmail'?single({kind:'gmail',detail:{context:latest,index}}):single({kind:'calendar',pageContext:latest,detailIndex:index})};
+      }
+    }
     if (/^(?:(?:show|read|summari[sz]e|summeri[sz]e|load) (?:me )?(?:the )?)?(?:more|next(?: batch of)?) (?:emails?|messages?|gmail results)$/i.test(text)) {
       return { plan: result?.next ? single({ kind: 'gmail', continuation: result }) :
         clarify('No resumable Gmail search in the latest result. Start a new inbox search. No email was accessed.') };
     }
     if (/^(?:show|find|list|read)(?: me)? (?:all )?(?:unread )?emails? from (?:this|that|the same) sender$/i.test(text)) {
-      const senders=result?.senders??[];
+      const senders=result?.selected!==undefined?[result.senders?.[result.selected]??null]:result?.senders??[];
       const unique=[...new Set(senders)];
       if(!result||unique.length!==1||!unique[0])return {plan:clarify('Specify the exact sender email address, or first show a result from only that sender. No email was accessed.')};
       return {plan:single({kind:'gmail',scope:/\bunread\b/i.test(text)?'unread':'recent',filters:{...result.window.filters,sender:unique[0]}, focus:result.focus, referenceWindow:result.window, expectedBinding:result.bindingId})};
@@ -160,7 +193,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     const alarmReference = /^(?:remind me (?:about|to check)|set (?:an? )?alarm for) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
     if (alarmReference) {
       const kind = alarmReference[2].toLowerCase() === 'interview' ? 'interview' : 'assessment';
-      const matches = result?.events.flatMap(event => event.filter(cue => cue.kind === kind)) ?? [];
+      const matches = (result?.selected!==undefined&&!alarmReference[1]?[result.events[result.selected]??[]]:result?.events??[]).flatMap(event => event.filter(cue => cue.kind === kind));
       const index = alarmReference[1] ? ['first','second','third','fourth','fifth'].indexOf(alarmReference[1].toLowerCase()) : 0;
       if (!result || index >= matches.length || (!alarmReference[1] && matches.length !== 1))
         return { plan: clarify('Show the relevant email in a fresh digest first, and identify the interview or assessment unambiguously. Nothing was scheduled.') };
@@ -173,7 +206,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     const reference = /^(?:schedule|add|create|book) (?:that|this|the (first|second|third|fourth|fifth)) (interview|assessment|oa)(?=$| )/i.exec(text);
     if (reference) {
       const kind = reference[2].toLowerCase() === 'interview' ? 'interview' : 'assessment';
-      const matches = result?.events.flatMap(event => event.filter(cue => cue.kind === kind)) ?? [];
+      const matches = (result?.selected!==undefined&&!reference[1]?[result.events[result.selected]??[]]:result?.events??[]).flatMap(event => event.filter(cue => cue.kind === kind));
       const index = reference[1] ? ['first', 'second', 'third', 'fourth', 'fifth'].indexOf(reference[1].toLowerCase()) : 0;
       if (!result || !matches.length || index >= matches.length || (!reference[1] && matches.length !== 1))
         return { plan: clarify(matches.length > 1 ? 'Several matching email cues were shown. Say which one, for example “Schedule the second interview”. Verify the original email. Nothing was scheduled.' :
@@ -189,7 +222,7 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
         details = ' ' + selected.date + ' at ' + selected.time + details.slice(useEmailTime[0].length).replace(/^,?\s+and /i, ' ').replace(/^,/, '');
       }
       const canonical = 'Schedule ' + (kind === 'interview' ? 'Interview' : 'Assessment') + details;
-      const step = stepEventDraft(canonical, undefined, now);
+      const step = stepEventDraft(canonical, undefined, now,true);
       const hint = selected.date && selected.time ? 'The displayed email mentions ' + selected.date + ' at ' + selected.time + ' (time zone not verified). ' : '';
       if (step?.kind === 'collect') return { plan: clarify(hint + 'Check the original email and confirm its date and time. ' + step.reply), draft: step.draft, sourceBinding: result.bindingId };
       if (step?.kind === 'ready') return { plan: single({ kind: 'calendar', eventRequest: step.request, draftDayEnteredAt: step.dayEnteredAt, sourceBinding: result.bindingId }) };
@@ -239,21 +272,23 @@ export function planWithContext(message: string, turns: ContextTurn[], now: Date
   let reminderDraft: ReminderDraft | undefined;
   let precedingLocal = false;
   let result: GmailResultContext | undefined;
+  let calendarPage:CalendarPageContext|undefined;
   let sourceBinding: string | undefined;
   for (const turn of turns.slice(-CONTEXT_TURNS)) {
     const age = turn.finishedAt ? +now - +turn.finishedAt : Infinity;
     if (turn.status !== 'completed' || !turn.localCommand || age < 0 || age > CONTEXT_TTL_MS) {
-      prior = null; draft = undefined; reminderDraft = undefined; result = undefined; sourceBinding = undefined;
+      prior = null; draft = undefined; reminderDraft = undefined; result = undefined; calendarPage=undefined; sourceBinding = undefined;
       precedingLocal = !!turn.localCommand;
       continue;
     }
-    const step = contextualStep(turn.content, prior, draft, precedingLocal, +(turn.createdAt ?? turn.finishedAt!), result, sourceBinding, reminderDraft);
+    const step = contextualStep(turn.content, prior, draft, precedingLocal, +(turn.createdAt ?? turn.finishedAt!), result, sourceBinding, reminderDraft,calendarPage);
     const plan = step.plan;
     prior = plan.kind === 'single' && planMarker(plan) === turn.localCommand ? plan.command : null;
     draft = planMarker(plan) === turn.localCommand ? step.draft : undefined;
     reminderDraft = planMarker(plan) === turn.localCommand ? step.reminderDraft : undefined;
     sourceBinding = draft || reminderDraft ? step.sourceBinding : undefined;
-    result = turn.localCommand === 'gmail' && turn.toolContext?.kind==='gmail' ? turn.toolContext : undefined;
+    result = (turn.localCommand === 'gmail'||turn.localCommand==='agent') && turn.toolContext?.kind==='gmail' ? turn.toolContext : undefined;
+    calendarPage=(turn.localCommand==='calendar'||turn.localCommand==='agent')&&turn.toolContext?.kind==='calendar-page'?turn.toolContext:undefined;
     // Older explicit named drafts used a Calendar marker. Only reconstruct a
     // matching legacy draft that would have requested details before F3.
     if (!draft && turn.localCommand === 'calendar') {
@@ -272,5 +307,5 @@ export function planWithContext(message: string, turns: ContextTurn[], now: Date
     }
     precedingLocal = !!turn.localCommand;
   }
-  return contextualStep(message, prior, draft, precedingLocal, +now, result, sourceBinding, reminderDraft).plan;
+  return contextualStep(message, prior, draft, precedingLocal, +now, result, sourceBinding, reminderDraft,calendarPage).plan;
 }

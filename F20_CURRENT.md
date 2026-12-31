@@ -128,4 +128,4 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
 | Total | 63 | 22 | 1 | 0 | 11 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 23. P1 exact-head PR #99 verified and merged. P2 seven assigned criteria implemented with source and regression evidence in RELEASE_ACCEPTANCE.md; exact-head PR #100 CI verification required before phase exit. Owner accepted declared-secondary/provider identity boundary for F6.1. No automatic P3; immutable baseline unchanged.
+Software/evidence gaps (PARTIAL + MISSING): 23. P1 exact-head PR #99 verified and merged. P2 seven assigned criteria implemented and verified: PR #100 merged at 09f5b03fb3ce3fa3656654701f5b47a03302e4ba; [all four exact-head workflows](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100#issuecomment-8244943309) passed on e15c21b03c5b30692b05ced7ba2f27beb69c0a36. Owner accepted declared-secondary/provider identity boundary for F6.1. P3 owner-authorized, in progress; current statuses unchanged until complete evidence. See PROGRESS.md and RELEASE_ACCEPTANCE.md. No automatic P4; immutable baseline unchanged.

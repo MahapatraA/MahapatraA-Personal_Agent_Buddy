@@ -2,11 +2,11 @@ import { GoogleService } from '../integrations/google/service';
 import { CalendarService } from '../integrations/calendar/service';
 import { BriefingRepository } from '../briefings/repository';
 import { MemoryRepository } from '../memory/repository';
-import { localDayStart, nextRun } from '../briefings/schedule';
+import { localDate, localDayStart, nextRun } from '../briefings/schedule';
 import { type InboxWindow, type InboxCursor } from '../integrations/gmail-digest/scan';
 import { classifyDigestMessage, focusMatches } from '../integrations/gmail-digest/digest';
 import { filteredGmailIntent } from '../integrations/gmail-digest/intent';
-import { historyWindow, parseHistorySuffix } from '../integrations/gmail-digest/history';
+import { historyBoundary, historyWindow, parseHistorySuffix } from '../integrations/gmail-digest/history';
 import { matchesHeaders, senderAddress, type GmailFocus } from '../integrations/gmail-digest/filters';
 import { type PrivateKind } from './private-authorization';
 import { cleanCommand } from './locked-tools';
@@ -76,8 +76,8 @@ export class PrivateReadService {
     const ordinal = distinct[0];
     const next = /\bnext (?:one|item|email|event|meeting|reminder|alarm|caller|memory)\b/.test(text);
     const selected = /\b(?:it|that|this|selected|same|he|she|they|them)(?: one)?\b/.test(text) || /^(?:tell me more|more details|read again|repeat)$/.test(text);
-    const unsupportedFilter = /\b(?:last month|last year|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|during|older than|newer than|sent by|in \d{4}|\d{1,2}\/\d{1,2})\b/.test(text);
-    const freshRange = unsupportedFilter || /\b(?:today|tomorrow|yesterday|last (?:week|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)|past|this week|next week|from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject)\b/.test(text);
+    const unsupportedFilter = /\b(?:during|older than|newer than|sent by|in \d{4}|\d{1,2}\/\d{1,2})\b/.test(text);
+    const freshRange = unsupportedFilter || /\b(?:today|tomorrow|yesterday|last (?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)|past|this week|next week|from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|subject)\b/.test(text);
     const named = /\b(?:about|details of|read the|read me the|show me the)\b/.test(text) && !freshRange && source ? referenceIndex(text, source.entries) : undefined;
     const moreUnread = /\b(?:more|other|remaining) (?:unread )?(?:e-?mails?|messages?|events?|meetings?|appointments?|reminders?|memories|alarms?|missed calls?|callers?)\b/.test(text) || /^(?:show (?:me )?|read |list )?(?:next page|more results|next batch|more|continue)$/i.test(text);
     // "next meeting" without a matching list fetches Calendar instead of
@@ -115,7 +115,7 @@ export class PrivateReadService {
         if (!source!.entries.length) return safeReply('No current result. Ask for ' + label(kind) + ' again.');
         if (kind === 'email' && await this.sources.gmail.currentBinding(owner) !== source!.binding ||
             kind === 'event' && await this.sources.calendar.currentConnection(owner) !== source!.binding) return safeReply('Source authorization changed. Ask again after reconnecting.');
-        const index = ordinal !== undefined ? ordinal - 1 : named !== undefined ? named : selected ? source!.selected : next ? (source!.selected ?? -1) + 1 : undefined;
+        const index = ordinal !== undefined ? ordinal - 1 : named !== undefined ? named : selected ? source!.selected ?? (source!.entries.length===1?0:undefined) : next ? (source!.selected ?? -1) + 1 : undefined;
         if (named === -2 && ordinal === undefined) { remember(source!); return safeReply('Several items match. Choose a numbered item.'); }
         const row = index !== undefined ? source!.entries[index] : undefined;
         if (!row || index === undefined) { remember(source!); return safeReply('Choose a numbered item from the current list.'); }
@@ -156,7 +156,7 @@ export class PrivateReadService {
         if (!binding || paging && (source?.binding !== binding || !source.cursor || !source.window || /\bunread\b/.test(text) && !source.window.unreadOnly)) return safeReply(paging ? 'No further authorized unread page. Start a fresh inbox query.' : 'Gmail is not connected.');
         // Reuse the full validated filter grammar; never silently drop an
         // unsupported date/sender/operator. A relative week is explicit rolling.
-        const normalized = text.replace(/\blast week$/, 'last 7 days');
+        const normalized = text;
         let parsed = filteredGmailIntent(normalized);
         let referenceWindow:InboxWindow|undefined;
         if(/^(?:show|find|list|read)(?: me)? (?:all )?(?:unread )?emails? from (?:this|that|the same) sender$/i.test(text)) {
@@ -196,21 +196,35 @@ export class PrivateReadService {
         const paging = moreUnread && !freshRange;
         if (paging && (source?.binding !== binding || !source.eventRange || !source.eventNext && source.offset === undefined)) return safeReply('No further authorized Calendar page. Start a fresh query.');
         const today = localDayStart(zone,now), tomorrow = nextRun('00:00',zone,now);
-        const normalized = text.replace(/\blast week$/, 'last 7 days');
-        const parsed = parseHistorySuffix(normalized) ?? (/\blast (?:7|seven) days$/.test(normalized) ? {history:{days:7}} : null);
-        const historic = parsed ? historyWindow(parsed.history,now,zone) : undefined;
-        if (!paging && (unsupportedFilter || parsed && !historic || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|last|past|this week|next week)\b/.test(text) && !historic)) return safeReply('Choose a valid past Calendar date range of up to 31 days. No broader query was sent.');
+        const normalized = text;
+        const parsed = parseHistorySuffix(normalized) ?? (/\blast (?:7|seven) days$/.test(normalized) ? {history:{days:7},rest:normalized.replace(/ (?:from |in |over )?(?:the )?last (?:7|seven) days$/,'')} : null);
+        let historic = parsed ? historyWindow(parsed.history,now,zone) : undefined;
+        const week=/^(?:(?:show|list|check|read|find|give me|tell me about|what (?:were|are)) (?:me )?(?:my |the )?(?:calendar(?: events)?|meetings?|appointments?|events?|schedule)) (this|next) week$/i.exec(normalized);
+        if(week){
+          const local=new Date(localDate(zone,now)+'T00:00:00Z'),monday=new Date(+local-((local.getUTCDay()+6)%7)*86400000+(week[1]==='next'?7*86400000:0));
+          // nextRun walks local day boundaries; no fixed-offset DST assumption.
+          const beginDay=monday.toISOString().slice(0,10);
+          const from=historyBoundary(beginDay,zone);
+          if(localDate(zone,from)!==beginDay)return safeReply('Specify exact Calendar dates; the local week could not be resolved.');
+          let to=from;for(let i=0;i<7;i++)to=nextRun('00:00',zone,to);
+          historic={from,to,label:week[1]+' calendar week ('+zone+')'};
+        }
+        if(!paging && parsed && !/^(?:(?:show|list|check|read|find|give me|tell me about|what (?:were|are)) (?:me )?(?:my |the )?(?:calendar(?: events)?|meetings?|appointments?|events?|schedule))$/i.test(parsed.rest))
+          return safeReply('Specify one Calendar source and date range. No broader query was sent.');
+        if (!paging && (unsupportedFilter || parsed && !historic || /\b(?:from|between|since|before|after|on (?=\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|last|past|this week|next week)\b/.test(text) && !historic)) return safeReply('Choose a valid Calendar date range of up to one year. No broader query was sent.');
         const yesterday = /\byesterday\b/.test(text), tomorrowOnly = /\btomorrow\b/.test(text), todayOnly = /\btoday\b/.test(text);
         const eventRange = paging ? source!.eventRange! : historic ? {from:historic.from,to:historic.to} : {
           from:yesterday?localDayStart(zone,new Date(+today-1)):tomorrowOnly?tomorrow:todayOnly?today:now,
           to:yesterday?today:tomorrowOnly?nextRun('00:00',zone,tomorrow):todayOnly?tomorrow:new Date(+now+7*86400000)};
-        if (+eventRange.to-+eventRange.from>31*86400000) return safeReply('Choose a valid past Calendar date range of up to 31 days.');
+        if (+eventRange.to-+eventRange.from>366*86400000+3600000) return safeReply('Choose a valid Calendar date range of up to one year.');
         const scopeLabel = paging ? source!.scopeLabel : historic?.label ?? (yesterday?'yesterday':tomorrowOnly?'tomorrow':todayOnly?'today':'next seven days');
         const offset = paging ? source!.offset ?? 0 : 0;
         const eventPage = paging ? (offset ? source!.eventPage : source!.eventNext) : undefined;
         await check();
         const page = await this.sources.calendar.list(owner,eventRange.from,eventRange.to,eventPage,signal);
         const items = page.items;
+        if(paging&&offset>0&&items.slice(offset-5,offset).map(e=>e.id).join(',')!==source!.entries.map(e=>e.id).join(','))
+          return safeReply('That Calendar page changed. Start a fresh query.');
         const moreInPage = items.length > offset+5;
         result = {kind,binding,eventRange,eventPage,eventNext:page.nextPageToken && page.nextPageToken !== eventPage ? page.nextPageToken : undefined,offset:moreInPage?offset+5:undefined,scopeLabel,
           entries:items.slice(offset,offset+5).map(e=>({id:e.id,label:clean(e.title,90),detail:e.allDay?'All day '+e.start:fmt(e.start,zone)+' to '+fmt(e.end,zone)}))};

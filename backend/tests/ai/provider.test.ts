@@ -1,3 +1,4 @@
+import { telemetry } from '../../src/observability/telemetry';
 import { describe, expect, it, vi } from 'vitest';
 import { OpenAICompatibleProvider } from '../../src/ai/providers/openai-compatible';
 import { createAIProvider } from '../../src/ai/provider.factory';
@@ -59,4 +60,16 @@ describe('AI provider', () => {
     const provider = new OpenAICompatibleProvider(config, vi.fn<typeof fetch>().mockResolvedValue(new Response('x'.repeat(300000))));
     await expect(provider.generate(request)).rejects.toThrow('response');
   });
+});
+
+it('records known zero usage separately from unavailable usage without logging the request',async()=>{
+ const record=vi.spyOn(telemetry,'record');
+ try {
+   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(json({choices:[{message:{content:'ok'}}],usage:{prompt_tokens:0,completion_tokens:0}})).mockResolvedValueOnce(json({choices:[{message:{content:'ok'}}]}));
+   const provider=new OpenAICompatibleProvider(config,fetcher);
+   await provider.generate(request);await provider.generate(request);
+   expect(record).toHaveBeenCalledWith('model_usage','reported','ok',{providerCalls:1,inputTokens:0,outputTokens:0});
+   expect(record).toHaveBeenCalledWith('model_usage','unavailable','ok',{providerCalls:1});
+   expect(JSON.stringify(record.mock.calls)).not.toContain('test-only-key');
+ }finally{record.mockRestore();}
 });
