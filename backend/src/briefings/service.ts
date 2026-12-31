@@ -1,4 +1,4 @@
-import { buildDigest } from '../integrations/gmail-digest/digest';
+import { classifyDigestMessage, buildDigest } from '../integrations/gmail-digest/digest';
 import type { IncrementalBatch } from '../integrations/gmail-digest/incremental';
 import { localDate, localDayStart } from './schedule';
 import { GmailDigestService } from '../integrations/gmail-digest/service';
@@ -75,6 +75,7 @@ export class BriefingService {
           const batch = await this.gmail.incrementalUnread(userId, at, settings.incrementalGmailBatch, state.bindingId, state.checkpoint?.cursor,
             ids => this.repository.knownUnread(userId, state.bindingId, ids), AbortSignal.timeout(30_000), guard,pending);
           const digest = buildDigest({items: batch.items, complete: batch.complete}, new Date(0), at);
+          batch.redactedIds=batch.items.filter(m=>classifyDigestMessage(m).category==='security').map(m=>m.id);
           data.gmailDigest = digest;
           data.gmailBindingId = batch.bindingId;
           data.sourceStatus = 'available';

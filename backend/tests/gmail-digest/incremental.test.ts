@@ -111,3 +111,24 @@ it('locates the oldest provider page inside a crowded second and resumes without
   expect(seen.size).toBeGreaterThanOrEqual(5);
   expect(read.mock.calls.every(([ids])=>ids.length<=2)).toBe(true);
 });
+
+it('resumes crowded discovery beyond the bounded token stack and later revisits earlier blocks',async()=>{
+  // Synthetic provider yields many short pages in one second, including a
+  // tail more than 128 pages deep. No arbitrary message is discarded.
+  const count=132,seen=new Set<string>();
+  const list=vi.fn(async(from:number,to:number,_size:number,token?:string)=>{
+    if(!(from<=4&&to>4))return {ids:[],next:null};
+    const at=Number(token??0);return {ids:['m'+(count-1-at)],next:at<count-1?String(at+1):null};
+  });
+  const port={list,read:async(ids:string[])=>ids.map(mail),known:async(ids:string[])=>new Set(ids.filter(id=>seen.has(id)))};
+  let cursor;
+  for(let n=0;n<190&&seen.size<count;n++){
+    list.mockClear();
+    const result=await oldestUnreadBatch(port,now,1,cursor);
+    expect(list.mock.calls.length).toBeLessThanOrEqual(12);
+    for(const id of result.ids){expect(id).toBe('m'+seen.size);seen.add(id);}
+    cursor=result.cursor;
+    expect(cursor.crowdedPages?.length??0).toBeLessThanOrEqual(128);
+  }
+  expect(seen.size).toBe(count);
+});

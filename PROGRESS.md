@@ -55,13 +55,13 @@ Audit section 05 explicitly maps the findings below; complete original wording a
 Verified main bf7203dcf1a0198b092884649f19765a79090204; PR #99 merged. Exact PR #99 head 85962b5e56f62f23bce074049dd5efb54d6a4f64: all four workflows passed, see [verification comment](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/99#issuecomment-8234895369). This supersedes the pending P1 CI notes above; cross-phase gaps remain. Current counts 56 fulfilled / 29 partial / 1 missing / 0 platform-blocked / 11 device / 1 unverified = 98. Owner authorized P2 only.
 
 R8 and Q1–Q4 audit evidence checked; original exact wording and baseline evidence remain in F20_BASELINE.md. R8 also affects F9.6/F9.8, outside P2; R7 overlaps natural routing, not a mandate to restart P1 or implement P3.
-- [ ] F5.1: incremental.ts, GoogleService.scanInbox, Gmail query filters: explicit-count and filtered oldest ordering, timestamp ties, changing pages/late arrival; deterministic provider regression.
-- [ ] F5.2: incremental.ts bounded list work, metadata budget, batch size; reproduce Q2 (56 list calls/25s), count provider calls on crowded and sparse history.
-- [ ] F5.5: Gmail digest repository, DB ledger, briefing presentation and mobile narration: separate scanned/presented/undisplayed and source binding; Q3 omission, interruption, retries/account switching.
-- [ ] F5.6: commands, Gmail intent/filters, private-read and contextual query routing: yesterday/last month/last two weeks, exact sender and subject, timezone, ambiguity and locked session permission.
-- [ ] F5.7: historical query continuation, scan/presentation limits, cursor recovery, fresh context and revocation; duplicates, expiry, stale scope, resumable omitted results.
-- [ ] F5.8: digest/understanding: Q3 urgent interview vs routine, Q4 split clauses and UTC, provenance and uncertainty; no invented commitments.
-- [ ] F6.1: GoogleService start/complete and stored binding; exact declared/authorized identity, mismatch and revocation tests. Google profile/OIDC do not attest primary/secondary relationship; owner decision on declaration fallback requested, pending.
+- [x] F5.1: incremental.ts, GoogleService.scanInbox, Gmail query filters: explicit-count and filtered oldest ordering, timestamp ties, changing pages/late arrival; deterministic provider regression.
+- [x] F5.2: incremental.ts bounded list work, metadata budget, batch size; reproduce Q2 (56 list calls/25s), count provider calls on crowded and sparse history.
+- [x] F5.5: Gmail digest repository, DB ledger, briefing presentation and mobile narration: separate scanned/presented/undisplayed and source binding; Q3 omission, interruption, retries/account switching.
+- [x] F5.6: commands, Gmail intent/filters, private-read and contextual query routing: yesterday/last month/last two weeks, exact sender and subject, timezone, ambiguity and locked session permission.
+- [x] F5.7: historical query continuation, scan/presentation limits, cursor recovery, fresh context and revocation; duplicates, expiry, stale scope, resumable omitted results.
+- [x] F5.8: digest/understanding: Q3 urgent interview vs routine, Q4 split clauses and UTC, provenance and uncertainty; no invented commitments.
+- [x] F6.1: GoogleService start/complete and stored binding; exact declared/authorized identity, mismatch and revocation tests. Google profile/OIDC do not attest primary/secondary relationship; owner approved declaration fallback on 2026-12-31.
 - [ ] Regress F5.3/.4/.9 and F6.2/.3, P1 controls; four exact-head CI; reconcile all 98 statuses. No automatic P3/merge.
 
 ### P2 implementation checkpoint
@@ -70,3 +70,9 @@ R8 and Q1–Q4 audit evidence checked; original exact wording and baseline evide
 - P2 code checklist evidence: F5.1/.2/.6/.8/F6.1 implemented; F5.5/.7 partially corrected, precise remaining limitations in RELEASE_ACCEPTANCE.md. Counts 61/24/1/0/11/1 = 98, gaps 25; baseline unchanged. No P3.
 - Source/test details in RELEASE_ACCEPTANCE.md. Local backend 570 tests passed, typecheck/build/db metadata check passed; mobile 293 tests and typecheck passed before last small scope/budget changes. Rerun exact head CI and inspect all four results. Integration receipt tests require real CI DB. No local APK or provider operations.
 - Resume operation: check PR exact-head workflows and any implementation failures. Complete F5.5 follow-up presentation receipts and F5.7 saved aggregate continuation/capacity gaps; owner decides any remaining deferral. Do not automatically merge or begin P3.
+
+### PR #100 subsequent implementation checkpoint
+
+- PR: https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100 (open, unmerged). First head 1ee839d09980d6a2926e720ac8216fb88fb68036 passed Backend CI (52904262602), Mobile CI (52904262661), Deployment CI (52904262600); native workflow did not trigger because of path filter. Native relevant JS voice/briefing paths added on next revision.
+- F5.5/F5.7 outstanding follow-up paths implemented: exact selected/local response receipts, redaction disposition, snapshot-revision fence, authorized saved-window pagination through existing fresh context and P1 replay binding, rolling crowded-token discovery, truthful independent presentation coverage. New tests and evidence in RELEASE_ACCEPTANCE.md. P2 candidate counts 63/22/1/0/11/1=98; 23 remaining software/evidence gaps. No unapproved deferrals. F6.1 explicit owner-approved provider limitation recorded.
+- Next operation: verify all four workflows on latest PR head; correct any implementation failure. Record SHA and run links in PR verification comment. Only after P2 exit and owner merge/next instruction is P3 R6–R7 (F1–F4/F13) eligible. Do not merge or initiate P3.

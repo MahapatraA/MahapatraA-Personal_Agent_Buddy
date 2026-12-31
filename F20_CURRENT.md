@@ -24,9 +24,9 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F5.2 | Small configurable batches, efficient deterministic filtering | PARTIAL | FULFILLED |
 | F5.3 | Durable owner/mailbox checkpoints, concurrency and deduplication | FULFILLED | FULFILLED |
 | F5.4 | Historical reconciliation and invalid cursor recovery | FULFILLED | FULFILLED |
-| F5.5 | Previously summarized vs new unread | PARTIAL | PARTIAL |
+| F5.5 | Previously summarized vs new unread | PARTIAL | FULFILLED |
 | F5.6 | Sender, subject and natural date ranges | PARTIAL | FULFILLED |
-| F5.7 | Historical pagination, continuation and truthful limits | PARTIAL | PARTIAL |
+| F5.7 | Historical pagination, continuation and truthful limits | PARTIAL | FULFILLED |
 | F5.8 | Interview, assessment, priority, deadline and action evidence | PARTIAL | FULFILLED |
 | F5.9 | Revocation, retries, partial data and provider errors | FULFILLED | FULFILLED |
 | F6.1 | Secondary Gmail restriction and identity matching | PARTIAL | FULFILLED |
@@ -111,7 +111,7 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F2 | 2 | 1 | 0 | 0 | 0 | 0 | 3 |
 | F3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F4 | 4 | 2 | 0 | 0 | 0 | 0 | 6 |
-| F5 | 7 | 2 | 0 | 0 | 0 | 0 | 9 |
+| F5 | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
 | F6 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | F7 | 3 | 1 | 0 | 0 | 0 | 0 | 4 |
 | F8 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
@@ -126,6 +126,6 @@ Baseline is immutable in [F20_BASELINE.md](F20_BASELINE.md). Unchanged rows reta
 | F17 | 5 | 0 | 0 | 0 | 1 | 0 | 6 |
 | F18 | 8 | 1 | 0 | 0 | 1 | 0 | 10 |
 | F19 | 1 | 4 | 1 | 0 | 0 | 1 | 7 |
-| Total | 61 | 24 | 1 | 0 | 11 | 1 | 98 |
+| Total | 63 | 22 | 1 | 0 | 11 | 1 | 98 |
 
-Software/evidence gaps (PARTIAL + MISSING): 25. P1 exact-head PR #99 verified and merged (see PROGRESS.md). P2 scoped source and regression evidence recorded in RELEASE_ACCEPTANCE.md; exact-head PR CI still required. F5.5/F5.7 remain partial; no automatic P3. Owner accepted the declared-secondary/provider identity boundary for F6.1, with no change to immutable wording.
+Software/evidence gaps (PARTIAL + MISSING): 23. P1 exact-head PR #99 verified and merged. P2 seven assigned criteria implemented with source and regression evidence in RELEASE_ACCEPTANCE.md; exact-head PR #100 CI verification required before phase exit. Owner accepted declared-secondary/provider identity boundary for F6.1. No automatic P3; immutable baseline unchanged.

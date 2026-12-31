@@ -25,6 +25,7 @@ export type GmailResultContext = {
   bindingId: string;
   window: Omit<InboxWindow, 'from' | 'to' | 'cursor' | 'expectedBinding'> & { from: string; to: string };
   focus?: GmailFocus;
+  sourceRevision?:string;
   next?: InboxCursor;
   // Aggregate counters only; continuation may retain bounded binding-salted ID hashes, never raw email text or identifiers.
   totals?: Pick<GmailDigest, 'scanned' | 'counts' | 'actionCount' | 'matched'>;
@@ -32,15 +33,15 @@ export type GmailResultContext = {
   events: EventCue[][];
   senders?: (string|null)[];
   // Only for explicit unified briefing reads; bounded and expires with this run.
-  fresh?: { revision: string; digest: Pick<GmailDigest, 'from'|'to'|'scanned'|'complete'|'counts'|'highlights'|'actionCount'> };
+  fresh?: { revision: string; digest: Pick<GmailDigest, 'from'|'to'|'scanned'|'complete'|'counts'|'highlights'|'actionCount'|'presentationComplete'> };
 };
 export type CalendarResultContext = {kind:'calendar';bindingId:string;fresh:{revision:string;events:CalendarEvent[];truncated:boolean;window:{from:string;to:string;label:string;next:string|null}}};
 // A completed/failed fresh attempt with no authorized data still supersedes the old list.
 export type UnavailableQueryContext={kind:'fresh-unavailable';source:'gmail'|'calendar';fresh?:never};
 export type ToolResultContext=GmailResultContext|CalendarResultContext|UnavailableQueryContext;
 export function freshGmailContext(context:GmailResultContext,digest:GmailDigest,revision:string):GmailResultContext{
-  const {from,to,scanned,complete,counts,highlights,actionCount}=digest;
-  return {...context,fresh:{revision,digest:{from,to,scanned,complete,counts,highlights:highlights.slice(0,10),actionCount}}};
+  const {from,to,scanned,complete,counts,highlights,actionCount,presentationComplete}=digest;
+  return {...context,sourceRevision:revision,fresh:{revision,digest:{from,to,scanned,complete,counts,highlights:highlights.slice(0,10),actionCount,presentationComplete}}};
 }
 
 export function gmailResultContext(digest: GmailDigest, window: InboxWindow, focus?: GmailFocus, preceding?: GmailResultContext['totals']): GmailResultContext | undefined {

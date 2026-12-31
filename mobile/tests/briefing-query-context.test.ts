@@ -40,3 +40,8 @@ it('requires strong reciprocal identity, including rounds and distinguishing num
  expect(priorityTimeline({...item,events:[...item.events,{...item.events[0]!,id:'2'}]},now)).toHaveLength(3);
  expect(priorityTimeline({...item,gmailDigest:{...item.gmailDigest!,highlights:[...item.gmailDigest!.highlights,...item.gmailDigest!.highlights]}},now)).toHaveLength(3);
 });
+
+it('routes who emailed questions to fresh Gmail instead of old briefing highlights',()=>{
+  expect(queryIntent('Who emailed me yesterday?')).toBe('email');
+  expect(queryIntent('Which recruiter emailed me today?')).toBe('email');
+});

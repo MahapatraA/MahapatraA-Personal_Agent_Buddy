@@ -220,7 +220,7 @@ export class GoogleService {
     for (const id of offeredIds) {
       await guard();
       try {
-        const mail=await client.read(token,id,signal,true);
+        const mail=await client.read(token,id,signal,true,true);
         if(mail.id===id&&mail.labelIds?.includes('UNREAD')&&mail.labelIds.includes('INBOX'))pending.push(mail);
       } catch(e) {
         if(!(e instanceof GoogleRequestError)||e.providerStatus!==404)throw e;

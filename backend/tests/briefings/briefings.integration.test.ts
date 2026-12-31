@@ -126,7 +126,7 @@ describe('briefing persistence', () => {
     const key={day:'2031-01-02',slot:'manual-'+randomUUID()};
     const digest={from:before.toISOString(),to:due.toISOString(),scanned:2,complete:true,counts:{career:1,action:0,security:0,finance:0,updates:0,other:1},
       highlights:[{category:'career' as const,subject:'Interview',excerpt:'',actionCue:true,messageId:'shown'}]};
-    const batch={bindingId,items:[],ids:['shown','omitted'],previouslyReviewed:0,complete:true,cursor:{start:100,end:100}};
+    const batch={bindingId,items:[],ids:['shown','omitted','security'],redactedIds:['security'],previouslyReviewed:0,complete:true,cursor:{start:100,end:100}};
     await repo.storeManual(owner,{...key,revision},{sourceStatus:'available',emails:[],truncated:true,gmailBindingId:bindingId,gmailDigest:digest,incrementalReview:{previouslyReviewed:0,newReviewed:2,sweepComplete:true}},due,{batch});
     expect(await repo.unpresentedUnread(owner,bindingId,5)).toEqual(['omitted','shown']);
     expect(await repo.unpresentedUnread(other,bindingId,5)).toEqual([]);
@@ -135,8 +135,32 @@ describe('briefing persistence', () => {
     await Promise.all([repo.acknowledgeGmailHighlights(owner,key,[0]),repo.acknowledgeGmailHighlights(owner,key,[0])]);
     expect(await repo.presentedCount(owner,bindingId,['shown','omitted'])).toBe(1);
     expect(await repo.unpresentedUnread(owner,bindingId,5)).toEqual(['omitted']);
+    await repo.configure(owner,{...config,includeGmailDigest:true,incrementalGmailBatch:5},due);
+    await expect(repo.acknowledgeGmailHighlights(owner,key,[0])).rejects.toThrow();
     await repo.clear(owner);
     await expect(repo.acknowledgeGmailHighlights(owner,key,[0])).rejects.toThrow();
+  });
+  it('resumes a saved aggregate inbox window without broadening the scope, and binds replay to the snapshot',async()=>{
+    const owner=await account(),other=await account();
+    await repo.configure(owner,{...config,includeGmailDigest:true,includeExtendedGmailDigest:true},before);
+    const pref=(await repo.freshSettings(owner))!,{bindingId}=await repo.incrementalState(owner);
+    const key={day:'2031-01-02',slot:'manual-'+randomUUID()};
+    const digest={from:before.toISOString(),to:due.toISOString(),scanned:12,complete:true,counts:{career:1,action:0,security:0,finance:0,updates:11,other:0},
+      highlights:[{category:'career' as const,subject:'Interview',excerpt:'',actionCue:true,messageId:'shown'}]};
+    await repo.storeManual(owner,{...key,revision:pref.revision},{sourceStatus:'available',emails:[],truncated:true,gmailBindingId:bindingId,gmailDigest:digest},due);
+    const db=getDatabase(),chat=await createConversation(db,owner),requestId=randomUUID();
+    const started=await beginRun(db,owner,chat.id,requestId,'More emails',false,false,null,true,false,true,undefined,'UTC',undefined,undefined,key);
+    expect(started.replayed).toBe(false);
+    if(started.replayed)throw Error('expected new run');
+    expect(started.plan).toMatchObject({kind:'single',command:{kind:'gmail',continuation:{bindingId,sourceRevision:pref.revision,window:{from:digest.from,to:digest.to,presentationLimit:10},next:{pageToken:null,skip:0,reviewedHashes:[expect.stringMatching(/^[a-f0-9]{64}$/)]}}}});
+    await finishRun(db,owner,chat.id,started.run.id,{status:'completed',content:'Page'},{providerCalls:0,toolCalls:1,inputTokens:0,outputTokens:0});
+    expect((await beginRun(db,owner,chat.id,requestId,'More emails',false,false,null,true,false,true,undefined,'UTC',undefined,undefined,key)).replayed).toBe(true);
+    await expect(beginRun(db,owner,chat.id,requestId,'More emails',false,false,null,true,false,true,undefined,'UTC',undefined,undefined,{...key,slot:'08:00'})).rejects.toThrow();
+    const otherChat=await createConversation(db,other);
+    const denied=await beginRun(db,other,otherChat.id,randomUUID(),'More emails',false,false,null,true,false,true,undefined,'UTC',undefined,undefined,key);
+    expect(denied).toMatchObject({replayed:false,plan:{kind:'clarify'}});
+    await repo.clear(owner);
+    expect(await beginRun(db,owner,chat.id,randomUUID(),'More emails',false,false,null,true,false,true,undefined,'UTC',undefined,undefined,key)).toMatchObject({replayed:false,plan:{kind:'clarify'}});
   });
   it('schedules once under concurrent dispatchers, saves once, and isolates and deletes history', async () => {
     const user = await account(), other = await account();

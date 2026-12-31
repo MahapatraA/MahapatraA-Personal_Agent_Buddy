@@ -5,6 +5,7 @@ import { CommandRouter } from '../../src/agents/commands';
 import { gmailResultContext } from '../../src/agents/tool-context';
 import { historyWindow } from '../../src/integrations/gmail-digest/history';
 import { scanInboxPages, inboxQuery } from '../../src/integrations/gmail-digest/scan';
+import { ExpiredInboxCursor } from '../../src/integrations/gmail-digest/incremental';
 import { buildDigest } from '../../src/integrations/gmail-digest/digest';
 
 const now = new Date('2031-01-02T10:00:00Z');
@@ -185,4 +186,17 @@ describe('P2 scoped historical queries',()=>{
     expect(d.highlights[0]).toMatchObject({messageId:'interview',actions:expect.arrayContaining([expect.objectContaining({kind:'interview',timing:'on 2031-01-03 at 10 AM UTC'})])});
     expect(d.highlights.length).toBe(10);
   });
+});
+
+it('recovers an expired ordinary historical cursor without redisclosing already presented IDs',async()=>{
+  const rows=[mail('a'),mail('b'),mail('c')];
+  const key=(id:string)=>id.repeat(64);
+  const search=vi.fn(async(_q:string,token?:string)=>{
+    if(token==='expired')throw new ExpiredInboxCursor('expired');
+    return {items:token==='next'?[rows[1],rows[2]]:rows.slice(0,2),nextPageToken:token?'': 'next'};
+  });
+  const w={...window,aggregate:true as const,presentationLimit:2,cursor:{pageToken:'expired',skip:0,reviewedHashes:[key('a')]}};
+  const result=await scanInboxPages(search,w,AbortSignal.timeout(1000),undefined,key);
+  expect(result.items.map(x=>x.id)).toEqual(['b','c']);expect(result.complete).toBe(true);
+  expect(search.mock.calls.map(c=>c[1])).toEqual(['expired',undefined,'next']);
 });

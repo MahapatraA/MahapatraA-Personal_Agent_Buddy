@@ -16,6 +16,7 @@ export interface ConversationVoicePort {
   foreground: () => boolean;
   ready: () => boolean;
   send: (text: string, allowActions: boolean) => Promise<string | null>;
+  replyComplete?: (reply:string,outcome:VoiceOutcome)=>void;
 }
 
 // Exact local stop command, never executed from a model reply or a retrieved result.
@@ -126,7 +127,7 @@ export class VoiceConversation {
       if (!reply?.trim()) { this.end('Voice conversation stopped. Check your message or retry in chat.'); return; }
       if (this.port.voice.snapshot().phase !== 'idle') { this.end('Voice is busy. Your reply is available in chat.'); return; }
       this.update({ phase: 'speaking' });
-      await this.port.voice.speak(conversationalNarration(reply), 'conversation', outcome => this.finishedSpeaking(generation, outcome));
+      await this.port.voice.speak(conversationalNarration(reply), 'conversation', outcome => {if(this.current(generation))this.port.replyComplete?.(reply,reply.length>MAX_READ_ALOUD?{...outcome,truncated:true}:outcome);this.finishedSpeaking(generation,outcome);});
     } catch {
       if (this.generation === generation) this.end('Voice conversation stopped. Check your message or retry in chat.');
     }

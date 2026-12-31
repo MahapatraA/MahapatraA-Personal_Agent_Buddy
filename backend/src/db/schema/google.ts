@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, index, jsonb, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, index, jsonb, primaryKey, boolean } from 'drizzle-orm/pg-core';
 import type { IncrementalCursor } from '../../integrations/gmail-digest/incremental';
 import { users } from './users';
 
@@ -31,5 +31,6 @@ export const gmailBriefingReviewed = pgTable('gmail_briefing_reviewed', {
   bindingId: uuid('binding_id').notNull(),
   messageId: text('message_id').notNull(),
   presentedAt: timestamp('presented_at', {withTimezone:true}),
+  securityRedacted: boolean('security_redacted').notNull().default(false),
   lastOfferedAt: timestamp('last_offered_at', {withTimezone:true}).notNull().defaultNow()
 }, t => [primaryKey({ columns: [t.userId, t.bindingId, t.messageId] })]);

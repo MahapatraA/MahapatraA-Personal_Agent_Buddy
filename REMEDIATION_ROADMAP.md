@@ -51,3 +51,5 @@ No automatic resequencing. Estimates are not deadlines. Preserve accepted platfo
 
 ### P2 checkpoint (2026-12-31)
 P2 exact-head workflow verification pending; 61 FULFILLED, 24 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 11 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED (25 software/evidence gaps). Owner approved explicit declaration + Google-verified identity for F6.1, not broader scopes. F5.5/F5.7 precise remaining limitations in RELEASE_ACCEPTANCE.md. Continue P2 until closed or explicitly accepted; do not auto-start P3.
+
+P2 follow-up checkpoint: F5.5/F5.7 remaining software paths implemented in PR #100; see RELEASE_ACCEPTANCE.md. Updated current counts 63/22/1/0/11/1 = 98 (23 software/evidence gaps). Candidate P2 completion requires final four-workflow verification; P3 remains pending explicit owner instruction.

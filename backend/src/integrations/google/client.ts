@@ -34,13 +34,13 @@ export class GoogleClient extends GoogleOAuthClient {
   async profile(access: string) {
     return checked(z.object({ emailAddress: z.email().max(320) }), await this.gmail('/profile?fields=emailAddress', access));
   }
-  async read(access: string, id: string, signal?: AbortSignal, metadata = false): Promise<Mail> {
+  async read(access: string, id: string, signal?: AbortSignal, metadata = false, includeLabels=false): Promise<Mail> {
     const safeId = checked(messageId, id);
     const params = new URLSearchParams({ format: metadata ? 'metadata' : 'full' });
     if (metadata) for (const name of ['From', 'Subject', 'Date']) params.append('metadataHeaders', name);
     const result = checked(messageSchema, await this.gmail('/messages/' + encodeURIComponent(safeId) + '?' + params, access, signal));
     const header = (name: string) => (result.payload?.headers?.find(h => h.name.toLowerCase() === name)?.value ?? '').slice(0, 500);
-    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload), ...(result.labelIds?{labelIds:result.labelIds}:{}), ...(result.internalDate&&Number.isSafeInteger(Number(result.internalDate))?{internalDate:Number(result.internalDate)}:{}) };
+    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload), ...(includeLabels&&result.labelIds?{labelIds:result.labelIds}:{}), ...(result.internalDate&&Number.isSafeInteger(Number(result.internalDate))?{internalDate:Number(result.internalDate)}:{}) };
   }
   async listIds(access: string, query: string, pageSize: number, pageToken?: string, signal?: AbortSignal) {
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw new Error('Invalid Gmail page size');

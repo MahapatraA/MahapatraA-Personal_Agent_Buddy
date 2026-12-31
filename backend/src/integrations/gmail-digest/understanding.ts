@@ -37,7 +37,7 @@ export function extractActions(subject: string, excerpt: string): EmailAction[] 
     // the literal date. Do not attach arbitrary unrelated dates or guess a year.
     const index=parts.lastIndexOf(part);
     const next=parts[index+1];
-    const related=next&&/^(?:it|the interview|the assessment|the test|the deadline|date|time|this event|this assessment) (?:is |will be |takes place |falls |has been scheduled )/i.test(next)&&
+    const related=next&&/^(?:it|the interview|the assessment|the test|the deadline|this event|this assessment) (?:is |will be |takes place |falls |has been scheduled )(?:(?:held|scheduled) )?(?:on|for|at|due|by|before)\b/i.test(next)&&
       (kind==='interview'||kind==='assessment'||kind==='deadline')?part+' '+next:part;
     const evidence = related.slice(0, 180);
     // Only quote a timing expression that is also present in bounded evidence.

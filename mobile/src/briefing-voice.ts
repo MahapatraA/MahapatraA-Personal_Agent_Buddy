@@ -66,7 +66,8 @@ function rawBriefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all')
 
 /** Read-only questions against the already accepted snapshot. Never infer that
  * an omitted highlight means no matching mail in the actual inbox. */
-export function briefingEmailFollowup(item: Briefing, question: string): string | null {
+export function briefingEmailFollowup(item: Briefing, question: string): string | null {return briefingEmailPresentation(item,question)?.text??null;}
+export function briefingEmailPresentation(item:Briefing,question:string):{text:string;indices:number[]}|null{
   const q = question.toLowerCase().trim().replace(/^(?:hey )?buddy[, :]+/, '').replace(/[.!?]+$/, '');
   const remaining = /^(?:read|tell me about|show) (?:the )?(?:remaining|other|next) (?:email|gmail) highlights$/.test(q);
   const numbered = /^(?:read|tell me about|show) (?:the )?(?:email|gmail) highlight (10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)$/.exec(q);
@@ -74,7 +75,7 @@ export function briefingEmailFollowup(item: Briefing, question: string): string 
   const action = /^(?:which emails (?:need|require) (?:a reply|action|a response)|what emails need (?:a reply|action)|what emails should i reply to)$/.test(q);
   if (!remaining && !numbered && !topic && !action) return null;
   if (!item.gmailDigest || item.sourceStatus !== 'available')
-    return 'This saved briefing has no available Gmail digest. Ask for a fresh inbox digest after unlocking or open Gmail.';
+    return {text:'This saved briefing has no available Gmail digest. Ask for a fresh inbox digest after unlocking or open Gmail.',indices:[]};
   const d = item.gmailDigest;
   const highlights = d.highlights;
   const words = ['one','two','three','four','five','six','seven','eight','nine','ten'];
@@ -98,7 +99,8 @@ export function briefingEmailFollowup(item: Briefing, question: string): string 
     return (h.actionCue ? 'Possible action: ' : '') + clean(h.subject) + '. ' + clean(h.excerpt, 220) +
       (timing ? ' Email mentions ' + clean(timing) + '. Verify in Gmail.' : '');
   });
-  return ['From the saved briefing, ' + d.scanned + ' messages were reviewed.',
+  const text=['From the saved briefing, ' + d.scanned + ' messages were reviewed.',
     ...(spoken.length ? spoken : ['No matching saved highlight.']),
-    'These are saved highlights, not a fresh inbox search. Other messages may match. Check Gmail before acting.'].join(' ').slice(0, 3900);
+    'These are saved highlights, not a fresh inbox search. Other messages may match. Check Gmail before acting.'].join(' ');
+  return {text:text.slice(0,3900),indices:text.length<=3900?selected.slice(0,5).flatMap(h=>h.category==='security'?[]:[highlights.indexOf(h)]):[]};
 }

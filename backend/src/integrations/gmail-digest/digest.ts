@@ -12,7 +12,7 @@ export type DigestCategory = typeof digestCategories[number];
 export type DigestHighlight = { category: DigestCategory; subject: string; excerpt: string; actionCue: boolean; actions?: EmailAction[]; messageId?: string; sender?:string; showSender?:true };
 export type GmailDigest = {
   from: string; to: string; scanned: number; complete: boolean; counts: Record<DigestCategory, number>;
-  highlights: DigestHighlight[]; next?: InboxCursor; bindingId?: string; actionCount?: number; matched?: number;
+  highlights: DigestHighlight[]; presentationComplete?:boolean; next?: InboxCursor; bindingId?: string; actionCount?: number; matched?: number;
 };
 export type InboxScan = { items: (Pick<Mail, 'id' | 'subject' | 'snippet'> & {from?:string})[]; complete: boolean; next?: InboxCursor; bindingId?: string };
 
@@ -64,7 +64,7 @@ export function buildDigest(scan: InboxScan, from: Date, to: Date, focus?: Gmail
   for (const item of classified) counts[item.category]++;
   const matched = focus ? classified.filter(item => focusMatches(item, focus)) : classified;
   return { from: from.toISOString(), to: to.toISOString(), scanned: classified.length,
-    complete: scan.complete && unique.length <= limit, counts,
+    complete: scan.complete && unique.length <= limit, presentationComplete:matched.length<=MAX_DIGEST_HIGHLIGHTS, counts,
     ...(scan.next ? { next: scan.next } : {}), ...(scan.bindingId ? { bindingId: scan.bindingId } : {}),
     actionCount: classified.filter(item => item.actionCue).length, ...(focus ? { matched: matched.length } : {}),
     highlights: matched.sort((a, b) => priority(a) - priority(b)).slice(0, MAX_DIGEST_HIGHLIGHTS) };
@@ -85,7 +85,7 @@ export function formatDigest(digest: GmailDigest,numbered=false): string {
     ...(groups ? ['Categories (local keyword estimates): ' + groups + '.'] : []),
     ...(digest.actionCount !== undefined && digest.actionCount > 0 ? [digest.actionCount + ' reviewed messages contain possible action requests.'] : []),
     ...(digest.highlights.length ? ['Highlights (subject and Gmail snippet):', ...digest.highlights.map((h,index)=>numbered?formatHighlight(h).replace(/^- /,(index+1)+'. '):formatHighlight(h))] : [digest.scanned ? 'No matching highlights in this batch.' : 'No messages returned in this batch.']),
-    ...(digest.scanned > digest.highlights.length ? ['Showing ' + digest.highlights.length + ' highlights; other reviewed messages are counted above. Presentation is incomplete.'] : []),
+    ...(digest.presentationComplete===false||digest.presentationComplete===undefined&&digest.scanned > digest.highlights.length ? ['Showing ' + digest.highlights.length + ' highlights; other reviewed messages are counted above. Presentation is incomplete.'] : []),
     'Check the original emails before acting. No content was sent to an AI provider.'
   ].join('\n');
 }

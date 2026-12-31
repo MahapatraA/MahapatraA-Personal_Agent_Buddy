@@ -2,11 +2,11 @@ import type { Mail } from '../google/client';
 
 // Gmail documents newest-first ID ordering. Reverse only a complete bounded
 // interval; do not mistake the newest page of an incomplete interval for its oldest.
-export type IncrementalCursor = { start: number; end: number; pageToken?: string; upper?: number; crowdedPages?: (string|null)[]; tailLocated?:boolean; backlogNext?:boolean; mode?: "recent" | "reconcile"; arrivalSince?:number };
+export type IncrementalCursor = { start: number; end: number; pageToken?: string; upper?: number; crowdedPages?: (string|null)[]; crowdedDepth?:number; crowdedGoal?:number; tailLocated?:boolean; backlogNext?:boolean; mode?: "recent" | "reconcile"; arrivalSince?:number };
 export type IncrementalPage = { ids: string[]; next: string | null };
 export type IncrementalBatch = {
   items: Mail[]; ids: string[]; previouslyReviewed: number; newlyReceived?:number; complete: boolean;
-  cursor: IncrementalCursor; bindingId: string; offeredIds?: string[]; pendingCount?:number; knownIds?:string[];
+  cursor: IncrementalCursor; bindingId: string; offeredIds?: string[]; pendingCount?:number; knownIds?:string[]; redactedIds?:string[];
 };
 export class ExpiredInboxCursor extends Error {}
 export type IncrementalPort = {
@@ -43,7 +43,8 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
   if (upper <= start || upper > scanEnd) throw Error('Invalid checkpoint interval');
   let path=checkpoint?.crowdedPages?.slice()??[];
   let tailLocated=checkpoint?.tailLocated??false;
-  if(path.length>128||path.some(t=>t!==null&&(typeof t!=='string'||t.length>2048)))throw Error('Invalid crowded continuation');
+  let depth=checkpoint?.crowdedDepth??(path.length-1),goal=checkpoint?.crowdedGoal;
+  if(!Number.isSafeInteger(depth)||depth< -1||goal!==undefined&&(!Number.isSafeInteger(goal)||goal<0)||path.length>128||path.some(t=>t!==null&&(typeof t!=='string'||t.length>2048)))throw Error('Invalid crowded continuation');
   let token = path.length?path.at(-1)??undefined:checkpoint?.pageToken;
   let calls = 0;
   const list = (from:number,to:number,pageToken?:string) => {
@@ -56,7 +57,7 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
     if (token && page.next === token) throw new ExpiredInboxCursor('Repeated continuation');
   } catch (error) {
     if (!token || !(error instanceof ExpiredInboxCursor)) throw error;
-    token = undefined;path=[];tailLocated=false;
+    token = undefined;path=[];tailLocated=false;depth=-1;goal=undefined;
     page = await list(start,upper);
   }
   const base = {end:scanEnd,...(mode?{mode}:{}),...(arrivalSince!==undefined?{arrivalSince}:{})};
@@ -78,12 +79,11 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
   // Gmail pages run newest-first, even inside a single second. Locate the
   // tail first, then consume pages backwards. Keep only bounded opaque tokens
   // and never jump over an earlier page on a retry or expired token.
-  if(upper-start===1&&(page.next||path.length)){
-    if(!path.length)path=[token??null];
-    while(!tailLocated&&page.next){
+  if(upper-start===1&&(page.next||path.length||goal!==undefined)){
+    if(!path.length){path=[token??null];depth=0;}
+    while(!tailLocated&&page.next&&(goal===undefined||depth<goal)){
       if(path.includes(page.next))return {items:[],ids:[],previouslyReviewed:0,complete:false,cursor:{...base,start,upper}};
-      if(path.length>=128)throw new Error('Crowded mailbox interval exceeds safe continuation capacity');
-      if(exhausted())return {items:[],ids:[],previouslyReviewed:0,complete:false,cursor:{...base,start,upper,crowdedPages:path,tailLocated:false}};
+      if(exhausted())return {items:[],ids:[],previouslyReviewed:0,complete:false,cursor:{...base,start,upper,crowdedPages:path,crowdedDepth:depth,...(goal!==undefined?{crowdedGoal:goal}:{}),tailLocated:false}};
       const following=page.next;
       try {page=await list(start,upper,following);}
       catch(error){
@@ -91,7 +91,8 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
         // Retain the unadvanced interval. The binding ledger skips prior reads.
         return {items:[],ids:[],previouslyReviewed:0,complete:false,cursor:{...base,start,upper}};
       }
-      path.push(following);
+      path.push(following);depth++;
+      if(path.length>128)path.shift();
     }
     tailLocated=true;
   }
@@ -102,9 +103,9 @@ export async function oldestUnreadBatch(port: IncrementalPort, now: Date, limit:
   const items = fresh.length ? await port.read(fresh) : [];
   if (items.length !== fresh.length || fresh.some(id => !items.some(item => item.id === id))) throw Error('Incomplete Gmail metadata');
   const remaining = unseen.length > fresh.length;
-  if(path.length&&!remaining)path.pop();
-  const cursor:IncrementalCursor = path.length ? {...base,start,upper,crowdedPages:path,tailLocated} :
-    remaining ? {...base,start,upper} : {...base,start:upper};
+  if(path.length&&!remaining){path.pop();depth--;}
+  const cursor:IncrementalCursor = path.length ? {...base,start,upper,crowdedPages:path,crowdedDepth:depth,tailLocated} :
+    depth>=0 ? {...base,start,upper,crowdedGoal:depth} : remaining ? {...base,start,upper} : {...base,start:upper};
   const newlyReceived=arrivalSince!==undefined&&items.every(i=>i.internalDate!==undefined)?items.filter(i=>i.internalDate!>=arrivalSince!*1000).length:undefined;
-  return { items, ids: fresh, previouslyReviewed: ids.length-unseen.length, knownIds:ids.filter(id=>known.has(id)), ...(newlyReceived!==undefined?{newlyReceived}:{}), complete: !remaining && !path.length && upper === scanEnd, cursor };
+  return { items, ids: fresh, previouslyReviewed: ids.length-unseen.length, knownIds:ids.filter(id=>known.has(id)), ...(newlyReceived!==undefined?{newlyReceived}:{}), complete: !remaining && !path.length && depth<0 && upper === scanEnd, cursor };
 }

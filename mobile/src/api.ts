@@ -94,7 +94,7 @@ export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
 const digestCategory = z.enum(['career', 'action', 'security', 'finance', 'updates', 'other']);
 const digestCount = z.number().int().min(0).max(250);
 const gmailDigestSchema = z.object({
-  from: z.iso.datetime(), to: z.iso.datetime(), scanned: digestCount, complete: z.boolean(),
+  from: z.iso.datetime(), to: z.iso.datetime(), scanned: digestCount, complete: z.boolean(), presentationComplete:z.boolean().optional(),
   counts: z.object({ career: digestCount, action: digestCount, security: digestCount, finance: digestCount, updates: digestCount, other: digestCount }),
   actionCount: digestCount.optional(),
   highlights: z.array(z.object({ category: digestCategory, subject: z.string().max(320), excerpt: z.string().max(440), actionCue: z.boolean(),
@@ -136,7 +136,7 @@ export function googleAuthorizationUrl(value: string): string {
 export type Account = z.infer<typeof accountSchema>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type Message = z.infer<typeof messageSchema>;
-export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; queryContinuation?:string; briefingReference?: {day:string;slot:string;index:number;kind?:'email'|'event'}|{queryRunId:string;index:number;kind:'email'|'event'} };
+export type ChatInput = { conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: true; briefingUnified?: true; queryContinuation?:string; briefingGmailSnapshot?:{day:string;slot:string}; briefingReference?: {day:string;slot:string;index:number;kind?:'email'|'event'}|{queryRunId:string;index:number;kind:'email'|'event'} };
 export type ChatResult = z.infer<typeof resultSchema>;
 
 const refreshRecord = z.strictObject({ v: z.literal(2), origin: z.string(), token: z.string().min(1) });

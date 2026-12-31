@@ -106,7 +106,7 @@ type Dependencies = {
   jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
   monitoring: Pick<MonitoringRepository, 'settings'>;
   jobsEnabled: () => boolean;
-  briefings: Pick<BriefingRepository, 'list' | 'settings'>;
+  briefings: Pick<BriefingRepository, 'list' | 'settings'> & Partial<Pick<BriefingRepository,'freshSettings'>>;
   digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
   connection: (userId: string) => Promise<string | null>;
@@ -128,7 +128,7 @@ export class CommandRouter {
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean; deviceTimezone?: string; freshRevision?:string; onContext?: (context: ToolResultContext) => void }): Promise<string> {
-    const broadInbox = command.kind === 'gmail' && (!!command.continuation?.window.aggregate || (!command.continuation && !!command.scope && !command.limit));
+    const broadInbox = command.kind === 'gmail' && (!!command.continuation?.window.aggregate || !!command.continuation?.window.oldestUnread || command.scope==="unread" || command.scope==="unreadToday" || (!command.continuation && !!command.scope && !command.limit));
     const timeout = AbortSignal.timeout(broadInbox ? 39_000 : 15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
@@ -188,11 +188,12 @@ export class CommandRouter {
               const context = command.continuation;
               const window = continuation(context);
               if (!window) return 'No further Gmail page is available for that search. Start a fresh inbox request.';
-              const summary = await digest.summarize(userId, { ...window, ...(context.focus ? { focus: context.focus } : {}) }, signal);
+              const guard=run?.freshRevision?async()=>{const current=await briefings.freshSettings?.(userId);return !!current?.includeGmail&&current.revision===run.freshRevision;}:undefined;
+              const summary = await digest.summarize(userId, { ...window, ...(context.focus ? { focus: context.focus } : {}) }, signal,...(guard?[guard]:[]));
               signal.throwIfAborted();
               const result = gmailResultContext(summary, window, context.focus, context.totals);
               if (result) run?.onContext?.(run?.freshRevision?freshGmailContext(result,summary,run.freshRevision):result);
-              return (result?.totals ? 'Combined review across batches: ' + result.totals.scanned + ' messages; ' + Object.entries(result.totals.counts).filter(([, n]) => n > 0).map(([k,n]) => k + ': ' + n).join(', ') + '. ' + (result.totals.matched === undefined ? '' : result.totals.matched + ' matching messages. ') + (result.totals.actionCount ?? 0) + ' possible action requests. ' + (summary.complete ? 'Reached the final page.' : 'More pages may exist.') + ' Counts may overlap if the inbox changed during pagination. Highlights below are from this batch.\n' : '') + 'Next batch of the same inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
+              return (result?.totals ? 'Combined review across batches: ' + result.totals.scanned + ' messages; ' + Object.entries(result.totals.counts).filter(([, n]) => n > 0).map(([k,n]) => k + ': ' + n).join(', ') + '. ' + (result.totals.matched === undefined ? '' : result.totals.matched + ' matching messages. ') + (result.totals.actionCount ?? 0) + ' possible action requests. ' + (summary.complete ? 'Reached the final page.' : 'More pages may exist.') + ' Counts may overlap if the inbox changed during pagination. Highlights below are from this batch.\n' : '') + 'Next batch of the same scoped inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
                 (context.focus ? formatFocusedDigest(summary, context.focus,!!run?.freshRevision) : formatDigest(summary,!!run?.freshRevision)) +
                 (result?.next && run?.onContext ? '\nSay “More emails” to continue this search.' : '');
             }
@@ -218,7 +219,8 @@ export class CommandRouter {
               ...(command.limit || latest ? { ...(!oldestUnread?{limit:command.limit??(aggregate?250:25)}:{}), ...(latest ? { latest: true } : {}) } : {}),
               ...(command.history || command.referenceWindow?.historical ? { historical: true as const } : command.period === 'week'||command.referenceWindow?.periodDays===7 ? { periodDays: 7 as const } : {}),
               ...(command.filters ? { filters: command.filters } : {}) };
-            const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal);
+            const guard=run?.freshRevision?async()=>{const current=await briefings.freshSettings?.(userId);return !!current?.includeGmail&&current.revision===run.freshRevision;}:undefined;
+            const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal,...(guard?[guard]:[]));
             signal.throwIfAborted();
             const result = gmailResultContext(summary, window, command.focus);
             if (result) run?.onContext?.(run?.freshRevision?freshGmailContext(result,summary,run.freshRevision):result);
