@@ -3,17 +3,17 @@
 Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCEPTANCE.md.
 
 - Last verified main: 09f5b03fb3ce3fa3656654701f5b47a03302e4ba (PR #100 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
-- F20 independent audit completed; P1 and P2 verified and merged; P3 in progress.
+- F20 independent audit completed; P1 and P2 verified and merged; P3 submitted for owner review.
 - Current task: P3 semantic routing and conversational intelligence; branch fix/p3-conversational-intelligence.
-- Next operation: verify P3 exact-head CI and finish the exact outstanding P3 criteria below; do not start P4.
+- Next operation is owner review of PR #101. Match the SHA in the [PR #101 verification record](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/101#issuecomment-8257459738) to the latest head before deciding. No automatic merge or P4.
 - No physical tests or release actions performed.
 - Baseline: 98 total; 50 FULFILLED, 37 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED.
-- Current status changes: F3.3, F4.6, F7.4, F8.2, F10.2, F18.5 PARTIAL → FULFILLED; F13.5/F13.7 PARTIAL → DEVICE_VERIFICATION_REQUIRED (implementation and regression evidence; exact-head gate below). Owner-approved feasible deferrals: none. New feature requirements: none.
+- Historical P1 status changes: F3.3, F4.6, F7.4, F8.2, F10.2, F18.5 PARTIAL → FULFILLED; F13.5/F13.7 PARTIAL → DEVICE_VERIFICATION_REQUIRED (implementation and regression evidence; exact-head gate below). Owner-approved feasible deferrals: none. New feature requirements: none.
 - Inventory recovery complete: F20_BASELINE.md (98 rows, exact wording, baseline evidence) and F20_CURRENT.md (current register). Unknown historical wording remains explicit.
 - Historical RELEASE_ACCEPTANCE.md evidence is preserved; P1 corrections are appended and independent audit statuses govern.
 
 ## Phase status
-P1/P2: merged, all four exact-head workflows passed. P3: in progress. P4–P9 pending.
+P1/P2: merged, all four exact-head workflows passed. P3 submitted for review. P4–P9 pending.
 
 ## Append after every task
 Date; owner instruction; verified base SHA; phase; exact criterion IDs; completed/incomplete items; source/test evidence; PR/head and CI links/results; six status counts (sum 98); explicit approved deviations or none; unresolved blockers; next task and resume point. Never overwrite historical baseline. Record interrupted work honestly. Generate next prompt only after receiving owner's next instruction.
@@ -129,3 +129,11 @@ Base main 09f5b03fb3ce3fa3656654701f5b47a03302e4ba. Resuming b73a16a80b95f1705d8
 6. F4.3 Add authorized on-device missed-call selection alongside reminders/alarms. Test local inventory, permission changes, changed selection, conflicting names, paging and action isolation.
 7. F4.4 Contextual reminder and Calendar proposals. Reuse exact selected evidence, support scheduling paraphrases, relative dates, corrections, zones, duration and lead across ordinary and briefing voice/text. Test partial fields, no defaults, clarification and explicit approval.
 8. F4.4 Regress stale selection, consent and duplicate/replay controls, private locked handoff and mobile mutation boundaries. Reconcile 98 rows and verify four workflows on the last commit. No P4 or merge.
+
+### P3 checklist results (2026-12-31)
+
+- 1–2. F1.2 semantic read and proposal recovery plus session, mode, grant, zone and replay checks. 3–4. F2.2 public entity refinements and conflicting evidence in chat and voice.
+- 5–6. F4.3 saved source, page and selection continuity, exact fresh result session checks, opt-in missed-call reads and local identity revalidation. 7–8. F4.4 selected evidence, relative timing and corrections, consent before sharing a derived local time, approval storage, locked handoff and retry checks.
+- Implemented on fix/p3-conversational-intelligence in 95f58cc1b8ce692b1053578280ea2b8f7ea28d62, c982d3752742c195742440307eee29b278b08e27, 1b628ea96e13fe968680eaf54ef50e2d20aa91d0 and the final session and typed-reference follow-up. See RELEASE_ACCEPTANCE.md for the exact tests and production paths. Earlier verification comments cover earlier commits only.
+- Four PARTIAL → FULFILLED changes. 65/20/1/0/11/1 → 69/16/1/0/11/1 = 98. No P3 software deferrals. Automated evidence only. Physical validation remains in the original device rows. No APK, F21, release or merge.
+- Final SHA, test totals and direct run links are in the [PR #101 verification record](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/101#issuecomment-8257459738). A missing or mismatched verification record means resume by checking all four workflows for the current head. Otherwise stop for the owner's merge decision. P4 is next only on explicit instruction.

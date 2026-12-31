@@ -59,3 +59,7 @@ P2 exit confirmed: PR #100 merged as 09f5b03fb3ce3fa3656654701f5b47a03302e4ba; [
 P3 PR #101 checkpoint: first backend run found a real persisted draft equality defect; revised code corrects it, extends ordinary contextual proposals and protects mobile selected-reference continuation. See PROGRESS.md and RELEASE_ACCEPTANCE.md; exact-head verification and remaining P3 gaps must be resolved before P4. No baseline or scope change.
 
 P3 third revision checkpoint: PR #101 implements additional production semantic proposal, web evidence, combined contextual schedule and device-local reference paths. Current acceptance ledger 65/20/1/0/11/1 = 98, 21 software/evidence gaps; F1.4 and F13.4 resolved in software with second-head Backend CI evidence and final-head verification mandatory. F1.2, F2.2, F4.3 and F4.4 still PARTIAL; exact residual software behaviors in RELEASE_ACCEPTANCE.md. No automatic merge or P4; no change to original roadmap or baseline.
+
+### P3 acceptance checkpoint (2026-12-31)
+
+The [PR #101 verification record](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/101#issuecomment-8257459738) controls the final SHA and workflow evidence. The P3 checklist in PROGRESS.md and evidence in RELEASE_ACCEPTANCE.md supersede earlier partial checkpoints for F1.2, F2.2, F4.3 and F4.4. Current ledger 69/16/1/0/11/1 = 98. The 17 partial or missing rows are F7.1, F9.2–3, F9.5–8, F9.12, F10.3, F11.3, F15.2, F18.9 and F19.2–6. No change to the baseline, sequence or device gate. Stop for owner review. P4 (R9/R11) requires a separate instruction.

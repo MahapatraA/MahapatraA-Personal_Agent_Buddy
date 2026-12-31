@@ -38,11 +38,11 @@ describe('M5 chat and conversations', () => {
   afterEach(async () => { if (ids.length) await getDatabase().delete(users).where(inArray(users.id, ids.splice(0))); });
   afterAll(closeDatabase);
 
-  it('keeps a semantic alarm draft under one session and grant, applies a correction, and only proposes once',async()=>{
+  it.each([false,true])('keeps a semantic alarm draft under one session and grant, applies a correction, and only proposes once (unified %s)',async unified=>{
     const generate=vi.fn<AIProvider['generate']>().mockResolvedValue({content:'{"intent":"alarm_proposal"}',toolCalls:[]});
     const {app}=mockApp(generate),a=await account(app),id=await conversation(app,a.auth),grant=randomUUID();
     const send=(message:string,actions=grant,requestId=randomUUID())=>request(app).post('/api/chat').set('Authorization',a.auth)
-      .send({...payload(id,message),requestId,allowActions:true,consentGrants:{actions},deviceTimezone:'UTC'}).expect(200);
+      .send({...payload(id,message),...(unified?{briefingUnified:true}:{}),requestId,allowActions:true,consentGrants:{actions},deviceTimezone:'UTC'}).expect(200);
     await send('Nudge me to stretch tomorrow');
     expect((await send('Actually day after tomorrow')).body.message.content).toContain('stretch');
     const key=randomUUID();
@@ -677,6 +677,7 @@ describe('M5 chat and conversations', () => {
     expect((await send('Read the Acme event')).body.message.content).toContain('No unique');
     expect((await send('Read the second one')).body.message.content).toContain('Acme review');
     expect((await send('Read it')).body.message.content).toContain('Acme review');
+    expect((await send('Read that meeting')).body.message.content).toContain('Acme review');
     expect((await send('Read the second email')).body.message.content).toContain('List the requested source first');
     await send('Summarise my recent emails');
     currentBinding.mockResolvedValue(randomUUID());

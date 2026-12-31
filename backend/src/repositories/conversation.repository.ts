@@ -133,13 +133,13 @@ export async function beginRun(db: Database, userId: string, id: string, request
     // Resolve under the same owner/conversation lock as the sequence and replay
     // checks. Read only user-authored turns and server metadata, not assistant data.
     const context = contextual ? await tx.select({ content: messages.content,
-      session:agentRuns.sessionId,localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
+      session:agentRuns.sessionId,briefingHash:agentRuns.briefingReferenceHash,localCommand: agentRuns.localCommand, status: agentRuns.status, finishedAt: agentRuns.finishedAt,
       createdAt: messages.createdAt, toolCalls: agentRuns.toolCalls, toolContext: agentToolContexts.context })
       .from(messages).innerJoin(agentRuns, and(eq(messages.runId, agentRuns.id), eq(messages.conversationId, agentRuns.conversationId)))
       .leftJoin(agentToolContexts, and(eq(agentToolContexts.runId, agentRuns.id), gt(agentToolContexts.expiresAt, now)))
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
-    const boundary=context.findIndex(turn=>turn.session!==(consent?.sessionId??null));
+    const boundary=context.findIndex(turn=>turn.session!==(consent?.sessionId??null)||!!turn.briefingHash!==!!referenceHash);
     if(boundary>=0)context.splice(boundary);
     let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
     const latest=context.at(-1);
@@ -148,8 +148,8 @@ export async function beginRun(db: Database, userId: string, id: string, request
     let invalidDraft=false;
     const slotReply=emailSlot(content);
     const previous=latest?.status==='completed'?latest.toolContext:null;
-    if(!briefingUnified&&!briefingActionOnly&&!briefingReference){
-      if(previous?.kind==='saved-briefing')
+    if(!briefingActionOnly&&!briefingReference&&!queryContinuation&&!briefingGmailSnapshot){
+      if(!briefingUnified&&previous?.kind==='saved-briefing')
         resolved=await savedFollowup(tx,userId,previous,content,now,deviceTimezone,allowActions?consent?.actions:undefined)??resolved;
       if(previous?.kind==='proposal-fields'&&!/^(?:search|show|read|schedule|set |find|list|check|reset|clear)\b/i.test(content)){
         const answer=proposalStep(content,previous.fields);

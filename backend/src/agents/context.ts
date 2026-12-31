@@ -232,11 +232,12 @@ function contextualStep(message: string, prior: Command | null, draft: EventDraf
     if(detail){
       const target=(detail[1]??detail[2]??'it').toLowerCase();
       const explicitEmail=/\b(?:email|message)$/.test(target),explicitEvent=/\b(?:event|meeting|appointment)$/.test(target);
-      const reference=/^(?:(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|10|[1-9])(?: one| item| email| event| meeting| appointment)?|it|that|this|that one|this one|the same one|again)$/.test(target);
+      const typedPronoun=/^(?:that|this|the same) (?:email|message|event|meeting|appointment)$/.test(target);
+      const reference=typedPronoun||/^(?:(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|10|[1-9])(?: one| item| email| event| meeting| appointment)?|it|that|this|that one|this one|the same one|again)$/.test(target);
       const named=/^the .+ (?:email|event|meeting|appointment)$/.test(target);
       if(reference||named){
         if(!latest||explicitEmail&&latest.kind!=='gmail'||explicitEvent&&latest.kind!=='calendar-page')return {plan:clarify('List the requested source first. No earlier result was reused.')};
-        const index=selectReadHandle(latest,target);
+        const index=selectReadHandle(latest,typedPronoun?'it':target);
         if(index===null)return {plan:{kind:'clarify',content:'No unique selectable result. Specify its number in the latest list or repeat the query.',readContext:{...latest,selected:undefined}}};
         return {plan:latest.kind==='gmail'?single({kind:'gmail',detail:{context:latest,index}}):single({kind:'calendar',pageContext:latest,detailIndex:index})};
       }
