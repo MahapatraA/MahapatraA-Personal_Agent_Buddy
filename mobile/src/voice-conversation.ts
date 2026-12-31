@@ -16,6 +16,7 @@ export interface ConversationVoicePort {
   foreground: () => boolean;
   ready: () => boolean;
   send: (text: string, allowActions: boolean) => Promise<string | null>;
+  replyComplete?: (reply:string,outcome:VoiceOutcome)=>void;
 }
 
 // Exact local stop command, never executed from a model reply or a retrieved result.
@@ -66,7 +67,7 @@ export class VoiceConversation {
   private current(generation: number) {
     return generation === this.generation && this.state.phase !== 'inactive' && this.port.foreground();
   }
-  start(system = false, initialNarration?: string) {
+  start(system = false, initialNarration?: string, initialComplete?: (outcome:VoiceOutcome)=>void) {
     if (this.state.phase !== 'inactive' || !this.port.foreground() || !this.port.ready() || this.port.voice.snapshot().phase !== 'idle') return false;
     const generation = ++this.generation;
     this.system = system; this.emptyRetries = 0; this.firstCapture = true;
@@ -74,7 +75,7 @@ export class VoiceConversation {
     this.expiry = setTimeout(() => { if (this.generation === generation) this.end('Voice session time limit reached. Start again when ready.'); }, MAX_VOICE_SESSION_MS);
     if (initialNarration?.trim()) {
       this.update({ phase: 'speaking' });
-      void this.port.voice.speak(initialNarration, 'conversation', outcome => this.finishedSpeaking(generation, outcome))
+      void this.port.voice.speak(initialNarration, 'conversation', outcome => {if(this.current(generation))initialComplete?.(outcome);this.finishedSpeaking(generation,outcome);})
         .catch(() => { if (this.generation === generation) this.end('Could not read the briefing.'); });
     } else this.listen(generation);
     return true;
@@ -126,7 +127,7 @@ export class VoiceConversation {
       if (!reply?.trim()) { this.end('Voice conversation stopped. Check your message or retry in chat.'); return; }
       if (this.port.voice.snapshot().phase !== 'idle') { this.end('Voice is busy. Your reply is available in chat.'); return; }
       this.update({ phase: 'speaking' });
-      await this.port.voice.speak(conversationalNarration(reply), 'conversation', outcome => this.finishedSpeaking(generation, outcome));
+      await this.port.voice.speak(conversationalNarration(reply), 'conversation', outcome => {if(this.current(generation))this.port.replyComplete?.(reply,reply.length>MAX_READ_ALOUD?{...outcome,truncated:true}:outcome);this.finishedSpeaking(generation,outcome);});
     } catch {
       if (this.generation === generation) this.end('Voice conversation stopped. Check your message or retry in chat.');
     }

@@ -26,7 +26,7 @@ import { ApplicationRepository } from '../applications/repository';
 import { NotificationService } from '../integrations/notifications/service';
 
 export type LocalCommandKind = 'gmail' | 'calendar' | 'jobs' | 'briefing' | 'reminder' | 'web' | 'applications' | 'notifications' | 'agent';
-export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number; recurrenceDays?:number[] } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow' | 'yesterday'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; continuation?: GmailResultContext } |
+export type LocalCommand = { kind: 'applications' } | { kind: 'notifications' } | { kind: 'reminder'; request: string; sourceBinding?: string; sourceRevision?:string; calendarSourceBinding?: string; deviceAlarm?: { title: string; when: string; dayEnteredAt?: number; recurrenceDays?:number[] } } | { kind: 'calendar'; eventRequest?: string; sourceTitle?: string; draftTitle?: string; draftDayEnteredAt?: number; sourceBinding?: string; sourceRevision?:string; window?: 'today' | 'tomorrow' | 'yesterday'; calendarHistory?:GmailHistory; calendarContinuation?:CalendarResultContext } | { kind: 'briefing'; fresh?: true } | { kind: 'gmail'; scope?: 'recent' | 'today' | 'unread' | 'unreadToday'; limit?: number; withinRecent?: boolean; focus?: GmailFocus; filters?: GmailFilters; period?: GmailPeriod; history?: GmailHistory; allHistory?: true; includeSender?:true; expectedBinding?:string; referenceWindow?:GmailResultContext['window']; continuation?: GmailResultContext } |
   { kind: 'jobs'; query: string; location: string; newOnly?: boolean } | { kind: 'jobs'; query: null; monitor?: string; monitorStatus?: boolean };
 
 const clean = (value: string) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
@@ -106,7 +106,7 @@ type Dependencies = {
   jobs: Pick<DiscoveryService, 'status' | 'preview' | 'previewNew'>;
   monitoring: Pick<MonitoringRepository, 'settings'>;
   jobsEnabled: () => boolean;
-  briefings: Pick<BriefingRepository, 'list' | 'settings'>;
+  briefings: Pick<BriefingRepository, 'list' | 'settings'> & Partial<Pick<BriefingRepository,'freshSettings'>>;
   digest: Pick<GmailDigestService, 'summarize'>;
   now: () => Date;
   connection: (userId: string) => Promise<string | null>;
@@ -128,7 +128,7 @@ export class CommandRouter {
       connection: async userId => { const [row] = await getDatabase().select().from(calendarConnections).where(eq(calendarConnections.userId, userId)); return row?.writeAccess ? row.connectionId : null; }, ...dependencies };
   }
   async execute(command: LocalCommand, userId: string, parent?: AbortSignal, run?: { id: string; allowActions: boolean; deviceTimezone?: string; freshRevision?:string; onContext?: (context: ToolResultContext) => void }): Promise<string> {
-    const broadInbox = command.kind === 'gmail' && (!!command.continuation?.window.aggregate || (!command.continuation && !!command.scope && !command.limit));
+    const broadInbox = command.kind === 'gmail' && (!!command.continuation?.window.aggregate || !!command.continuation?.window.oldestUnread || command.scope==="unread" || command.scope==="unreadToday" || (!command.continuation && !!command.scope && !command.limit));
     const timeout = AbortSignal.timeout(broadInbox ? 39_000 : 15000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     try {
@@ -188,11 +188,12 @@ export class CommandRouter {
               const context = command.continuation;
               const window = continuation(context);
               if (!window) return 'No further Gmail page is available for that search. Start a fresh inbox request.';
-              const summary = await digest.summarize(userId, { ...window, ...(context.focus ? { focus: context.focus } : {}) }, signal);
+              const guard=run?.freshRevision?async()=>{const current=await briefings.freshSettings?.(userId);return !!current?.includeGmail&&current.revision===run.freshRevision;}:undefined;
+              const summary = await digest.summarize(userId, { ...window, ...(context.focus ? { focus: context.focus } : {}) }, signal,...(guard?[guard]:[]));
               signal.throwIfAborted();
               const result = gmailResultContext(summary, window, context.focus, context.totals);
               if (result) run?.onContext?.(run?.freshRevision?freshGmailContext(result,summary,run.freshRevision):result);
-              return (result?.totals ? 'Combined review across batches: ' + result.totals.scanned + ' messages; ' + Object.entries(result.totals.counts).filter(([, n]) => n > 0).map(([k,n]) => k + ': ' + n).join(', ') + '. ' + (result.totals.matched === undefined ? '' : result.totals.matched + ' matching messages. ') + (result.totals.actionCount ?? 0) + ' possible action requests. ' + (summary.complete ? 'Reached the final page.' : 'More pages may exist.') + ' Counts may overlap if the inbox changed during pagination. Highlights below are from this batch.\n' : '') + 'Next batch of the same inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
+              return (result?.totals ? 'Combined review across batches: ' + result.totals.scanned + ' messages; ' + Object.entries(result.totals.counts).filter(([, n]) => n > 0).map(([k,n]) => k + ': ' + n).join(', ') + '. ' + (result.totals.matched === undefined ? '' : result.totals.matched + ' matching messages. ') + (result.totals.actionCount ?? 0) + ' possible action requests. ' + (summary.complete ? 'Reached the final page.' : 'More pages may exist.') + ' Counts may overlap if the inbox changed during pagination. Highlights below are from this batch.\n' : '') + 'Next batch of the same scoped inbox search (' + context.window.from + ' to ' + context.window.to + ' UTC). Gmail results can change between pages.\n' +
                 (context.focus ? formatFocusedDigest(summary, context.focus,!!run?.freshRevision) : formatDigest(summary,!!run?.freshRevision)) +
                 (result?.next && run?.onContext ? '\nSay “More emails” to continue this search.' : '');
             }
@@ -201,31 +202,32 @@ export class CommandRouter {
             const today = command.scope === 'today' || command.scope === 'unreadToday';
             const unread = command.scope === 'unread' || command.scope === 'unreadToday';
             const timezone = today || command.period === 'yesterday' || command.history ? await commandZone() : 'UTC';
-            const latest = (!!command.limit || command.allHistory === true) && !today && !command.withinRecent && !command.period && !command.history;
+            const latest = command.referenceWindow ? !!command.referenceWindow.latest : (!!command.limit || command.allHistory === true) && !today && !command.withinRecent && !command.period && !command.history;
             const historical = command.history ? historyWindow(command.history, instant, timezone) : undefined;
             if (command.history && !historical) return 'Choose a valid past or current date range since 1970. Dates use ' + timezone + '. No email was accessed.';
-            const to = historical?.to ?? (command.period === 'yesterday' ? localDayStart(timezone, instant) : instant);
-            const from = historical?.from ?? (latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
+            const to = command.referenceWindow ? new Date(command.referenceWindow.to) : historical?.to ?? (command.period === 'yesterday' ? localDayStart(timezone, instant) : instant);
+            const from = command.referenceWindow ? new Date(command.referenceWindow.from) : historical?.from ?? (latest ? new Date(0) : command.period === 'yesterday' ? localDayStart(timezone, new Date(+to - 1)) :
               today ? localDayStart(timezone, to) : new Date(+to - (command.period === 'week' ? 7 : 1) * 86400000));
             signal.throwIfAborted();
-            const oldestUnread=unread&&!command.limit;
+            const oldestUnread=unread;
             const aggregate = !command.limit&&!oldestUnread;
             let unreadBatch=10;
             if(oldestUnread){try{unreadBatch=(await savedSettings()).incrementalGmailBatch??10;}catch{/* optional configuration unavailable, bounded default */}}
-            const window = { from, to, unreadOnly: unread,
+            const window = { from, to, unreadOnly: unread, presentationLimit:10, ...(command.expectedBinding?{expectedBinding:command.expectedBinding}:{}), ...(command.includeSender?{includeSender:true as const}:{}),
               ...(aggregate ? { aggregate: true as const } : {}),
-              ...(oldestUnread ? {oldestUnread:true as const,limit:unreadBatch} : {}),
-              ...(command.limit || latest ? { limit: command.limit ?? (oldestUnread?unreadBatch:aggregate ? 250 : 25), ...(latest ? { latest: true } : {}) } : {}),
-              ...(command.history ? { historical: true as const } : command.period === 'week' ? { periodDays: 7 as const } : {}),
+              ...(oldestUnread ? {oldestUnread:true as const,limit:Math.min(command.limit??unreadBatch,10)} : {}),
+              ...(command.limit || latest ? { ...(!oldestUnread?{limit:command.limit??(aggregate?250:25)}:{}), ...(latest ? { latest: true } : {}) } : {}),
+              ...(command.history || command.referenceWindow?.historical ? { historical: true as const } : command.period === 'week'||command.referenceWindow?.periodDays===7 ? { periodDays: 7 as const } : {}),
               ...(command.filters ? { filters: command.filters } : {}) };
-            const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal);
+            const guard=run?.freshRevision?async()=>{const current=await briefings.freshSettings?.(userId);return !!current?.includeGmail&&current.revision===run.freshRevision;}:undefined;
+            const summary = await digest.summarize(userId, { ...window, ...(command.focus ? { focus: command.focus } : {}) }, signal,...(guard?[guard]:[]));
             signal.throwIfAborted();
             const result = gmailResultContext(summary, window, command.focus);
             if (result) run?.onContext?.(run?.freshRevision?freshGmailContext(result,summary,run.freshRevision):result);
-            const label = latest ? (unread ? 'Unread inbox' : 'Inbox') + ' (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' :
+            const label = command.referenceWindow ? 'Original query window '+from.toISOString()+' to '+to.toISOString()+' UTC' : latest ? (unread ? 'Unread inbox' : 'Inbox') + ' (no date restriction)' : today ? (unread ? 'Unread inbox today (' : 'Today (') + timezone + ')' :
               (unread ? 'Unread inbox, ' : 'Inbox, ') + (historical ? historical.label : command.period === 'yesterday' ? 'yesterday (' + timezone + ')' : command.period === 'week' ? 'last 7 days' : 'last 24 hours');
             const filterLabel = command.filters ? ' · ' + [command.filters.sender ? 'From ' + command.filters.sender : '', command.filters.subject ? 'Subject contains “' + command.filters.subject + '”' : ''].filter(Boolean).join(' · ') : '';
-            return (oldestUnread?'Oldest unread batch (up to '+unreadBatch+'); ':command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + filterLabel + '\n' +
+            return (oldestUnread?'Oldest unread batch (up to '+Math.min(command.limit??unreadBatch,10)+'); ':command.limit ? 'Up to ' + command.limit + ' messages in Gmail result order · ' : '') + label + filterLabel + '\n' +
               (command.focus ? formatFocusedDigest(summary, command.focus,!!run?.freshRevision) : formatDigest(summary,!!run?.freshRevision)) +
               (result?.next && run?.onContext ? '\nSay “More emails” to continue this search.' : '');
           }

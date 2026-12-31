@@ -38,7 +38,7 @@ export const dailyBriefings = pgTable('daily_briefings', {
   gmailDigest: jsonb('gmail_digest').$type<GmailDigest>(),
   calendarStatus: text('calendar_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),
   events: jsonb('events').$type<CalendarEvent[]>().notNull().default([]),
-  incrementalReview: jsonb('incremental_review').$type<{ previouslyReviewed: number; newReviewed: number; newlyReceived?:number; sweepComplete: boolean }>(),
+  incrementalReview: jsonb('incremental_review').$type<{ previouslyReviewed: number; newReviewed: number; newlyReceived?:number; previouslyPresented?:number;pendingReoffered?:number; revision?:string; sweepComplete: boolean }>(),
   reminders: jsonb('reminders').$type<{id: string; at: string}[]>(),
   reminderStatus: text('reminder_status').$type<'available' | 'unavailable' | 'not_requested'>(),
   jobsStatus: text('jobs_status').$type<'available' | 'unavailable' | 'not_requested'>().notNull().default('not_requested'),

@@ -20,6 +20,7 @@ export function queryIntent(question:string,latest?:QueryKind):QueryKind|undefin
   if(latest&&/^(?:what about|how about|only|just) (?:today|tomorrow|yesterday|unread(?: ones)?|from .+|the last .+|last .+|since .+|between .+)$/.test(q))return latest;
   if(/^(?:more|next batch of|show (?:me )?more|read more|load more) (?:emails?|messages?|gmail results)$/.test(q))return 'email';
   if(/\b(?:remind|schedule|book|create|add|call|first|second|third|fourth|fifth|that|this one|it)\b/.test(q))return undefined;
+  if(/^who (?:emailed|mailed) me\b|^which recruiters? emailed me\b/.test(q))return 'email';
   if(/\b(?:emails?|gmail|inbox|mail)\b/.test(q)&&(
       /\b(?:from|between|since|on \d|last|past|yesterday|fresh|new|recent|unread|subject)\b/.test(q)||
       /^(?:summari[sz]e|search|find|check|list)\b/.test(q)))return 'email';

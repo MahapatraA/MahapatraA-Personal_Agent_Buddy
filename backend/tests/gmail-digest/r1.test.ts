@@ -5,6 +5,7 @@ import { CommandRouter } from '../../src/agents/commands';
 import { gmailResultContext } from '../../src/agents/tool-context';
 import { historyWindow } from '../../src/integrations/gmail-digest/history';
 import { scanInboxPages, inboxQuery } from '../../src/integrations/gmail-digest/scan';
+import { ExpiredInboxCursor } from '../../src/integrations/gmail-digest/incremental';
 import { buildDigest } from '../../src/integrations/gmail-digest/digest';
 
 const now = new Date('2031-01-02T10:00:00Z');
@@ -150,4 +151,52 @@ it('carries a typed Gmail interview cue into a standalone alarm draft, requiring
   expect(propose).not.toHaveBeenCalled();
   expect(await router.execute(completed.command,'owner',undefined,{...run,allowActions:true})).toContain('No alarm was scheduled yet');
   expect(propose).toHaveBeenCalledOnce();
+});
+
+describe('P2 scoped historical queries',()=>{
+  it('routes natural calendar periods and counted filtered unread requests',()=>{
+    expect(planRequest('Who emailed me yesterday?')).toMatchObject({kind:'single',command:{kind:'gmail',period:'yesterday',includeSender:true}});
+    expect(planRequest('Show me interview emails from last month.')).toMatchObject({kind:'single',command:{kind:'gmail',history:{period:'lastMonth'},focus:'interview'}});
+    expect(planRequest('Find assessment emails from the last two weeks.')).toMatchObject({kind:'single',command:{kind:'gmail',history:{days:14},focus:'assessment'}});
+    expect(planRequest('Show 5 unread emails from recruiter@example.org with subject "Interview" from last month')).toMatchObject({kind:'single',command:{kind:'gmail',scope:'unread',limit:5,filters:{sender:'recruiter@example.org',subject:'Interview'},history:{period:'lastMonth'}}});
+    expect(historyWindow({period:'lastMonth'},new Date('2026-12-31T10:00:00Z'),'Asia/Kolkata')).toMatchObject({from:new Date('2026-10-31T18:30:00Z'),to:new Date('2026-11-30T18:30:00Z')});
+  });
+  it('matches only a unique sender from the current binding-scoped result',()=>{
+    const d=buildDigest({items:[mail('1')],complete:true,bindingId},from,now,undefined,false,true,true);
+    const result=gmailResultContext(d,window)!;
+    const previous=turn('Who emailed me yesterday?','gmail',{toolContext:result});
+    expect(planWithContext('Show unread emails from this sender',[previous],now)).toMatchObject({kind:'single',command:{kind:'gmail',filters:{sender:'secondary@example.org'},expectedBinding:bindingId}});
+    expect(planWithContext('Show unread emails from this sender',[],now)).toMatchObject({kind:'clarify'});
+  });
+  it('limits presentation per page and continues without silently discarding the eleventh item',async()=>{
+    const rows=Array.from({length:12},(_,i)=>mail('m'+i));
+    const search=vi.fn(async(_q:string,t?:string,_s?:AbortSignal,size=5)=>{
+      const at=Number(t??0);return {items:rows.slice(at,at+size),nextPageToken:at+size<rows.length?String(at+size):null};
+    });
+    const w={...window,aggregate:true as const,presentationLimit:10};
+    const first=await scanInboxPages(search,w,AbortSignal.timeout(1000),undefined,id=>id.padEnd(64,'a').replace(/m/g,'a'));
+    expect(first.items).toHaveLength(10);expect(first.complete).toBe(false);
+    const second=await scanInboxPages(search,{...w,cursor:first.next},AbortSignal.timeout(1000),undefined,id=>id.padEnd(64,'a').replace(/m/g,'a'));
+    expect(second.items.map(x=>x.id)).toEqual(['m10','m11']);expect(second.complete).toBe(true);
+  });
+  it('ranks an interview ahead of ten routine review cues and retains literal adjacent timing without inventing commitment',()=>{
+    const routine=Array.from({length:10},(_,i)=>mail('r'+i,'Routine update','Please review the document.'));
+    const interview=mail('interview','Interview invitation','Your interview is scheduled. It will be on 2031-01-03 at 10 AM UTC.');
+    const d=buildDigest({items:[...routine,interview],complete:true},from,now);
+    expect(d.highlights[0]).toMatchObject({messageId:'interview',actions:expect.arrayContaining([expect.objectContaining({kind:'interview',timing:'on 2031-01-03 at 10 AM UTC'})])});
+    expect(d.highlights.length).toBe(10);
+  });
+});
+
+it('recovers an expired ordinary historical cursor without redisclosing already presented IDs',async()=>{
+  const rows=[mail('a'),mail('b'),mail('c')];
+  const key=(id:string)=>id.repeat(64);
+  const search=vi.fn(async(_q:string,token?:string)=>{
+    if(token==='expired')throw new ExpiredInboxCursor('expired');
+    return {items:token==='next'?[rows[1],rows[2]]:rows.slice(0,2),nextPageToken:token?'': 'next'};
+  });
+  const w={...window,aggregate:true as const,presentationLimit:2,cursor:{pageToken:'expired',skip:0,reviewedHashes:[key('a')]}};
+  const result=await scanInboxPages(search,w,AbortSignal.timeout(1000),undefined,key);
+  expect(result.items.map(x=>x.id)).toEqual(['b','c']);expect(result.complete).toBe(true);
+  expect(search.mock.calls.map(c=>c[1])).toEqual(['expired',undefined,'next']);
 });

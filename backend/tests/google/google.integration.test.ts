@@ -92,7 +92,7 @@ describe('Google persistence', () => {
     const rows=[{id:'older',at:20},{id:'first',at:30},{id:'second',at:40},{id:'later',at:90}];
     const list=vi.spyOn(client,'listIds').mockImplementation(async(_token,query,count,page)=>{
       const start=Number(/after:(\d+)/.exec(query)?.[1]??'-1')+1,end=Number(/before:(\d+)/.exec(query)?.[1]);
-      expect(query).toContain('is:unread');expect(query).toContain('from:hiring@example.org');expect(count).toBe(2);
+      expect(query).toContain('is:unread');expect(query).toContain('from:hiring@example.org');expect(count).toBe(500);
       const matches=rows.filter(r=>r.at>=start&&r.at<end).sort((a,b)=>b.at-a.at).map(r=>r.id),skip=Number(page??0);
       return {ids:matches.slice(skip,skip+count),next:matches.length>skip+count?String(skip+count):null};
     });
@@ -108,7 +108,7 @@ describe('Google persistence', () => {
     expect(second.complete).toBe(true);
     expect(read.mock.calls.map(c=>c[1])).toEqual(expect.arrayContaining(['first','second','later']));
     expect(read).toHaveBeenCalledTimes(3);
-    expect(list.mock.calls.every(c=>c[2]===2)).toBe(true);
+    expect(list.mock.calls.every(c=>c[2]===500)).toBe(true);
   });
   it('removes stored credentials even when OAuth configuration is unavailable', async () => {
     const a = await account();

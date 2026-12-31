@@ -11,8 +11,8 @@ type Part = { mimeType?: string; filename?: string; headers?: z.infer<typeof hea
 const partSchema: z.ZodType<Part> = z.object({ mimeType: z.string().optional(), filename: z.string().optional(),
   headers: z.array(headerSchema).optional(), body: z.object({ data: z.string().optional() }).optional(),
   get parts() { return z.array(partSchema).optional(); } });
-const messageSchema = z.object({ id: messageId, snippet: z.string().optional(), internalDate:z.string().regex(/^\d{1,16}$/).optional(), payload: partSchema.optional() });
-export const mailSchema = z.strictObject({ id: messageId, from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string(), internalDate:z.number().int().nonnegative().optional() });
+const messageSchema = z.object({ id: messageId, snippet: z.string().optional(), labelIds:z.array(z.string()).optional(), internalDate:z.string().regex(/^\d{1,16}$/).optional(), payload: partSchema.optional() });
+export const mailSchema = z.strictObject({ id: messageId, from: z.string(), subject: z.string(), date: z.string(), snippet: z.string(), text: z.string(), internalDate:z.number().int().nonnegative().optional(), labelIds:z.array(z.string()).optional() });
 export const searchSchema = z.strictObject({ items: z.array(mailSchema).max(5), nextPageToken: z.string().nullable() });
 export type Mail = z.infer<typeof mailSchema>;
 
@@ -34,16 +34,16 @@ export class GoogleClient extends GoogleOAuthClient {
   async profile(access: string) {
     return checked(z.object({ emailAddress: z.email().max(320) }), await this.gmail('/profile?fields=emailAddress', access));
   }
-  async read(access: string, id: string, signal?: AbortSignal, metadata = false): Promise<Mail> {
+  async read(access: string, id: string, signal?: AbortSignal, metadata = false, includeLabels=false): Promise<Mail> {
     const safeId = checked(messageId, id);
     const params = new URLSearchParams({ format: metadata ? 'metadata' : 'full' });
     if (metadata) for (const name of ['From', 'Subject', 'Date']) params.append('metadataHeaders', name);
     const result = checked(messageSchema, await this.gmail('/messages/' + encodeURIComponent(safeId) + '?' + params, access, signal));
     const header = (name: string) => (result.payload?.headers?.find(h => h.name.toLowerCase() === name)?.value ?? '').slice(0, 500);
-    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload), ...(result.internalDate&&Number.isSafeInteger(Number(result.internalDate))?{internalDate:Number(result.internalDate)}:{}) };
+    return { id: result.id, from: header('from'), subject: header('subject'), date: header('date'), snippet: (result.snippet ?? '').slice(0, 500), text: metadata ? '' : plainText(result.payload), ...(includeLabels&&result.labelIds?{labelIds:result.labelIds}:{}), ...(result.internalDate&&Number.isSafeInteger(Number(result.internalDate))?{internalDate:Number(result.internalDate)}:{}) };
   }
   async listIds(access: string, query: string, pageSize: number, pageToken?: string, signal?: AbortSignal) {
-    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 25) throw new Error('Invalid Gmail page size');
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw new Error('Invalid Gmail page size');
     const params = new URLSearchParams({ maxResults: String(pageSize), q: query, fields: 'messages(id),nextPageToken' });
     if (pageToken) params.set('pageToken', pageToken);
     let raw: unknown;
@@ -59,8 +59,10 @@ export class GoogleClient extends GoogleOAuthClient {
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 25) throw new Error('Invalid Gmail page size');
     const params = new URLSearchParams({ maxResults: String(pageSize), q: query });
     if (pageToken) params.set('pageToken', pageToken);
-    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(pageSize).optional(), nextPageToken: z.string().max(2048).optional() }),
-      await this.gmail('/messages?' + params, access, signal));
+    let raw:unknown;
+    try{raw=await this.gmail('/messages?'+params,access,signal);}
+    catch(error){if(pageToken&&error instanceof GoogleRequestError&&error.providerStatus===400)throw new ExpiredInboxCursor('Gmail page expired');throw error;}
+    const result = checked(z.object({ messages: z.array(z.object({ id: messageId })).max(pageSize).optional(), nextPageToken: z.string().max(2048).optional() }),raw);
     const items: Mail[] = [];
     const ids = result.messages ?? [];
     for (let i = 0; i < ids.length; i += 5) {

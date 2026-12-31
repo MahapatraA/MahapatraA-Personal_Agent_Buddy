@@ -32,6 +32,9 @@ export function filteredGmailIntent(text: string): GmailCommand | null {
   const scoped = (...args: Parameters<typeof command>): GmailCommand => ({
     ...command(...args), ...(historical ? { history: historical.history } : {})
   });
+  const who=/^who (?:emailed|mailed) me$/i.exec(raw);
+  if(who)return {...scoped(undefined,date),includeSender:true};
+  if(/^which recruiters? emailed me$/i.test(raw))return {...scoped('career',date),includeSender:true};
   const direct = /^(?:(?:which|what) (?:of my |my )?(?:unread )?(?:emails?|messages?) (?:need|require) (?:a )?(reply|response|action|confirmation)|(?:do I have any|any|show me|list) (?:unread )?(?:emails?|messages?) (?:that |which )?(?:need|require|requiring) (?:a )?(reply|response|action|confirmation)|(?:what|which|any|are there any|show me) (?:email |inbox )?deadlines? (?:in|from) my (?:emails?|inbox|gmail))$/i.exec(raw);
   if (direct) {
     const key = (direct[1] ?? direct[2] ?? 'deadline').toLowerCase();
@@ -49,6 +52,11 @@ export function filteredGmailIntent(text: string): GmailCommand | null {
   const mail = /^(.*?)\b(?:gmail messages|gmail emails|gmails|gmail|emails?|mails?|inbox(?: messages)?)(?: (.*))?$/i.exec(request[1]);
   if (!mail) return null;
   let before = mail[1].trim().toLowerCase();
+  const counted=/^(?:my )?(?:the )?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten) /.exec(before);
+  const words:Record<string,number>={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
+  const limit=counted?(words[counted[1]]??Number(counted[1])):undefined;
+  if(limit!==undefined&&(limit<1||limit>25))return null;
+  if(counted)before=before.slice(counted[0].length);
   let after = mail[2] ?? '';
   const filters: GmailFilters = {};
   const sender = /^from (\S+)(?: (.*))?$/i.exec(after);
@@ -80,6 +88,6 @@ export function filteredGmailIntent(text: string): GmailCommand | null {
     focus = value;
   }
   if (today && (historical || (date && date !== 'today'))) return null;
-  if (!focus && !Object.keys(filters).length && !periodOf(date) && !historical) return null; // legacy plain digest
-  return { ...scoped(focus, today ? 'today' : date, unread, filters), ...(allHistory ? { allHistory: true } : {}) };
+  if (!focus && !Object.keys(filters).length && !periodOf(date) && !historical && !limit) return null; // legacy plain digest
+  return { ...scoped(focus, today ? 'today' : date, unread, filters), ...(limit?{limit}:{}), ...(limit&&/24 hours/.test(date)?{withinRecent:true}:{}), ...(allHistory ? { allHistory: true } : {}) };
 }

@@ -1,0 +1,1 @@
+ALTER TABLE "gmail_briefing_reviewed" ADD COLUMN "security_redacted" boolean DEFAULT false NOT NULL;

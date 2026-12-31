@@ -86,7 +86,7 @@ export async function deleteConversation(db: Database, userId: string, id: strin
 }
 export type BeginRun = { replayed: true; run: AgentRun; message: Message | null } |
   { replayed: false; run: AgentRun; history: Message[]; plan: RequestPlan | null };
-export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string, queryContinuation?:string, consent?:ChatConsent): Promise<BeginRun> {
+export async function beginRun(db: Database, userId: string, id: string, requestId: string, content: string, useMemory = false, allowActions = false, localCommand: LocalCommandKind | null = null, contextual = false, briefingActionOnly = false, briefingUnified = false, briefingReference?: BriefingReference, deviceTimezone?: string, queryContinuation?:string, consent?:ChatConsent, briefingGmailSnapshot?:{day:string;slot:string}): Promise<BeginRun> {
   return db.transaction(async tx => {
     await lockOwner(tx, userId);
     const [row] = await tx.select().from(conversations).where(owner(userId, id)).for('update');
@@ -95,12 +95,12 @@ export async function beginRun(db: Database, userId: string, id: string, request
     await assertChatConsent(tx,userId,consent);
     await expireRuns(tx, id, now);
     const [existing] = await tx.select().from(agentRuns).where(and(eq(agentRuns.conversationId, id), eq(agentRuns.requestId, requestId)));
-    const referenceHash=briefingReference||briefingActionOnly||briefingUnified?createHash('sha256').update(JSON.stringify([briefingReference??null,deviceTimezone,briefingActionOnly,briefingUnified,...(queryContinuation?[queryContinuation]:[])])).digest('hex'):null;
+    const referenceHash=briefingReference||briefingActionOnly||briefingUnified?createHash('sha256').update(JSON.stringify([briefingReference??null,deviceTimezone,briefingActionOnly,briefingUnified,...(queryContinuation?[queryContinuation]:[]),...(briefingGmailSnapshot?[["saved-gmail",briefingGmailSnapshot.day,briefingGmailSnapshot.slot]]:[])])).digest('hex'):null;
     // Keep the legacy briefing hash for source authorization; it is not a
     // complete request identity. Legacy ordinary runs with an unknown zone
     // cannot safely replay; never silently assume the old device timezone.
     const zone = deviceTimezone === undefined ? null : new Intl.DateTimeFormat('en', {timeZone:deviceTimezone}).resolvedOptions().timeZone;
-    const requestIdentity = createHash('sha256').update(JSON.stringify(['buddy-request-v2', content, useMemory, allowActions, zone, briefingActionOnly, briefingUnified, briefingReference ? ('queryRunId' in briefingReference ? [briefingReference.queryRunId,briefingReference.kind,briefingReference.index] : [briefingReference.day,briefingReference.slot,briefingReference.kind??'email',briefingReference.index]) : null, queryContinuation??null,consent?.sessionId??null,consent?.actions??null,consent?.memory??null])).digest('hex');
+    const requestIdentity = createHash('sha256').update(JSON.stringify(['buddy-request-v2', content, useMemory, allowActions, zone, briefingActionOnly, briefingUnified, briefingReference ? ('queryRunId' in briefingReference ? [briefingReference.queryRunId,briefingReference.kind,briefingReference.index] : [briefingReference.day,briefingReference.slot,briefingReference.kind??'email',briefingReference.index]) : null, queryContinuation??null,consent?.sessionId??null,consent?.actions??null,consent?.memory??null,...(briefingGmailSnapshot?[["saved-gmail",briefingGmailSnapshot.day,briefingGmailSnapshot.slot]]:[])])).digest('hex');
     if (existing) {
       const items = await tx.select().from(messages).where(eq(messages.runId, existing.id));
       if (items.find(m => m.role === 'user')?.content !== content || existing.useMemory !== useMemory || existing.allowActions !== allowActions || (existing.requestIdentity ? existing.requestIdentity !== requestIdentity : !referenceHash || existing.briefingReferenceHash !== referenceHash || (useMemory || allowActions) && (!existing.sessionId || existing.sessionId!==consent?.sessionId || existing.actionsGrant!==(consent?.actions??null) || existing.memoryGrant!==(consent?.memory??null)))) throw conflict('Request ID already used with different input.');
@@ -131,7 +131,21 @@ export async function beginRun(db: Database, userId: string, id: string, request
       .where(and(eq(messages.conversationId, id), eq(messages.role, 'user'), lt(messages.sequence, row.nextSequence)))
       .orderBy(desc(messages.sequence)).limit(CONTEXT_TURNS) : [];
     let resolved = contextual ? planWithContext(content, context.reverse(), now) : null;
-    if(queryContinuation){
+    if(briefingGmailSnapshot){
+      // A fresh scoped rescan of the saved aggregate interval, skipping only
+      // displayed IDs; no model input or raw provider token crosses the client.
+      const [snap]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,briefingGmailSnapshot.day),eq(dailyBriefings.slot,briefingGmailSnapshot.slot)));
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
+      resolved={kind:'clarify',content:'That saved inbox digest is unavailable or no longer authorized. Start a fresh authorized inbox query.'};
+      const digest=snap?.gmailDigest,binding=snap?.gmailBindingId;
+      const page=/^(?:(?:show|read|load) (?:me )?)?(?:more|next(?: batch of)?|next page of) (?:emails?|messages?|gmail results)[?.!]?$/i.test(content.trim());
+      if(briefingUnified&&page&&pref?.enabled&&pref.includeGmail&&pref.includeGmailDigest&&!snap?.incrementalReview&&digest&&binding&&binding===connection?.bindingId&&connection.connectedAt<=snap.generatedAt){
+        const reviewedHashes=digest.highlights.flatMap(h=>h.messageId?[createHash('sha256').update(binding+':'+h.messageId).digest('hex')]:[]);
+        resolved={kind:'single',command:{kind:'gmail',continuation:{kind:'gmail',bindingId:binding,sourceRevision:pref.revision,
+          window:{from:digest.from,to:digest.to,historical:true,aggregate:true,presentationLimit:10},events:[],next:{pageToken:null,skip:0,reviewedHashes}}}};
+      }
+    }else if(queryContinuation){
       const context=briefingUnified?await getFreshContext(tx,userId,id,queryContinuation,now):null;
       resolved=context?planFreshContinuation(content,context):{kind:'clarify',content:'That query has expired or is no longer authorized. Repeat it before requesting more results.'};
     }else if(briefingReference&&'queryRunId' in briefingReference){

@@ -1,0 +1,2 @@
+ALTER TABLE "gmail_briefing_reviewed" ADD COLUMN "presented_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "gmail_briefing_reviewed" ADD COLUMN "last_offered_at" timestamp with time zone DEFAULT now() NOT NULL;

@@ -48,6 +48,10 @@ export function createBriefingsRouter(repository = new BriefingRepository(), ena
     if(!session)throw new HttpError(409,'Briefing session no longer authorized.');
     res.json(session.access);
   });
+  router.post('/gmail-presented',async(req,res)=>{
+    const {snapshot,indices}=parse(z.strictObject({snapshot:snapshotKey,indices:z.array(z.number().int().min(0).max(9)).min(1).max(10)}),req.body);
+    res.json(await repository.acknowledgeGmailHighlights(userId(req),snapshot,[...new Set(indices)]));
+  });
   router.post('/resolve', async (req,res) => {
     const input=parse(semanticInput,req.body),owner=userId(req);
     const session=await repository.sessionSnapshot(owner,input.snapshot);

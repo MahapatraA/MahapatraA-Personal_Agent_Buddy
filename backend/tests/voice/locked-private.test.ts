@@ -105,6 +105,12 @@ describe('authenticated private locked voice', () => {
     await expect(answer('Tell me more')).rejects.toMatchObject({status:401});
     expect(f.generate).not.toHaveBeenCalled();
   });
+  it('routes a natural last-month email query only inside the authorized Gmail scope',async()=>{
+    const f=fixture(['email']),token=await f.authorize();
+    await f.service.privateAnswer(f.parent,token,'Show interview emails from last month');
+    expect(f.scan).toHaveBeenCalledWith('owner',expect.objectContaining({from:new Date('2026-10-31T18:30:00Z'),to:new Date('2026-11-30T18:30:00Z'),historical:true,expectedBinding:'gmail-binding'}),expect.anything(),expect.any(Function));
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it('binds a historical filtered inbox query and its cursor to the authenticated owner', async () => {
     const f=fixture(['email','event']); const token=await f.authorize();
     const answer=(q:string)=>f.service.privateAnswer(f.parent,token,q);

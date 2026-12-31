@@ -22,8 +22,8 @@ export interface VoiceDevice {
   speak(text: string, done: () => void, error: () => void): void;
   stopSpeaking(): Promise<void>;
 }
-export type VoiceOutcome = { cancelled: boolean; error: string; code?: string; retryable?: boolean };
-type Session = { purpose?: 'reply' | 'caller' | DictationPurpose; complete?: (outcome: VoiceOutcome) => void; kind: 'dictation' | 'playback'; cancelled: boolean; started: boolean; stopping?: boolean; retryStartup?: boolean; finalSeen?: boolean; wakeNoSpeech?: boolean; ready?: boolean; code?: string; terminalError?: string; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
+export type VoiceOutcome = { cancelled: boolean; error: string; code?: string; retryable?: boolean; truncated?:boolean };
+type Session = { purpose?: 'reply' | 'caller' | DictationPurpose; complete?: (outcome: VoiceOutcome) => void; kind: 'dictation' | 'playback'; truncated?:boolean; cancelled: boolean; started: boolean; stopping?: boolean; retryStartup?: boolean; finalSeen?: boolean; wakeNoSpeech?: boolean; ready?: boolean; code?: string; terminalError?: string; off?: () => void; timer?: ReturnType<typeof setTimeout>; transcript: string; commit?: (text: string) => void };
 // Exact English wake phrase only. Never forward ambient speech or trailing commands.
 export function isWakePhrase(text: string) {
   return /^hey[\s,]+buddy[.!?]?$/i.test(text.trim());
@@ -77,7 +77,7 @@ export class VoiceController {
     const transcript = !s.cancelled && !error && s.kind === 'dictation' && this.device.isForeground() ? s.transcript : '';
     this.update('idle', error);
     try { if (transcript) s.commit?.(transcript); }
-    finally { s.complete?.({ cancelled: s.cancelled, error, ...(s.code ? { code: s.code } : {}), ...(s.retryStartup ? { retryable: true } : {}) }); }
+    finally { s.complete?.({ cancelled: s.cancelled, error, ...(s.code ? { code: s.code } : {}), ...(s.retryStartup ? { retryable: true } : {}), ...(s.truncated?{truncated:true}:{}) }); }
   }
   // Do not let a stalled bridge promise monopolize the voice session. An
   // unknown native state is NOT evidence that microphone ownership is released.
@@ -232,6 +232,7 @@ export class VoiceController {
     try {
       const limit = Math.min(MAX_READ_ALOUD, this.device.speechLimit());
       if (!this.device.isForeground() || !Number.isFinite(limit) || limit <= 0) throw Error();
+      s.truncated=text.length>limit;
       s.timer = setTimeout(() => void this.cancel('Playback timed out.'), 300000);
       this.device.speak(text.slice(0, limit), () => { if (!s.cancelled) this.finish(s); },
         () => { if (!s.cancelled) void this.cancel('Could not play the response.'); });

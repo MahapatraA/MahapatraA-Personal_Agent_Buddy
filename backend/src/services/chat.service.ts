@@ -38,10 +38,10 @@ export function boundedHistory(items: Message[]) {
 export class ChatService {
   constructor(private readonly providerFactory: () => AIProvider = createAIProvider, private readonly commands = new CommandRouter(),
     private readonly web = new WebSearchService(providerFactory)) {}
-  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; queryContinuation?:string; consent?:ChatConsent; signal?: AbortSignal },
+  async send(input: { userId: string; conversationId: string; requestId: string; message: string; useMemory?: boolean; allowActions?: boolean; deviceTimezone?: string; briefingActionOnly?: boolean; briefingUnified?: boolean; briefingReference?: BriefingReference; queryContinuation?:string; briefingGmailSnapshot?:{day:string;slot:string}; consent?:ChatConsent; signal?: AbortSignal },
     event: (name: string, data: unknown) => void = () => undefined) {
     const db = getDatabase();
-    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation,input.consent);
+    const started = await beginRun(db, input.userId, input.conversationId, input.requestId, input.message, input.useMemory ?? false, input.allowActions ?? false, null, true, input.briefingActionOnly === true, input.briefingUnified === true,input.briefingReference,input.deviceTimezone,input.queryContinuation,input.consent,input.briefingGmailSnapshot);
     if (started.replayed) {
       if(input.briefingUnified&&!input.briefingReference&&(started.run.localCommand==='gmail'||started.run.localCommand==='calendar')){
         const context=await getFreshContext(db,input.userId,input.conversationId,started.run.id);
@@ -77,7 +77,7 @@ export class ChatService {
     try {
       await assertChatConsent(db,input.userId,input.consent);
       input.signal?.throwIfAborted();
-      if (!input.briefingActionOnly && !input.briefingReference && !input.queryContinuation) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
+      if (!input.briefingActionOnly && !input.briefingReference && !input.queryContinuation&&!input.briefingGmailSnapshot) plan = await resolveSemanticIntent(plan, input.message, this.providerFactory,
         () => emit({ kind: 'step', runId, step: 1 }),
         usage => emit({ kind: 'usage', runId, step: 1, ...usage }), input.signal);
       // Existing local, context and explicit search decisions win. A second,
@@ -97,7 +97,7 @@ export class ChatService {
           if (privateRead) {
             if(c.kind==='gmail'||c.kind==='calendar')freshQuery=c.kind==='gmail'?'email':'event';
             const settings = await new BriefingRepository(() => db).freshSettings(input.userId);
-            if (!settings || c.kind === 'gmail' && !settings.includeGmail || c.kind === 'calendar' && !settings.includeCalendar)
+            if (!settings || c.kind === 'gmail' && (!settings.includeGmail||c.continuation?.sourceRevision&&c.continuation.sourceRevision!==settings.revision) || c.kind === 'calendar' && !settings.includeCalendar)
               plan = { kind: 'clarify', content: 'This private source is not authorized for this briefing. Enable it in Briefings first. Nothing was scheduled or accessed.' };
             else if(c.kind==='gmail'||c.kind==='calendar')freshRevision=settings.revision;
           }

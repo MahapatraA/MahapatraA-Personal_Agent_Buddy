@@ -14,7 +14,14 @@ export function isBriefingStop(text: string) {
   return /^(?:(?:hey )?buddy[, :]+)?(?:stop|end|finish)(?: (?:the |my )?(?:briefing|voice briefing|conversation))?[.!?]?$/i.test(text.trim());
 }
 const clean = (text: string, max = 180) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0,max);
-export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {
+/** Only whole successfully played initial narration may acknowledge these
+ * exact highlights. Written-only and redacted entries remain pending. */
+export function spokenGmailIndices(item:Briefing,outcome:{cancelled:boolean;error:string;truncated?:boolean}):number[]{
+  if(outcome.cancelled||outcome.error||outcome.truncated||item.sourceStatus!=='available'||!item.incrementalReview||rawBriefingNarration(item).length>3900)return [];
+  return (item.gmailDigest?.highlights??[]).slice(0,5).flatMap((h,i)=>h.category==='security'?[]:[i]);
+}
+export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {return rawBriefingNarration(item,topic).slice(0,3900);}
+function rawBriefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'all') {
   const sections: string[] = [];
   if (topic === 'all') {
     sections.push('Here is your briefing.');
@@ -54,12 +61,13 @@ export function briefingNarration(item: Briefing, topic: BriefingVoiceTopic = 'a
     } else if (item.jobsStatus === 'unavailable') sections.push('Saved jobs were unavailable.');
     else if (topic === 'jobs') sections.push('Saved jobs were not selected.');
   }
-  return sections.join(' ').slice(0,3900);
+  return sections.join(' ');
 }
 
 /** Read-only questions against the already accepted snapshot. Never infer that
  * an omitted highlight means no matching mail in the actual inbox. */
-export function briefingEmailFollowup(item: Briefing, question: string): string | null {
+export function briefingEmailFollowup(item: Briefing, question: string): string | null {return briefingEmailPresentation(item,question)?.text??null;}
+export function briefingEmailPresentation(item:Briefing,question:string):{text:string;indices:number[]}|null{
   const q = question.toLowerCase().trim().replace(/^(?:hey )?buddy[, :]+/, '').replace(/[.!?]+$/, '');
   const remaining = /^(?:read|tell me about|show) (?:the )?(?:remaining|other|next) (?:email|gmail) highlights$/.test(q);
   const numbered = /^(?:read|tell me about|show) (?:the )?(?:email|gmail) highlight (10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)$/.exec(q);
@@ -67,7 +75,7 @@ export function briefingEmailFollowup(item: Briefing, question: string): string 
   const action = /^(?:which emails (?:need|require) (?:a reply|action|a response)|what emails need (?:a reply|action)|what emails should i reply to)$/.test(q);
   if (!remaining && !numbered && !topic && !action) return null;
   if (!item.gmailDigest || item.sourceStatus !== 'available')
-    return 'This saved briefing has no available Gmail digest. Ask for a fresh inbox digest after unlocking or open Gmail.';
+    return {text:'This saved briefing has no available Gmail digest. Ask for a fresh inbox digest after unlocking or open Gmail.',indices:[]};
   const d = item.gmailDigest;
   const highlights = d.highlights;
   const words = ['one','two','three','four','five','six','seven','eight','nine','ten'];
@@ -91,7 +99,8 @@ export function briefingEmailFollowup(item: Briefing, question: string): string 
     return (h.actionCue ? 'Possible action: ' : '') + clean(h.subject) + '. ' + clean(h.excerpt, 220) +
       (timing ? ' Email mentions ' + clean(timing) + '. Verify in Gmail.' : '');
   });
-  return ['From the saved briefing, ' + d.scanned + ' messages were reviewed.',
+  const text=['From the saved briefing, ' + d.scanned + ' messages were reviewed.',
     ...(spoken.length ? spoken : ['No matching saved highlight.']),
-    'These are saved highlights, not a fresh inbox search. Other messages may match. Check Gmail before acting.'].join(' ').slice(0, 3900);
+    'These are saved highlights, not a fresh inbox search. Other messages may match. Check Gmail before acting.'].join(' ');
+  return {text:text.slice(0,3900),indices:text.length<=3900?selected.slice(0,5).flatMap(h=>h.category==='security'?[]:[highlights.indexOf(h)]):[]};
 }

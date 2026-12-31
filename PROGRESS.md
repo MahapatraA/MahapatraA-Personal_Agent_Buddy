@@ -2,10 +2,10 @@
 
 Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCEPTANCE.md.
 
-- Last verified main: 72b1fce98c2ab414d23266fdff719b6ad222384c (PR #98 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
-- F20 independent audit completed; P1 implementation in progress.
-- Current task: P1 R1–R5 security and replay safeguards; branch fix/p1-security-replay.
-- Next operation: verify exact-head CI and close outstanding P1 tests/gaps before asking owner to enter P2.
+- Last verified main: bf7203dcf1a0198b092884649f19765a79090204 (PR #99 merged). Audited source: aba5dd9eacb5865b1eec25a3a6a311e2d8e7741e.
+- F20 independent audit completed; P1 verified and merged; P2 in progress.
+- Current task: P2 Gmail intelligence and account restrictions; branch fix/p2-gmail-intelligence.
+- Next operation: verify P2 exact-head CI, fix failures and close remaining P2 gaps.
 - No physical tests or release actions performed.
 - Baseline: 98 total; 50 FULFILLED, 37 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 9 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED.
 - Current status changes: F3.3, F4.6, F7.4, F8.2, F10.2, F18.5 PARTIAL → FULFILLED; F13.5/F13.7 PARTIAL → DEVICE_VERIFICATION_REQUIRED (implementation and regression evidence; exact-head gate below). Owner-approved feasible deferrals: none. New feature requirements: none.
@@ -13,7 +13,7 @@ Updated 2026-12-31. Read with AGENTS.md, REMEDIATION_ROADMAP.md and RELEASE_ACCE
 - Historical RELEASE_ACCEPTANCE.md evidence is preserved; P1 corrections are appended and independent audit statuses govern.
 
 ## Phase status
-P1: scoped implementation and connected regressions completed; final exact-head verification pending. P2–P9: pending. No phase is complete.
+P1: merged, all four exact-head workflows passed. P2: implementation in progress; P3–P9 pending.
 
 ## Append after every task
 Date; owner instruction; verified base SHA; phase; exact criterion IDs; completed/incomplete items; source/test evidence; PR/head and CI links/results; six status counts (sum 98); explicit approved deviations or none; unresolved blockers; next task and resume point. Never overwrite historical baseline. Record interrupted work honestly. Generate next prompt only after receiving owner's next instruction.
@@ -49,3 +49,30 @@ Audit section 05 explicitly maps the findings below; complete original wording a
 - Additional R3 native hardening: HandsFreeWake.stop invalidates current session before network/platform work and attempts each independent key/invitation cleanup despite simulated revoke/stop exceptions. Bridge matches active owner and relevant scope through tested HandsFreeWakePolicy helpers. Native CI and physical speech/mic evidence remain outstanding.
 - Fourth head 8589d15bc0b7f9a6bab9cf5fb62ca0a03f696334: backend, mobile and deployment successful including concurrent replay and memory-history assertions. R2 additional ordinary App production recurring review controller delegates actual alert callback, checks expiry/consent and consumes once; tests exercise real native-wrapper edit/cancel, late result suppression and duplicate callback. Full local mobile 292/292/34 files. R3 native invalidation-before-cleanup plus wrong owner and stop failure JVM regressions included in final staged revision.
 - Latest current counts 56 FULFILLED, 29 PARTIAL, 1 MISSING, 0 PLATFORM_BLOCKED, 11 DEVICE_VERIFICATION_REQUIRED, 1 UNVERIFIED = 98. 30 software/evidence gaps, no new denominator. F10.3 and F19.3 remain cross-phase partial; F13.5/7 actual device evidence still needed. All assigned production fixes are implemented; final CI must confirm new native tests and exact head. No P2 automatically. Verify final PR #99 via exact run links and record PR verification comment; owner decides subsequent task.
+
+## P2 pre-implementation checklist (2026-12-31 IST)
+
+Verified main bf7203dcf1a0198b092884649f19765a79090204; PR #99 merged. Exact PR #99 head 85962b5e56f62f23bce074049dd5efb54d6a4f64: all four workflows passed, see [verification comment](https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/99#issuecomment-8234895369). This supersedes the pending P1 CI notes above; cross-phase gaps remain. Current counts 56 fulfilled / 29 partial / 1 missing / 0 platform-blocked / 11 device / 1 unverified = 98. Owner authorized P2 only.
+
+R8 and Q1–Q4 audit evidence checked; original exact wording and baseline evidence remain in F20_BASELINE.md. R8 also affects F9.6/F9.8, outside P2; R7 overlaps natural routing, not a mandate to restart P1 or implement P3.
+- [x] F5.1: incremental.ts, GoogleService.scanInbox, Gmail query filters: explicit-count and filtered oldest ordering, timestamp ties, changing pages/late arrival; deterministic provider regression.
+- [x] F5.2: incremental.ts bounded list work, metadata budget, batch size; reproduce Q2 (56 list calls/25s), count provider calls on crowded and sparse history.
+- [x] F5.5: Gmail digest repository, DB ledger, briefing presentation and mobile narration: separate scanned/presented/undisplayed and source binding; Q3 omission, interruption, retries/account switching.
+- [x] F5.6: commands, Gmail intent/filters, private-read and contextual query routing: yesterday/last month/last two weeks, exact sender and subject, timezone, ambiguity and locked session permission.
+- [x] F5.7: historical query continuation, scan/presentation limits, cursor recovery, fresh context and revocation; duplicates, expiry, stale scope, resumable omitted results.
+- [x] F5.8: digest/understanding: Q3 urgent interview vs routine, Q4 split clauses and UTC, provenance and uncertainty; no invented commitments.
+- [x] F6.1: GoogleService start/complete and stored binding; exact declared/authorized identity, mismatch and revocation tests. Google profile/OIDC do not attest primary/secondary relationship; owner approved declaration fallback on 2026-12-31.
+- [ ] Regress F5.3/.4/.9 and F6.2/.3, P1 controls; four exact-head CI; reconcile all 98 statuses. No automatic P3/merge.
+
+### P2 implementation checkpoint
+
+- Owner explicitly approved declared secondary account + Google-verified exact identity for F6.1 on 2026-12-31. Google has no documented primary/secondary account relationship attestation; no additional OAuth scope authorized.
+- P2 code checklist evidence: F5.1/.2/.6/.8/F6.1 implemented; F5.5/.7 partially corrected, precise remaining limitations in RELEASE_ACCEPTANCE.md. Counts 61/24/1/0/11/1 = 98, gaps 25; baseline unchanged. No P3.
+- Source/test details in RELEASE_ACCEPTANCE.md. Local backend 570 tests passed, typecheck/build/db metadata check passed; mobile 293 tests and typecheck passed before last small scope/budget changes. Rerun exact head CI and inspect all four results. Integration receipt tests require real CI DB. No local APK or provider operations.
+- Resume operation: check PR exact-head workflows and any implementation failures. Complete F5.5 follow-up presentation receipts and F5.7 saved aggregate continuation/capacity gaps; owner decides any remaining deferral. Do not automatically merge or begin P3.
+
+### PR #100 subsequent implementation checkpoint
+
+- PR: https://github.com/MahapatraA/MahapatraA-Personal_Agent_Buddy/pull/100 (open, unmerged). First head 1ee839d09980d6a2926e720ac8216fb88fb68036 passed Backend CI (52904262602), Mobile CI (52904262661), Deployment CI (52904262600); native workflow did not trigger because of path filter. Native relevant JS voice/briefing paths added on next revision.
+- F5.5/F5.7 outstanding follow-up paths implemented: exact selected/local response receipts, redaction disposition, snapshot-revision fence, authorized saved-window pagination through existing fresh context and P1 replay binding, rolling crowded-token discovery, truthful independent presentation coverage. New tests and evidence in RELEASE_ACCEPTANCE.md. P2 candidate counts 63/22/1/0/11/1=98; 23 remaining software/evidence gaps. No unapproved deferrals. F6.1 explicit owner-approved provider limitation recorded.
+- Next operation: verify all four workflows on latest PR head; correct any implementation failure. Record SHA and run links in PR verification comment. Only after P2 exit and owner merge/next instruction is P3 R6–R7 (F1–F4/F13) eligible. Do not merge or initiate P3.
