@@ -70,9 +70,11 @@ export type GmailResultContext = {
 export type CalendarResultContext = {kind:'calendar';bindingId:string;fresh:{revision:string;events:CalendarEvent[];truncated:boolean;window:{from:string;to:string;label:string;next:string|null}}};
 // A completed/failed fresh attempt with no authorized data still supersedes the old list.
 export type UnavailableQueryContext={kind:'fresh-unavailable';source:'gmail'|'calendar';fresh?:never};
-export type EmailDraftContext={kind:'email-draft';draft:import('../briefings/reference').EmailActionDraft;reference:import('../briefings/reference').BriefingReference;sessionId:string;actionsGrant:string;zone:string;revision:string;fresh?:never};
+export type OrdinaryEmailCue={bindingId:string;cue:EventCue;request:string};
+export type EmailDraftContext={kind:'email-draft';draft:import('../briefings/reference').EmailActionDraft;sessionId:string;actionsGrant:string;zone:string;fresh?:never}&(
+  {reference:import('../briefings/reference').BriefingReference;revision:string;ordinary?:never}|{ordinary:OrdinaryEmailCue;reference?:never;revision?:never});
 export type ReadHandle={id:string|null;words:string[]};
-export type CalendarPageContext={kind:'calendar-page';bindingId:string;refs:ReadHandle[];selected?:number;window:{from:string;to:string;label:string;page?:string;next?:string|null};fresh?:never};
+export type CalendarPageContext={kind:'calendar-page';bindingId:string;refs:ReadHandle[];times?:{start:string;allDay:boolean}[];selected?:number;window:{from:string;to:string;label:string;page?:string;next?:string|null};fresh?:never};
 export type ToolResultContext=GmailResultContext|CalendarResultContext|CalendarPageContext|UnavailableQueryContext|EmailDraftContext;
 const nameWords=(value:string)=>[...new Set(value.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[])].filter(w=>w.length>1&&!['the','email','event','meeting','appointment'].includes(w)).slice(0,24);
 const hashWords=(binding:string,value:string)=>nameWords(value).map(w=>createHash('sha256').update(binding+':'+w).digest('hex'));

@@ -568,6 +568,24 @@ describe('M5 chat and conversations', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it('proposes ordinary contextual email reminders and collects missing Calendar duration without defaulting',async()=>{
+    const db=getDatabase(),bindingId=randomUUID(),connectionId=randomUUID(),grant=randomUUID(),date=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const scanInbox=vi.fn().mockResolvedValue({items:[{id:'m',subject:'Interview invitation',snippet:'Your interview is scheduled. It starts on '+date+' at 23:00 UTC.'}],complete:true,bindingId});
+    const propose=vi.fn().mockResolvedValue('proposal-id'),generate=vi.fn<AIProvider['generate']>().mockResolvedValue(final);
+    const router=new CommandRouter({gmail:{status:vi.fn().mockResolvedValue({configured:true,connected:true}),currentBinding:vi.fn().mockResolvedValue(bindingId)},calendar:{status:vi.fn().mockResolvedValue({configured:true,connected:true,writeAccess:true}),list:vi.fn()},digest:new GmailDigestService({scanInbox}),connection:async()=>connectionId,approvals:{propose}});
+    const app=createApp(new ChatService(()=>({generate}),router)),a=await account(app),id=await conversation(app,a.auth);
+    await db.insert(googleConnections).values({userId:a.userId,email:'secondary@example.test',refreshToken:'test-only',bindingId});
+    const send=(message:string)=>request(app).post('/api/chat').set('Authorization',a.auth).send({...payload(id,message),allowActions:true,consentGrants:{actions:grant},deviceTimezone:'UTC'}).expect(200);
+    await send('Show my interview emails yesterday');
+    expect((await send('Remind me 15 minutes before that interview')).body.message.content).toContain('proposal');
+    await send('Show my interview emails yesterday');
+    expect((await send('Schedule it')).body.message.content).toContain('How long');
+    expect((await send('45 minutes')).body.message.content).toContain('How many minutes before');
+    expect((await send('15 minutes before')).body.message.content).toContain('Review the exact proposal');
+    expect(propose).toHaveBeenCalledTimes(2);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it('keeps briefing email timing slots bound to the exact authorized result and invalidates changed consent',async()=>{
     const db=getDatabase(),bindingId=randomUUID(),connectionId=randomUUID(),revision=randomUUID(),grant=randomUUID();
     const date=new Date(Date.now()+86400000).toISOString().slice(0,10);
@@ -582,15 +600,18 @@ describe('M5 chat and conversations', () => {
     const query=await send('Show my interview emails yesterday'),ref={queryRunId:query.body.run.id,kind:'email',index:0};
     const draft=await send('Schedule that interview',{briefingReference:ref});
     expect(draft.body.message.content).toContain('How long');
-    expect((await send('45 minutes')).body.message.content).toContain('How many minutes before');
-    const proposal=await send('15 minutes before');
+    expect((await send('45 minutes')).body.message.content).toContain('Select it again');
+    expect(propose).not.toHaveBeenCalled();
+    await send('Schedule that interview',{briefingReference:ref});
+    expect((await send('45 minutes',{briefingReference:ref})).body.message.content).toContain('How many minutes before');
+    const proposal=await send('15 minutes before',{briefingReference:ref});
     expect(proposal.body.message.content).toContain('Review the exact proposal');
     expect(propose).toHaveBeenCalledOnce();
     expect(propose.mock.calls[0]?.[4]).toMatchObject({title:'Acme interview',reminderMinutes:15});
     expect(propose.mock.calls[0]?.[6]).toMatchObject({gmail:bindingId,revision});
     await send('Schedule that interview',{briefingReference:ref});
     await db.update(briefingPreferences).set({revision:randomUUID()}).where(eq(briefingPreferences.userId,a.userId));
-    expect((await send('45 minutes')).body.message.content).toContain('permission changed');
+    expect((await send('45 minutes',{briefingReference:ref})).body.message.content).toContain('permission changed');
     expect(propose).toHaveBeenCalledOnce();
     expect(generate).not.toHaveBeenCalled();
   });

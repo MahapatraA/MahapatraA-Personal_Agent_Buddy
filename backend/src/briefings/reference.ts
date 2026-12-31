@@ -20,12 +20,16 @@ const collect=(draft:EmailActionDraft,content:string):RequestPlan=>({kind:'clari
 export function planBriefingReference(message:string,digest:GmailDigest,bindingId:string,index:number,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
   const cues=gmailResultContext({...digest,bindingId},{from:new Date(digest.from),to:new Date(digest.to)})?.events[index]??[];
   if(cues.length!==1)return clarify('Choose an unambiguous saved interview or assessment.');
-  const cue=cues[0]!, title=cue.kind==='interview'?'Interview':'Assessment';
-  const sourceTitle=digest.highlights[index]?.subject.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,94)||title;
+  const cue=cues[0]!;
+  const sourceTitle=digest.highlights[index]?.subject.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,94)||(cue.kind==='interview'?'Interview':'Assessment');
+  return planEmailCue(message,cue,bindingId,sourceTitle,zone,now,previous);
+}
+export function planEmailCue(message:string,cue:EventCue,bindingId:string,sourceTitle:string,zone:string,now:Date,previous?:EmailActionDraft):RequestPlan{
+  const title=cue.kind==='interview'?'Interview':'Assessment';
   const q=message.trim().replace(/[.!?]+$/,'');
   let draft:EmailActionDraft;
   if(previous){
-    if(JSON.stringify(previous.cue)!==JSON.stringify(cue))return clarify('The original evidence changed. Select the email again.');
+    if(previous.cue.kind!==cue.kind||previous.cue.date!==cue.date||previous.cue.time!==cue.time||previous.cue.zone!==cue.zone||previous.cue.duration!==cue.duration)return clarify('The original evidence changed. Select the email again.');
     draft={...previous,cue};
     if(/^(?:cancel|never mind|stop|forget it)$/i.test(q))return clarify('Interview action draft cancelled.');
     const timezone=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2}))$/i.exec(q);
@@ -43,7 +47,12 @@ export function planBriefingReference(message:string,digest:GmailDigest,bindingI
       // Keep the original provenance; explicit corrected local wall time is
       // represented by a separate override, not a changed source assertion.
       if(correction){draft.corrected={kind:cue.kind,date:correction[1],time:correction[2],zone};draft.sourceZone=zone;}
-      else return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
+      else {
+        const clock=/^(?:actually |change it to |make it |at )((?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:0?[1-9]|1[0-2]) ?(?:am|pm))$/i.exec(q);
+        const current=cueInstant(draft.corrected??cue,draft.sourceZone);
+        if(clock&&current){draft.corrected={kind:cue.kind,date:wall(current,zone).split(' at ')[0],time:clock[1],zone};draft.sourceZone=zone;}
+        else return collect(previous,'Reply with the requested time zone, duration or reminder offset, or cancel.');
+      }
     }
   }else{
     const reminder=/^remind me (\d{1,5}) (?:minutes?|mins?) before (?:that|this|the) (interview|assessment)$/i.exec(q);

@@ -10,7 +10,8 @@ describe('typed briefing references',()=>{
     const p=planBriefingReference('Remind me 15 minutes before that interview',digest,'binding',0,'UTC',now);
     expect(p).toMatchObject({kind:'clarify',content:expect.stringContaining('original time zone')});
     if(p.kind!=='clarify'||!p.emailDraft)throw Error('missing draft');
-    expect(planBriefingReference('UTC',digest,'binding',0,'UTC',now,p.emailDraft)).toMatchObject({kind:'single',command:{kind:'reminder',sourceBinding:'binding',deviceAlarm:{title:'Check Interview',when:'2031-01-03 at 08:45'}}});
+    const reversed={...p.emailDraft,cue:Object.fromEntries(Object.entries(p.emailDraft.cue).reverse()) as typeof p.emailDraft.cue};
+    expect(planBriefingReference('UTC',digest,'binding',0,'UTC',now,reversed)).toMatchObject({kind:'single',command:{kind:'reminder',sourceBinding:'binding',deviceAlarm:{title:'Check Interview',when:'2031-01-03 at 08:45'}}});
     const schedule=planBriefingReference('Schedule that interview in my Calendar',digest,'binding',0,'UTC',now);
     expect(schedule.kind).toBe('clarify');
     if(schedule.kind!=='clarify'||!schedule.emailDraft)throw Error('missing draft');

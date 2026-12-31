@@ -93,3 +93,13 @@ it('uses the server-confirmed query identity and sends only the explicit continu
  expect(await briefingFollowup(item,'More events',true,f,true,false,undefined,true,'prior-run')).toEqual({kind:'action',text:'Hello',runId:'new-run',query:{kind:'event',runId:'new-run'}});
  expect(f.chat).toHaveBeenCalledExactlyOnceWith({conversationId:'conversation',requestId:'request',message:'More events',useMemory:false,allowActions:true,deviceTimezone:'Asia/Kolkata',queryContinuation:'prior-run',briefingUnified:true});
 });
+
+it('returns a draft continuation flag only for the exact reference and echoes that reference on a slot turn',async()=>{
+ const f=fixture(),ref={queryRunId:'latest-query',kind:'email' as const,index:1};
+ f.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Schedule that interview',true,f,true,false,ref)).toMatchObject({emailDraftPending:true});
+ await briefingFollowup(item,'45 minutes',true,f,true,false,ref);
+ expect(f.chat).toHaveBeenLastCalledWith(expect.objectContaining({message:'45 minutes',briefingReference:ref,allowActions:true}));
+ const unrelated=fixture();unrelated.chat.mockResolvedValueOnce({...result,emailDraftPending:true});
+ expect(await briefingFollowup(item,'Hello',true,unrelated,true)).not.toHaveProperty('emailDraftPending');
+});

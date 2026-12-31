@@ -2,7 +2,7 @@ import type { Briefing, ChatInput, ChatResult } from './api';
 import { briefingEmailFollowup, briefingNarration, briefingTopic, isBriefingStop } from './briefing-voice';
 
 export type BriefingFollowup = { kind: 'stop' | 'unavailable' | 'stale' } |
-  { kind: 'local' | 'draft' | 'ai'; text: string; query?:{kind:'email'|'event';runId:string} } | { kind: 'action'; text: string; runId: string; query?:{kind:'email'|'event';runId:string} };
+  { kind: 'local' | 'draft' | 'ai'; text: string; emailDraftPending?:true;query?:{kind:'email'|'event';runId:string} } | { kind: 'action'; text: string; runId: string; emailDraftPending?:true;query?:{kind:'email'|'event';runId:string} };
 type FollowupPort = {
   current: () => boolean;
   conversationId: () => string | undefined;
@@ -39,6 +39,7 @@ export async function briefingFollowup(item: Briefing, question: string, aiEnabl
     if (!port.current()) return { kind: 'stale' };
     if (result.run.status !== 'completed' || (result.replayed && !port.recovering) || !result.message?.content) return { kind: 'unavailable' };
     const query=aiEnabled&&result.freshQuery?{kind:result.freshQuery,runId:result.run.id}:undefined;
-    return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id,...(query?{query}:{}) } : { kind: 'ai', text: result.message.content,...(query?{query}:{}) };
+    const draftFlag=result.emailDraftPending&&reference?{emailDraftPending:true as const}:{};
+    return actionMode && (!aiEnabled || result.run.localCommand === 'calendar' || result.run.localCommand === 'reminder') ? { kind: 'action', text: result.message.content, runId: result.run.id,...(query?{query}:{}) } : { kind: 'ai', text: result.message.content,...draftFlag,...(query?{query}:{}) };
   } catch { return { kind: port.current() ? 'unavailable' : 'stale' }; }
 }

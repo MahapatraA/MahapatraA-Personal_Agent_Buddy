@@ -192,7 +192,8 @@ export class CommandRouter {
               if(await gmail.currentBinding(userId)!==context.bindingId||mail.id!==handle.id||mail.internalDate===undefined||mail.internalDate<Date.parse(context.window.from)||mail.internalDate>=Date.parse(context.window.to)||context.window.unreadOnly&&!mail.labelIds?.includes('UNREAD')||context.window.filters&&!matchesHeaders(mail,context.window.filters))return 'That email no longer matches the authorized result. Repeat the inbox query.';
               const item=classifyDigestMessage({id:mail.id,subject:mail.subject,snippet:mail.text||mail.snippet});
               if(context.focus&&!focusMatches(item,context.focus))return 'That email no longer matches the original topic. Repeat the inbox query.';
-              run?.onContext?.({...context,selected:index});
+              const refreshed=gmailResultContext({from:context.window.from,to:context.window.to,scanned:1,complete:true,counts:{career:0,action:0,security:0,finance:0,updates:0,other:0},highlights:[item],bindingId:context.bindingId},{from:new Date(context.window.from),to:new Date(context.window.to)});
+              run?.onContext?.({...context,events:context.events.map((c,i)=>i===index?refreshed?.events[0]??[]:c),selected:index});
               return item.subject+(item.excerpt?' — '+item.excerpt:'')+'. Read-only; check the original message before acting.';
             }
             if (command.continuation) {
@@ -303,7 +304,7 @@ export class CommandRouter {
             if(command.pageContext&&command.detailIndex!==undefined){
               const id=command.pageContext.refs[command.detailIndex]?.id,event=page.items.find(e=>e.id===id);
               if(!id||!event)return 'That Calendar event is no longer in this result. Repeat the query.';
-              run?.onContext?.({...command.pageContext,selected:command.detailIndex});
+              run?.onContext?.({...command.pageContext,times:command.pageContext.times?.map((t,i)=>i===command.detailIndex?{start:event.start,allDay:event.allDay}:t),selected:command.detailIndex});
               return clean(event.title)+' — '+event.start+' to '+event.end+(event.allDay?' (all day)':'')+'. Read-only.';
             }
             if(run?.freshRevision){
@@ -312,7 +313,7 @@ export class CommandRouter {
             }
             else if(binding&&run?.onContext){
               if(await calendar.currentConnection?.(userId)!==binding)return 'Calendar authorization changed. Repeat the query.';
-              run.onContext({kind:'calendar-page',bindingId:binding,refs:page.items.map(e=>readHandle(binding,e.id,e.title)),window:{from:from.toISOString(),to:to.toISOString(),label,page:pageToken,next:page.nextPageToken}});
+              run.onContext({kind:'calendar-page',bindingId:binding,refs:page.items.map(e=>readHandle(binding,e.id,e.title)),times:page.items.map(e=>({start:e.start,allDay:e.allDay})),window:{from:from.toISOString(),to:to.toISOString(),label,page:pageToken,next:page.nextPageToken}});
             }
             const lines = page.items.map((event,index) => (run?.onContext?(index+1)+'. ':'- ') + (clean(event.title) || 'Untitled event') + ' — ' + event.start + (event.allDay ? ' (all day)' : ''));
             return [label, ...lines,

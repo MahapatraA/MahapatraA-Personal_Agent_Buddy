@@ -1,3 +1,5 @@
+import { and,eq,gt } from 'drizzle-orm';
+import { agentToolContexts } from '../db/schema';
 import { ModelBudget } from '../ai/budget';
 import {assertChatConsent,registerConsentRun,type ChatConsent} from './chat-consent';
 import { getFreshContext } from '../briefings/fresh-context';
@@ -50,6 +52,10 @@ export class ChatService {
         if(started.run.localCommand==='gmail'||input.queryContinuation||input.message.match(/^(?:show|list|check|read|what)/i))
           return {...started,freshQuery:started.run.localCommand==='gmail'?'email' as const:'event' as const,
             message:started.message?{...started.message,content:'Query result expired or authorization changed. Repeat the query.'}:null};
+      }
+      if((input.briefingUnified||input.briefingActionOnly)&&started.run.status==='completed'){
+        const [context]=await db.select({context:agentToolContexts.context}).from(agentToolContexts).where(and(eq(agentToolContexts.runId,started.run.id),gt(agentToolContexts.expiresAt,new Date())));
+        if(context?.context.kind==='email-draft')return {...started,emailDraftPending:true as const};
       }
       return started;
     }
@@ -108,6 +114,8 @@ export class ChatService {
       }
       const command = plan.kind === 'single' ? plan.command : null;
       if(plan.kind==='clarify'&&plan.readContext&&!input.briefingUnified&&!input.briefingActionOnly)toolContext=plan.readContext;
+      if(plan.kind==='clarify'&&plan.emailDraft&&plan.ordinaryEmail&&input.consent?.actions&&input.allowActions&&!input.briefingUnified&&!input.briefingActionOnly)
+        toolContext={kind:'email-draft',draft:plan.emailDraft,ordinary:plan.ordinaryEmail,sessionId:input.consent.sessionId,actionsGrant:input.consent.actions,zone:plan.emailZone??input.deviceTimezone??'UTC'};
       if(plan.kind==='clarify'&&plan.emailDraft&&plan.emailReference&&plan.emailRevision&&input.consent?.actions&&input.allowActions)
         toolContext={kind:'email-draft',draft:plan.emailDraft,reference:plan.emailReference,sessionId:input.consent.sessionId,actionsGrant:input.consent.actions,zone:plan.emailZone??input.deviceTimezone??'UTC',revision:plan.emailRevision};
       if (plan.kind === 'clarify' || plan.kind === 'batch') {
@@ -162,7 +170,7 @@ export class ChatService {
       const saved = await finishRun(db, input.userId, input.conversationId, runId, finish, metrics, plan !== originalPlan ? planMarker(plan) ?? undefined : undefined, toolContext,freshQuery,memorySnapshot);
       telemetry.record('agent_run', 'chat', saved.run.status === 'completed' ? 'ok' : saved.run.status === 'cancelled' ? 'cancelled' : 'failed',
         { ...fields, code: saved.run.errorCode ?? undefined, duration: elapsed(timer) });
-      return {...saved,...(freshQuery?{freshQuery}:{})};
+      return {...saved,...(freshQuery?{freshQuery}:{}),...(saved.run.status==='completed'&&toolContext?.kind==='email-draft'?{emailDraftPending:true as const}:{})};
     } catch (error) {
       telemetry.record('agent_run', 'chat', 'persistence_failed', { ...fields, duration: elapsed(timer) });
       throw error;

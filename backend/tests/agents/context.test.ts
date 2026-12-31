@@ -180,5 +180,7 @@ it('F5 keeps natural date/time followups bound to an active draft only', () => {
 it('reuses only a valid public query for a temporal follow-up',()=>{
  const publicTurn=turn('Search the web for weather in Kolkata today','web',{toolCalls:1});
  expect(planWithContext('What about tomorrow?',[publicTurn],now)).toMatchObject({kind:'single',command:{kind:'web',query:'weather in Kolkata tomorrow'}});
+ expect(planWithContext('What about in Delhi?',[publicTurn],now)).toMatchObject({kind:'single',command:{kind:'web',query:'weather in Delhi today'}});
+ expect(planWithContext('When will it rain?',[publicTurn],now)).toMatchObject({kind:'single',command:{kind:'web',query:expect.stringContaining('weather in Kolkata today')}});
  expect(planWithContext('What about tomorrow?',[publicTurn,turn('Show my emails','gmail')],now)).not.toMatchObject({kind:'single',command:{kind:'web'}});
 });

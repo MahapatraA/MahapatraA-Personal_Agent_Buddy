@@ -30,8 +30,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const querySources=useRef<QuerySources>({});
   const latestQuery=useRef<QueryKind|undefined>(undefined);
   const ordinalFocus=useRef<BriefingSelection['kind']|undefined>(undefined);
-  const resetQueries=()=>{querySources.current={};latestQuery.current=undefined;ordinalFocus.current=undefined;};
-  const select=(choice:BriefingSelection)=>{selected.current=choice;ordinalFocus.current=choice.kind;selectionHistory.current[choice.kind]=choice.index;};
+  const resetQueries=()=>{pendingDraftReference.current=undefined;querySources.current={};latestQuery.current=undefined;ordinalFocus.current=undefined;};
+  const select=(choice:BriefingSelection)=>{pendingDraftReference.current=undefined;selected.current=choice;ordinalFocus.current=choice.kind;selectionHistory.current[choice.kind]=choice.index;};
   const pendingTurn=useRef<{key:string;id:string;page?:{kind:QueryKind;text:string;runId:string};saved?:{text:string;snapshot:{day:string;slot:string}}}|undefined>(undefined);
   const collecting = useRef(false);
   const [waitingAlarm, setWaitingAlarm] = useState(false);
@@ -63,6 +63,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
   const sendRef = useRef<(text: string) => Promise<string | null>>(async () => null);
   const foreground = () => focused.current && ownerCheck.current() && AppState.currentState === 'active';
   const receipt=useRef<{item:Briefing;reply:string;indices:number[];stamp:number}|undefined>(undefined);
+  const pendingDraftReference=useRef<ChatInput['briefingReference']>(undefined);
   const recordPresentation=(item:Briefing,reply:string,indices:number[])=>{
     if(item.incrementalReview&&indices.length&&!(('email') in querySources.current))
       receipt.current={item,reply,indices,stamp:generation.current};
@@ -251,7 +252,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     if(queryKind&&isQueryPage(text)&&!pageRunId&&!savedGmailPage)return 'Run a fresh query for that source before requesting another page.';
     // A failed/lost new query cannot silently reactivate an older result.
     const invalidateQuery=(kind:QueryKind,runId:string|null)=>{
-      querySources.current[kind]=runId;latestQuery.current=kind;ordinalFocus.current=kind;selected.current=undefined;delete selectionHistory.current[kind];
+      pendingDraftReference.current=undefined;querySources.current[kind]=runId;latestQuery.current=kind;ordinalFocus.current=kind;selected.current=undefined;delete selectionHistory.current[kind];
     };
     const freshReference=(kind:'email'|'event',index:number):ChatInput['briefingReference']|undefined=>{
       if(!(kind in querySources.current))return {day:item.localDate,slot:item.slot??'legacy',index,kind};
@@ -265,6 +266,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       setTalking(applyQueryResult(item,query.kind,view));return true;
     };
     const replyLocal=async(local:{text:string;selection?:BriefingSelection;focus?:BriefingSelection['kind']})=>{
+      pendingDraftReference.current=undefined;
       if(local.selection)select(local.selection);else{selected.current=undefined;ordinalFocus.current=local.focus;}
       let response=local.text;
       // A direct request to read a selected email may retrieve the bounded
@@ -300,7 +302,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
     // references, one consented semantic classification selects only a typed
     // local target; generated command text is fixed grammar, not model prose.
     const direct=/^(?:call (?:that|this) (?:person|caller) back|call (?:them|him|her) back|return (?:that|this) call|what other unread emails do i have|(?:read|show|summari[sz]e) (?:the )?(?:next|more|other) unread emails|remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview|assessment)|(?:schedule|add|create|book) (?:that|this|the) (?:interview|assessment)(?: (?:in|on) my calendar)?)[?.!]?$/i;
-    const slotReply=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+)$/i.test(text.trim());
+    const slotReply=/^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+|(?:actually |change it to |make it |at )(?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:actually |change it to |make it |at )(?:0?[1-9]|1[0-2]) ?(?:am|pm)|cancel|never mind|forget it)$/i.test(text.trim().replace(/[.!?]+$/,''));
     if(aiForTurn&&!queryKind&&!slotReply&&!direct.test(text.trim())&&!briefingTopic(text)&&text.trim().length<=350){
       const email=querySources.current.email??undefined,event=querySources.current.event??undefined;
       const queryContext=aiId.current&&(email||event)?{conversationId:aiId.current,email,event}:undefined;
@@ -360,7 +362,8 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         recordPresentation(fresh,response,spokenGmailIndices(fresh,{cancelled:false,error:''}));return response;
       }catch{return current()?'The next unread batch was unavailable. Try again later.':null;}
     }
-    let reference: ChatInput['briefingReference'];
+    let reference: ChatInput['briefingReference']=slotReply&&actionModeForTurn?pendingDraftReference.current:undefined;
+    if(!slotReply||!actionModeForTurn)pendingDraftReference.current=undefined;
     if (/^remind me \d{1,5} (?:minutes?|mins?) before (?:that|this|the) (?:meeting|event|appointment|interview)[?.!]?$/i.test(text.trim()) && selected.current?.kind==='event') {
       if(!actionModeForTurn)return 'Enable action proposals to request a Calendar event reminder.';
       reference=freshReference('event',selected.current.index);if(!reference)return 'Repeat the Calendar query first. Nothing was scheduled.';
@@ -387,7 +390,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
       requestId: () => {pendingTurn.current={key:retryKey,id:requestId,...(queryKind&&pageRunId?{page:{kind:queryKind,text,runId:pageRunId}}:{}),...(savedGmailPage?{saved:{text,snapshot:savedGmailPage}}:{})};return requestId;}, timezone: deviceTimezone,recovering
     }, actionModeForTurn, memoryForTurn,reference,!!queryKind,pageRunId,savedGmailPage);
     if (!current() || reply.kind === 'stale') return null;
-    if(reply.kind!=='unavailable')pendingTurn.current=undefined;
+    if(reply.kind!=='unavailable'){pendingTurn.current=undefined;pendingDraftReference.current=('emailDraftPending' in reply&&reply.emailDraftPending)?reference:undefined;}
     if (reply.kind === 'stop') { stopVoice(); return null; }
     if (reply.kind === 'local') {
       const detail=briefingEmailPresentation(item,text);
@@ -626,7 +629,7 @@ export default function BriefingsScreen({ api, owner, alarm, invite, openChat, i
         }} />
         {actionMode && <Text>Action mode: state the event or alarm and time. Buddy asks for missing details, then shows an approval. Enable AI follow-ups as well to ask general questions in the same conversation.</Text>}
         <Button title={aiEnabled ? 'Disable AI follow-ups' : 'Enable optional AI follow-ups'} onPress={() => {
-          if (aiEnabled) { aiRef.current = false; if(memoryRef.current)void api.revokeConsent('memory').catch(()=>setError('Could not confirm server revocation.')); memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; selected.current=undefined; selectionHistory.current={}; setAiEnabled(false); } else enableAI();
+          if (aiEnabled) { aiRef.current = false; if(memoryRef.current)void api.revokeConsent('memory').catch(()=>setError('Could not confirm server revocation.')); memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; pendingDraftReference.current=undefined; selected.current=undefined; selectionHistory.current={}; setAiEnabled(false); } else enableAI();
         }} />
         {aiEnabled && <Button title={memoryEnabled ? 'Saved memory: On' : 'Saved memory: Off'} disabled={busy} onPress={() => {
           if (memoryEnabled) { memoryRef.current = false; setMemoryEnabled(false); aiId.current = undefined; void api.revokeConsent('memory').catch(()=>setError('Could not confirm server revocation.')); return; }

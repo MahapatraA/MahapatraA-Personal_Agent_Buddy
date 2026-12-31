@@ -1,7 +1,7 @@
 import { memoryFingerprint,recallMemory } from '../memory/repository';
 import {assertChatConsent,type ChatConsent} from '../services/chat-consent';
 import {createHash} from 'node:crypto';
-import {planBriefingReference,planEventReference,type BriefingReference} from '../briefings/reference';
+import {planBriefingReference,planEmailCue,planEventReference,type BriefingReference} from '../briefings/reference';
 import { and, desc, eq, lt, lte, asc, gt, sql, count, isNull } from 'drizzle-orm';
 import type { Database, DatabaseExecutor } from '../db/client';
 import { freshAuthorized,getFreshContext,planFreshReference,planFreshContinuation } from '../briefings/fresh-context';
@@ -136,19 +136,55 @@ export async function beginRun(db: Database, userId: string, id: string, request
     const latest=context.at(-1);
     const pending=latest?.status==='completed'&&latest.toolContext?.kind==='email-draft'?latest.toolContext:undefined;
     let previousDraft:import('../briefings/reference').EmailActionDraft|undefined;
-    if(!briefingReference&&!queryContinuation&&!briefingGmailSnapshot&&pending&&(briefingUnified||briefingActionOnly)){
+    let invalidDraft=false;
+    const slotReply= /^(?:use (?:my|the device) time ?zone|(?:time ?zone(?: is)? |use )?(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+|[+-]\d{2}:?\d{2})|(?:remind me |for |duration(?: is)? )?\d{1,5} (?:minutes?|mins?|hours?|hrs?)(?: before| long| duration)?|(?:(?:actually|change it to|make it) )?\d{4}-\d{2}-\d{2} at .+|(?:actually |change it to |make it |at )(?:[01]?\d|2[0-3]):[0-5]\d(?: ?(?:am|pm))?|(?:actually |change it to |make it |at )(?:0?[1-9]|1[0-2]) ?(?:am|pm)|cancel|never mind|forget it)$/i.test(content.trim().replace(/[.!?]+$/,''));
+    // An on-device selection/read is not necessarily a chat turn. Require the
+    // client to echo its still-current exact reference on each slot reply.
+    // Do not silently restore a draft from an older locally replaced selection.
+    if(pending?.reference&&(briefingUnified||briefingActionOnly)&&slotReply){
       const currentZone=deviceTimezone??pending.zone;
       const [currentPref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
-      if(allowActions&&consent?.sessionId===pending.sessionId&&consent?.actions===pending.actionsGrant&&currentZone===pending.zone&&currentPref?.revision===pending.revision&&
-        !/^(?:show|list|read|check|find|search|schedule|create|book|add|call|set|what|who|when|which)\b/i.test(content.trim())){
-        briefingReference=pending.reference;
+      const ref=pending.reference;
+      const same=briefingReference&&('queryRunId' in ref?
+        'queryRunId' in briefingReference&&ref.queryRunId===briefingReference.queryRunId&&ref.kind===briefingReference.kind&&ref.index===briefingReference.index:
+        !('queryRunId' in briefingReference)&&ref.day===briefingReference.day&&ref.slot===briefingReference.slot&&(ref.kind??'email')===(briefingReference.kind??'email')&&ref.index===briefingReference.index);
+      if(same&&allowActions&&consent?.sessionId===pending.sessionId&&consent?.actions===pending.actionsGrant&&currentZone===pending.zone&&currentPref?.revision===pending.revision)
         previousDraft=pending.draft;
-      }else if(!allowActions||consent?.sessionId!==pending.sessionId||consent?.actions!==pending.actionsGrant||currentZone!==pending.zone||currentPref?.revision!==pending.revision){
+      else{
+        invalidDraft=true;
         resolved={kind:'clarify',content:'The selected email draft expired or permission changed. Select it again. Nothing was scheduled.'};
       }
     }
 
-    if(briefingGmailSnapshot){
+    if(!briefingUnified&&!briefingActionOnly&&!briefingReference&&slotReply&&pending?.ordinary){
+      const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
+      const zone=deviceTimezone??pending.zone;
+      if(!allowActions||consent?.sessionId!==pending.sessionId||consent?.actions!==pending.actionsGrant||zone!==pending.zone||connection?.bindingId!==pending.ordinary.bindingId)
+        resolved={kind:'clarify',content:'The selected email draft expired or permission changed. Select it again. Nothing was scheduled.'};
+      else{
+        const ordinary=pending.ordinary,title=ordinary.cue.kind==='interview'?'Interview':'Assessment';
+        resolved=planEmailCue(content,ordinary.cue,ordinary.bindingId,title,zone,now,pending.draft);
+        if(resolved.kind==='clarify'&&resolved.emailDraft)resolved={...resolved,ordinaryEmail:ordinary,emailZone:zone};
+      }
+    }else if(!briefingUnified&&!briefingActionOnly&&resolved?.kind==='clarify'&&(resolved.ordinaryEmail||resolved.ordinaryEvent)){
+      const [pref]=await tx.select().from(briefingPreferences).where(eq(briefingPreferences.userId,userId));
+      const zone=deviceTimezone??pref?.timezone??'UTC';
+      const ordinary=resolved.ordinaryEmail,event=resolved.ordinaryEvent;
+      if(!allowActions||!consent?.actions)resolved={kind:'clarify',content:'Enable action proposals before requesting a contextual action. Nothing was scheduled.'};
+      else if(ordinary){
+        const [connection]=await tx.select().from(googleConnections).where(eq(googleConnections.userId,userId));
+        if(connection?.bindingId!==ordinary.bindingId)resolved={kind:'clarify',content:'Gmail connection changed. Repeat the query. Nothing was scheduled.'};
+        else{
+          resolved=planEmailCue(ordinary.request,ordinary.cue,ordinary.bindingId,ordinary.cue.kind==='interview'?'Interview':'Assessment',zone,now);
+          if(resolved.kind==='clarify'&&resolved.emailDraft)resolved={...resolved,ordinaryEmail:ordinary,emailZone:zone};
+        }
+      }else if(event){
+        const [connection]=await tx.select().from(calendarConnections).where(eq(calendarConnections.userId,userId));
+        resolved=connection?.connectionId===event.bindingId?planEventReference(event.request,event,zone,now,event.bindingId):{kind:'clarify',content:'Calendar connection changed. Repeat the query. Nothing was scheduled.'};
+      }
+    }
+    if(invalidDraft){/* fail closed even when an old reference is supplied */}
+    else if(briefingGmailSnapshot){
       // A fresh scoped rescan of the saved aggregate interval, skipping only
       // displayed IDs; no model input or raw provider token crosses the client.
       const [snap]=await tx.select().from(dailyBriefings).where(and(eq(dailyBriefings.userId,userId),eq(dailyBriefings.localDate,briefingGmailSnapshot.day),eq(dailyBriefings.slot,briefingGmailSnapshot.slot)));
